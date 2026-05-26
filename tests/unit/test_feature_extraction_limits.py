@@ -48,6 +48,14 @@ class FeatureExtractionLimitTests(unittest.TestCase):
             limits["timing_path_max_branch_records"]["hard_max"],
             feature_extraction_limit_hard_max("timing_path_max_branch_records"),
         )
+        self.assertEqual(
+            limits["timing_path_branch_pair_scan_limit"]["requested"],
+            128,
+        )
+        self.assertEqual(
+            limits["timing_path_segment_fallback_limit"]["requested"],
+            16,
+        )
         self.assertIn("feature_extraction_limits", config.to_dict())
 
     def test_extraction_config_rejects_oversized_limit(self) -> None:
@@ -78,6 +86,24 @@ class FeatureExtractionLimitTests(unittest.TestCase):
             f"timing_path_max_branch_records requested value {cap_hard_max + 1} exceeds",
         ):
             _coerce_config({"timing_path_max_branch_records": cap_hard_max + 1})
+
+        budget_hard_max = feature_extraction_limit_hard_max(
+            "timing_path_branch_pair_scan_limit"
+        )
+        with self.assertRaisesRegex(
+            FeatureEvidenceExtractionError,
+            f"timing_path_branch_pair_scan_limit requested value {budget_hard_max + 1} exceeds",
+        ):
+            _coerce_config(
+                {"timing_path_branch_pair_scan_limit": budget_hard_max + 1}
+            )
+
+    def test_segment_fallback_budget_accepts_zero(self) -> None:
+        config = FeatureEvidenceExtractionConfig(timing_path_segment_fallback_limit=0)
+
+        limits = config.limits_metadata()["limits"]
+        self.assertEqual(limits["timing_path_segment_fallback_limit"]["requested"], 0)
+        self.assertEqual(limits["timing_path_segment_fallback_limit"]["effective"], 0)
 
     def test_final_global_context_includes_limit_evidence(self) -> None:
         context = global_context()

@@ -14,6 +14,7 @@ class FeatureExtractionLimitSpec:
     policy_name: str
     hard_max: int
     purpose: str
+    minimum: int = 1
 
 
 FEATURE_EXTRACTION_LIMIT_POLICY_ID = "feature_extraction_count_hard_max_v1"
@@ -79,6 +80,22 @@ _LIMIT_SPECS: dict[str, FeatureExtractionLimitSpec] = {
         hard_max=4096,
         purpose="Per-path Vivado branch/net evidence emitted to feature extraction",
     ),
+    "timing_path_branch_pair_scan_limit": FeatureExtractionLimitSpec(
+        policy_name="timing_path_branch_pair_scan_limit",
+        hard_max=4096,
+        purpose="Per-path Vivado inter-cell branch-pair scans before net resolution",
+    ),
+    "timing_path_segment_fallback_limit": FeatureExtractionLimitSpec(
+        policy_name="timing_path_segment_fallback_limit",
+        hard_max=1024,
+        purpose="Per-path Vivado get_nets -segments fallback attempts",
+        minimum=0,
+    ),
+    "timing_path_anchor_search_limit": FeatureExtractionLimitSpec(
+        policy_name="timing_path_anchor_search_limit",
+        hard_max=4096,
+        purpose="Per-path bounded head/tail search for selector-critical branch anchors",
+    ),
 }
 
 _METADATA_POLICY_NAMES: dict[str, str] = {
@@ -93,6 +110,9 @@ _METADATA_POLICY_NAMES: dict[str, str] = {
     "timing_path_max_ordered_pins": "timing_path_max_ordered_pins",
     "timing_path_max_ordered_cells": "timing_path_max_ordered_cells",
     "timing_path_max_branch_records": "timing_path_max_branch_records",
+    "timing_path_branch_pair_scan_limit": "timing_path_branch_pair_scan_limit",
+    "timing_path_segment_fallback_limit": "timing_path_segment_fallback_limit",
+    "timing_path_anchor_search_limit": "timing_path_anchor_search_limit",
 }
 
 FEATURE_EXTRACTION_LIMIT_METADATA_KEYS: tuple[str, ...] = tuple(
@@ -123,9 +143,10 @@ def validate_feature_extraction_limit(
             f"{field_name} must be an integer; production hard maximum is "
             f"{spec.hard_max}"
         )
-    if value <= 0:
+    if value < spec.minimum:
+        minimum_label = "positive" if spec.minimum == 1 else f">= {spec.minimum}"
         raise exception_type(
-            f"{field_name} must be positive; requested value {value}, "
+            f"{field_name} must be {minimum_label}; requested value {value}, "
             f"production hard maximum {spec.hard_max}"
         )
     if value > spec.hard_max:

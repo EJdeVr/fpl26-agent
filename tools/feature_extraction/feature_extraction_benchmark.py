@@ -63,9 +63,12 @@ from fpl26_agent.features.rapidwright_mapping import (
     RAPIDWRIGHT_MAPPING_REPORT_SOURCE,
 )
 from fpl26_agent.features.vivado_timing import (
+    TIMING_PATH_ANCHOR_SEARCH_LIMIT_DEFAULT,
+    TIMING_PATH_BRANCH_PAIR_SCAN_LIMIT_DEFAULT,
     TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT,
     TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT,
     TIMING_PATH_MAX_ORDERED_PINS_DEFAULT,
+    TIMING_PATH_SEGMENT_FALLBACK_LIMIT_DEFAULT,
     VIVADO_CRITICAL_PATH_EXPORT_SCHEMA,
     VIVADO_SELECTOR_VALIDATION_SCHEMA,
     SelectorValidationExport,
@@ -662,6 +665,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Maximum branch/net records to emit for each exported Vivado timing path.",
     )
     parser.add_argument(
+        "--timing-path-branch-pair-scan-limit",
+        type=int,
+        default=TIMING_PATH_BRANCH_PAIR_SCAN_LIMIT_DEFAULT,
+        help="Per-path inter-cell branch pairs to inspect before stopping branch extraction.",
+    )
+    parser.add_argument(
+        "--timing-path-segment-fallback-limit",
+        type=int,
+        default=TIMING_PATH_SEGMENT_FALLBACK_LIMIT_DEFAULT,
+        help="Per-path get_nets -segments fallback attempts; zero disables fallback.",
+    )
+    parser.add_argument(
+        "--timing-path-anchor-search-limit",
+        type=int,
+        default=TIMING_PATH_ANCHOR_SEARCH_LIMIT_DEFAULT,
+        help="Per-path head/tail adjacent-pair checks for selector branch anchors.",
+    )
+    parser.add_argument(
         "--top-k-candidate-groups",
         type=int,
         default=5,
@@ -754,6 +775,21 @@ def _benchmark_limit_metadata(args: argparse.Namespace) -> dict[str, Any]:
             "--timing-path-max-branch-records",
             policy_name="timing_path_max_branch_records",
         ),
+        "timing_path_branch_pair_scan_limit": validate_feature_extraction_limit(
+            args.timing_path_branch_pair_scan_limit,
+            "--timing-path-branch-pair-scan-limit",
+            policy_name="timing_path_branch_pair_scan_limit",
+        ),
+        "timing_path_segment_fallback_limit": validate_feature_extraction_limit(
+            args.timing_path_segment_fallback_limit,
+            "--timing-path-segment-fallback-limit",
+            policy_name="timing_path_segment_fallback_limit",
+        ),
+        "timing_path_anchor_search_limit": validate_feature_extraction_limit(
+            args.timing_path_anchor_search_limit,
+            "--timing-path-anchor-search-limit",
+            policy_name="timing_path_anchor_search_limit",
+        ),
         "top_k_candidate_groups": validate_feature_extraction_limit(
             args.top_k_candidate_groups,
             "--top-k-candidate-groups",
@@ -840,6 +876,9 @@ def run_benchmark(args: argparse.Namespace) -> int:
             "timing_path_max_ordered_pins": args.timing_path_max_ordered_pins,
             "timing_path_max_ordered_cells": args.timing_path_max_ordered_cells,
             "timing_path_max_branch_records": args.timing_path_max_branch_records,
+            "timing_path_branch_pair_scan_limit": args.timing_path_branch_pair_scan_limit,
+            "timing_path_segment_fallback_limit": args.timing_path_segment_fallback_limit,
+            "timing_path_anchor_search_limit": args.timing_path_anchor_search_limit,
         },
         "candidate_groups": {
             "top_k": args.top_k_candidate_groups,
@@ -1762,6 +1801,9 @@ def _feature_evidence_config_from_args(
         timing_path_max_ordered_pins=args.timing_path_max_ordered_pins,
         timing_path_max_ordered_cells=args.timing_path_max_ordered_cells,
         timing_path_max_branch_records=args.timing_path_max_branch_records,
+        timing_path_branch_pair_scan_limit=args.timing_path_branch_pair_scan_limit,
+        timing_path_segment_fallback_limit=args.timing_path_segment_fallback_limit,
+        timing_path_anchor_search_limit=args.timing_path_anchor_search_limit,
         runtime_critical_path_count=args.max_paths,
         high_fanout_min=config.feature_extraction.high_fanout_min,
         branch_splitting=BranchSplittingConfig(
@@ -2210,6 +2252,9 @@ def _candidate_path_group_snapshot_status(
     groups_with_truncated_ordered_pins = 0
     groups_with_truncated_ordered_cells = 0
     groups_with_truncated_branch_records = 0
+    groups_with_branch_pair_scan_budget_reached = 0
+    groups_with_segment_fallback_budget_reached = 0
+    groups_with_source_limited_branch_extraction = 0
     hot_net_count = 0
     derived_evidence_flags_group_count = 0
     derived_evidence_flag_true_counts = {
@@ -2258,6 +2303,22 @@ def _candidate_path_group_snapshot_status(
                     evidence_limits.get("paths_with_truncated_branch_records")
                 ):
                     groups_with_truncated_branch_records += 1
+                branch_extraction = evidence_limits.get("branch_extraction")
+                if isinstance(branch_extraction, dict):
+                    if _positive_count(
+                        branch_extraction.get(
+                            "paths_with_branch_pair_scan_budget_reached"
+                        )
+                    ):
+                        groups_with_branch_pair_scan_budget_reached += 1
+                    if _positive_count(
+                        branch_extraction.get(
+                            "paths_with_segment_fallback_budget_reached"
+                        )
+                    ):
+                        groups_with_segment_fallback_budget_reached += 1
+                    if branch_extraction.get("source_limited") is True:
+                        groups_with_source_limited_branch_extraction += 1
             geometry = group.get("geometry")
             if isinstance(geometry, dict) and geometry.get("source") == (
                 RAPIDWRIGHT_MAPPING_REPORT_SOURCE
@@ -2316,6 +2377,15 @@ def _candidate_path_group_snapshot_status(
         "groups_with_truncated_ordered_pins": groups_with_truncated_ordered_pins,
         "groups_with_truncated_ordered_cells": groups_with_truncated_ordered_cells,
         "groups_with_truncated_branch_records": groups_with_truncated_branch_records,
+        "groups_with_branch_pair_scan_budget_reached": (
+            groups_with_branch_pair_scan_budget_reached
+        ),
+        "groups_with_segment_fallback_budget_reached": (
+            groups_with_segment_fallback_budget_reached
+        ),
+        "groups_with_source_limited_branch_extraction": (
+            groups_with_source_limited_branch_extraction
+        ),
         "geometry_group_count": geometry_group_count,
         "route_branch_group_count": route_branch_group_count,
         "route_branch_count": route_branch_count,
@@ -2522,6 +2592,15 @@ def _selector_validation_status(
             "timing_path_max_branch_records": (
                 selector_validation_export.timing_path_max_branch_records
             ),
+            "timing_path_branch_pair_scan_limit": (
+                selector_validation_export.timing_path_branch_pair_scan_limit
+            ),
+            "timing_path_segment_fallback_limit": (
+                selector_validation_export.timing_path_segment_fallback_limit
+            ),
+            "timing_path_anchor_search_limit": (
+                selector_validation_export.timing_path_anchor_search_limit
+            ),
         },
         "queried_selector_count": len(results),
         "failed_selector_count": len(failed_results),
@@ -2544,6 +2623,20 @@ def _timing_path_source_limit_summary(paths: list[dict[str, Any]]) -> dict[str, 
             "ordered_pins": None,
             "ordered_cells": None,
             "branch_records": None,
+        },
+        "branch_extraction": {
+            "configured_budgets": {
+                "branch_pair_scan_limit": None,
+                "segment_fallback_limit": None,
+                "anchor_search_limit": None,
+            },
+            "paths_with_branch_pair_scan_budget_reached": 0,
+            "paths_with_segment_fallback_budget_reached": 0,
+            "paths_with_anchor_search_budget_reached": 0,
+            "paths_with_source_limited_branch_extraction": 0,
+            "total_branch_pairs_skipped_by_budget": 0,
+            "total_unscanned_adjacent_pair_count_upper_bound": 0,
+            "total_segment_fallback_skipped_by_budget": 0,
         },
         "source_limited": False,
     }
@@ -2584,6 +2677,69 @@ def _timing_path_source_limit_summary(paths: list[dict[str, Any]]) -> dict[str, 
             if entry.get("truncated_by_cap") is True:
                 result[truncated_key] = int(result[truncated_key]) + 1
                 result["source_limited"] = True
+        branch_extraction = path.get("branch_extraction")
+        if not isinstance(branch_extraction, dict):
+            continue
+        branch_summary = result["branch_extraction"]
+        assert isinstance(branch_summary, dict)
+        configured_budgets = branch_summary["configured_budgets"]
+        assert isinstance(configured_budgets, dict)
+        for source_key, budget_key in (
+            ("branch_pair_scan_limit", "branch_pair_scan_limit"),
+            ("segment_fallback_limit", "segment_fallback_limit"),
+            ("anchor_search_limit", "anchor_search_limit"),
+        ):
+            value = branch_extraction.get(source_key)
+            if isinstance(value, int) and not isinstance(value, bool):
+                current = configured_budgets[budget_key]
+                configured_budgets[budget_key] = (
+                    value if current is None else min(current, value)
+                )
+        unscanned_upper = branch_extraction.get(
+            "unscanned_adjacent_pair_count_upper_bound",
+            0,
+        )
+        branch_pairs_skipped = branch_extraction.get(
+            "branch_pairs_skipped_by_budget",
+            0,
+        )
+        segment_skipped = branch_extraction.get(
+            "segment_fallback_skipped_by_budget",
+            0,
+        )
+        anchor_limited = branch_extraction.get("anchor_search_limited") is True
+        if _positive_count(unscanned_upper) or _positive_count(branch_pairs_skipped):
+            branch_summary["paths_with_branch_pair_scan_budget_reached"] = (
+                int(branch_summary["paths_with_branch_pair_scan_budget_reached"]) + 1
+            )
+        if _positive_count(segment_skipped):
+            branch_summary["paths_with_segment_fallback_budget_reached"] = (
+                int(branch_summary["paths_with_segment_fallback_budget_reached"]) + 1
+            )
+        if anchor_limited:
+            branch_summary["paths_with_anchor_search_budget_reached"] = (
+                int(branch_summary["paths_with_anchor_search_budget_reached"]) + 1
+            )
+        if branch_extraction.get("source_limited") is True:
+            branch_summary["paths_with_source_limited_branch_extraction"] = (
+                int(branch_summary["paths_with_source_limited_branch_extraction"]) + 1
+            )
+            result["source_limited"] = True
+        if isinstance(branch_pairs_skipped, int) and not isinstance(branch_pairs_skipped, bool):
+            branch_summary["total_branch_pairs_skipped_by_budget"] = (
+                int(branch_summary["total_branch_pairs_skipped_by_budget"])
+                + branch_pairs_skipped
+            )
+        if isinstance(unscanned_upper, int) and not isinstance(unscanned_upper, bool):
+            branch_summary["total_unscanned_adjacent_pair_count_upper_bound"] = (
+                int(branch_summary["total_unscanned_adjacent_pair_count_upper_bound"])
+                + unscanned_upper
+            )
+        if isinstance(segment_skipped, int) and not isinstance(segment_skipped, bool):
+            branch_summary["total_segment_fallback_skipped_by_budget"] = (
+                int(branch_summary["total_segment_fallback_skipped_by_budget"])
+                + segment_skipped
+            )
     return result
 
 
@@ -2615,10 +2771,20 @@ def _vivado_critical_paths_status(
             "timing_path_max_ordered_pins": critical_path_export.timing_path_max_ordered_pins,
             "timing_path_max_ordered_cells": critical_path_export.timing_path_max_ordered_cells,
             "timing_path_max_branch_records": critical_path_export.timing_path_max_branch_records,
+            "timing_path_branch_pair_scan_limit": (
+                critical_path_export.timing_path_branch_pair_scan_limit
+            ),
+            "timing_path_segment_fallback_limit": (
+                critical_path_export.timing_path_segment_fallback_limit
+            ),
+            "timing_path_anchor_search_limit": (
+                critical_path_export.timing_path_anchor_search_limit
+            ),
         },
         "path_count": len(critical_path_export.paths),
         "worst_slack_ns": worst_slack_ns,
         "source_limit_summary": source_limits,
+        "branch_extraction_summary": source_limits["branch_extraction"],
         "paths_with_truncated_ordered_pins": source_limits[
             "paths_with_truncated_ordered_pins"
         ],
@@ -3082,6 +3248,17 @@ def _print_case_record(record: dict[str, Any]) -> None:
                     f"cells_truncated={source_limits.get('paths_with_truncated_ordered_cells')}, "
                     f"branches_truncated={source_limits.get('paths_with_truncated_branch_records')}"
                 )
+                branch_extraction = source_limits.get("branch_extraction")
+                if isinstance(branch_extraction, dict):
+                    print(
+                        "Vivado branch budgets: "
+                        "branch_pair_budget_paths="
+                        f"{branch_extraction.get('paths_with_branch_pair_scan_budget_reached')}, "
+                        "segment_budget_paths="
+                        f"{branch_extraction.get('paths_with_segment_fallback_budget_reached')}, "
+                        "segment_fallbacks_skipped="
+                        f"{branch_extraction.get('total_segment_fallback_skipped_by_budget')}"
+                    )
         candidate_status = producer_statuses.get(
             contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT
         )

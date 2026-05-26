@@ -1380,9 +1380,13 @@ def _route_branch_observations(
         net_source_pins = _string_sequence(path.get("net_source_pins"), "net_source_pins")
         net_sink_pins = _string_sequence(path.get("net_sink_pins"), "net_sink_pins")
         branch_limit = _path_limit_entry(path, "branch_records")
+        branch_extraction = _path_branch_extraction(path)
         branch_source_limited = (
             isinstance(branch_limit, Mapping)
             and branch_limit.get("truncated_by_cap") is True
+        ) or (
+            isinstance(branch_extraction, Mapping)
+            and branch_extraction.get("source_limited") is True
         )
         if (
             len(ordered_nets) != len(net_source_pins)
@@ -1406,6 +1410,11 @@ def _route_branch_observations(
                     "source_limit": (
                         _copy_json_like(branch_limit)
                         if isinstance(branch_limit, Mapping)
+                        else None
+                    ),
+                    "branch_extraction": (
+                        _copy_json_like(branch_extraction)
+                        if isinstance(branch_extraction, Mapping)
                         else None
                     ),
                 }
@@ -1453,16 +1462,20 @@ def _group_vivado_path_evidence_limits(
             "max_observed_count": max_observed_count,
             "max_emitted_count": max_emitted_count,
         }
+    branch_extraction_summary = _branch_extraction_summary(matching_paths)
+    source_limited = source_limited or branch_extraction_summary["source_limited"]
     return {
         "source": "Vivado timing path export",
         "status": "source_limited" if source_limited else "complete",
         "paths_considered": len(matching_paths),
         "source_limited": source_limited,
         "limits": limits_by_name,
+        "branch_extraction": branch_extraction_summary,
         "notes": (
             [
                 "RapidWright mapping received capped Vivado timing-path object "
-                "evidence; omitted objects are not negative evidence."
+                "or budget-limited branch evidence; omitted objects and branch "
+                "pairs are not negative evidence."
             ]
             if source_limited
             else []
@@ -1479,6 +1492,53 @@ def _path_limit_entry(path: Mapping[str, Any], name: str) -> Mapping[str, Any] |
         return None
     entry = limits.get(name)
     return entry if isinstance(entry, Mapping) else None
+
+
+def _path_branch_extraction(path: Mapping[str, Any]) -> Mapping[str, Any] | None:
+    branch_extraction = path.get("branch_extraction")
+    return branch_extraction if isinstance(branch_extraction, Mapping) else None
+
+
+def _branch_extraction_summary(
+    paths: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    paths_with_branch_pair_budget = 0
+    paths_with_segment_budget = 0
+    paths_with_source_limited = 0
+    total_unscanned_adjacent_pair_upper_bound = 0
+    total_segment_fallback_skipped = 0
+    for path in paths:
+        branch_extraction = _path_branch_extraction(path)
+        if not isinstance(branch_extraction, Mapping):
+            continue
+        unscanned_upper = _non_negative_int(
+            branch_extraction.get("unscanned_adjacent_pair_count_upper_bound", 0),
+            "branch_extraction.unscanned_adjacent_pair_count_upper_bound",
+        )
+        segment_skipped = _non_negative_int(
+            branch_extraction.get("segment_fallback_skipped_by_budget", 0),
+            "branch_extraction.segment_fallback_skipped_by_budget",
+        )
+        if unscanned_upper > 0:
+            paths_with_branch_pair_budget += 1
+        if segment_skipped > 0:
+            paths_with_segment_budget += 1
+        if branch_extraction.get("source_limited") is True:
+            paths_with_source_limited += 1
+        total_unscanned_adjacent_pair_upper_bound += unscanned_upper
+        total_segment_fallback_skipped += segment_skipped
+    return {
+        "source": "Vivado timing path adjacent pin pairs",
+        "paths_considered": len(paths),
+        "source_limited": paths_with_source_limited > 0,
+        "paths_with_branch_pair_scan_budget_reached": paths_with_branch_pair_budget,
+        "paths_with_segment_fallback_budget_reached": paths_with_segment_budget,
+        "paths_with_source_limited_branch_extraction": paths_with_source_limited,
+        "total_unscanned_adjacent_pair_count_upper_bound": (
+            total_unscanned_adjacent_pair_upper_bound
+        ),
+        "total_segment_fallback_skipped_by_budget": total_segment_fallback_skipped,
+    }
 
 
 def _validate_vivado_path_evidence_limits(value: Mapping[str, Any], field: str) -> None:

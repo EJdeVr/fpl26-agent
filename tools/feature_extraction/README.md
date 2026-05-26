@@ -5,7 +5,7 @@
 Run a small smoke:
 
 ```powershell
-python tools\feature_extraction\feature_extraction_benchmark.py --filter vexriscv_re-place_2025.1 --max-dcps 1 --compile-worker auto --max-paths 200 --nworst 10 --top-k-candidate-groups 5 --selector-validation-max-paths 30 --selector-validation-nworst 30 --path-group-validation-max-paths 20 --path-group-validation-nworst 20
+python tools\feature_extraction\feature_extraction_benchmark.py --filter vexriscv_re-place_2025.1 --max-dcps 1 --compile-worker auto --max-paths 200 --nworst 10 --top-k-candidate-groups 5 --selector-validation-max-paths 30 --selector-validation-nworst 30 --path-group-validation-max-paths 20 --path-group-validation-nworst 20 --timing-path-branch-pair-scan-limit 128 --timing-path-segment-fallback-limit 16 --timing-path-anchor-search-limit 64
 ```
 
 Add `--exercise-runtime-measurement` to write `runtime_measurement_summary.json`, a narrow smoke artifact proving `measure_current_best(...).feature_snapshot.to_dict()` has the same evidence-first shape.

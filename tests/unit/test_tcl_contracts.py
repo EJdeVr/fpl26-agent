@@ -256,6 +256,16 @@ class TclContractTests(unittest.TestCase):
         self.assertIn("head_tail_sample_preserving_path_extremes", helper)
         self.assertIn("head_tail_sample_preserving_first_and_capture_branches", helper)
 
+    def test_feature_extraction_bounds_branch_pair_work(self) -> None:
+        helper = self._feature_extraction_helper()
+
+        self.assertIn("proc fpl26_feature_branch_extraction_for_path", helper)
+        self.assertIn("branch_extraction_branch_pair_scan_limit", helper)
+        self.assertIn("branch_extraction_segment_fallback_limit", helper)
+        self.assertIn("branch_extraction_anchor_search_limit", helper)
+        self.assertIn("segment_fallback_skipped_by_budget", helper)
+        self.assertIn("get_nets -segments -quiet -of_objects $pin", helper)
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -26,6 +26,9 @@ DELAY_PERCENT_TOLERANCE = 0.05
 TIMING_PATH_MAX_ORDERED_PINS_DEFAULT = 1024
 TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT = 1024
 TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT = 1024
+TIMING_PATH_BRANCH_PAIR_SCAN_LIMIT_DEFAULT = 128
+TIMING_PATH_SEGMENT_FALLBACK_LIMIT_DEFAULT = 16
+TIMING_PATH_ANCHOR_SEARCH_LIMIT_DEFAULT = 64
 TIMING_PATH_EVIDENCE_LIMIT_NAMES = (
     "ordered_pins",
     "ordered_cells",
@@ -68,6 +71,7 @@ class VivadoCriticalPathRecord:
     first_data_source_pin: str | None
     capture_data_pin: str | None
     evidence_limits: Mapping[str, Any]
+    branch_extraction: Mapping[str, Any]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -96,6 +100,7 @@ class VivadoCriticalPathRecord:
             "first_data_source_pin": self.first_data_source_pin,
             "capture_data_pin": self.capture_data_pin,
             "evidence_limits": _json_copy(self.evidence_limits),
+            "branch_extraction": _json_copy(self.branch_extraction),
         }
 
 
@@ -109,6 +114,9 @@ class VivadoCriticalPathExport:
     timing_path_max_ordered_pins: int
     timing_path_max_ordered_cells: int
     timing_path_max_branch_records: int
+    timing_path_branch_pair_scan_limit: int
+    timing_path_segment_fallback_limit: int
+    timing_path_anchor_search_limit: int
     paths: tuple[VivadoCriticalPathRecord, ...]
 
     def to_dict(self) -> dict[str, Any]:
@@ -124,6 +132,9 @@ class VivadoCriticalPathExport:
                 "timing_path_max_ordered_pins": self.timing_path_max_ordered_pins,
                 "timing_path_max_ordered_cells": self.timing_path_max_ordered_cells,
                 "timing_path_max_branch_records": self.timing_path_max_branch_records,
+                "timing_path_branch_pair_scan_limit": self.timing_path_branch_pair_scan_limit,
+                "timing_path_segment_fallback_limit": self.timing_path_segment_fallback_limit,
+                "timing_path_anchor_search_limit": self.timing_path_anchor_search_limit,
                 "queried_path_count": len(self.paths),
             },
             "paths": [path.to_dict() for path in self.paths],
@@ -170,6 +181,9 @@ class SelectorValidationExport:
     timing_path_max_ordered_pins: int
     timing_path_max_ordered_cells: int
     timing_path_max_branch_records: int
+    timing_path_branch_pair_scan_limit: int
+    timing_path_segment_fallback_limit: int
+    timing_path_anchor_search_limit: int
     results: tuple[SelectorValidationResult, ...]
 
     def to_dict(self) -> dict[str, Any]:
@@ -183,6 +197,9 @@ class SelectorValidationExport:
                 "timing_path_max_ordered_pins": self.timing_path_max_ordered_pins,
                 "timing_path_max_ordered_cells": self.timing_path_max_ordered_cells,
                 "timing_path_max_branch_records": self.timing_path_max_branch_records,
+                "timing_path_branch_pair_scan_limit": self.timing_path_branch_pair_scan_limit,
+                "timing_path_segment_fallback_limit": self.timing_path_segment_fallback_limit,
+                "timing_path_anchor_search_limit": self.timing_path_anchor_search_limit,
             },
             "result_count": len(self.results),
             "results": [result.to_dict() for result in self.results],
@@ -198,6 +215,9 @@ def export_vivado_critical_paths(
     timing_path_max_ordered_pins: int = TIMING_PATH_MAX_ORDERED_PINS_DEFAULT,
     timing_path_max_ordered_cells: int = TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT,
     timing_path_max_branch_records: int = TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT,
+    timing_path_branch_pair_scan_limit: int = TIMING_PATH_BRANCH_PAIR_SCAN_LIMIT_DEFAULT,
+    timing_path_segment_fallback_limit: int = TIMING_PATH_SEGMENT_FALLBACK_LIMIT_DEFAULT,
+    timing_path_anchor_search_limit: int = TIMING_PATH_ANCHOR_SEARCH_LIMIT_DEFAULT,
 ) -> VivadoCriticalPathExport:
     if not isinstance(target_clock, str) or not target_clock.strip():
         raise VivadoTimingExportError("target_clock must be a non-empty string")
@@ -226,6 +246,21 @@ def export_vivado_critical_paths(
         "timing_path_max_branch_records",
         exception_type=VivadoTimingExportError,
     )
+    timing_path_branch_pair_scan_limit = validate_feature_extraction_limit(
+        timing_path_branch_pair_scan_limit,
+        "timing_path_branch_pair_scan_limit",
+        exception_type=VivadoTimingExportError,
+    )
+    timing_path_segment_fallback_limit = validate_feature_extraction_limit(
+        timing_path_segment_fallback_limit,
+        "timing_path_segment_fallback_limit",
+        exception_type=VivadoTimingExportError,
+    )
+    timing_path_anchor_search_limit = validate_feature_extraction_limit(
+        timing_path_anchor_search_limit,
+        "timing_path_anchor_search_limit",
+        exception_type=VivadoTimingExportError,
+    )
     tcl_path = Path(vivado_session.project_root) / "tcl" / "feature_extraction.tcl"
     script = "\n".join(
         [
@@ -235,7 +270,10 @@ def export_vivado_critical_paths(
                 f"{tcl_word(target_clock.strip())} {max_paths} {nworst} "
                 f"{timing_path_max_ordered_pins} "
                 f"{timing_path_max_ordered_cells} "
-                f"{timing_path_max_branch_records}"
+                f"{timing_path_max_branch_records} "
+                f"{timing_path_branch_pair_scan_limit} "
+                f"{timing_path_segment_fallback_limit} "
+                f"{timing_path_anchor_search_limit}"
             ),
         ]
     )
@@ -255,6 +293,9 @@ def validate_candidate_selectors(
     timing_path_max_ordered_pins: int = TIMING_PATH_MAX_ORDERED_PINS_DEFAULT,
     timing_path_max_ordered_cells: int = TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT,
     timing_path_max_branch_records: int = TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT,
+    timing_path_branch_pair_scan_limit: int = TIMING_PATH_BRANCH_PAIR_SCAN_LIMIT_DEFAULT,
+    timing_path_segment_fallback_limit: int = TIMING_PATH_SEGMENT_FALLBACK_LIMIT_DEFAULT,
+    timing_path_anchor_search_limit: int = TIMING_PATH_ANCHOR_SEARCH_LIMIT_DEFAULT,
 ) -> SelectorValidationExport:
     max_paths = validate_feature_extraction_limit(
         max_paths,
@@ -281,6 +322,21 @@ def validate_candidate_selectors(
         "timing_path_max_branch_records",
         exception_type=SelectorValidationError,
     )
+    timing_path_branch_pair_scan_limit = validate_feature_extraction_limit(
+        timing_path_branch_pair_scan_limit,
+        "timing_path_branch_pair_scan_limit",
+        exception_type=SelectorValidationError,
+    )
+    timing_path_segment_fallback_limit = validate_feature_extraction_limit(
+        timing_path_segment_fallback_limit,
+        "timing_path_segment_fallback_limit",
+        exception_type=SelectorValidationError,
+    )
+    timing_path_anchor_search_limit = validate_feature_extraction_limit(
+        timing_path_anchor_search_limit,
+        "timing_path_anchor_search_limit",
+        exception_type=SelectorValidationError,
+    )
     target_clock, selector_inputs = _selector_inputs_from_snapshot(
         candidate_path_group_snapshot
     )
@@ -292,6 +348,9 @@ def validate_candidate_selectors(
             timing_path_max_ordered_pins=timing_path_max_ordered_pins,
             timing_path_max_ordered_cells=timing_path_max_ordered_cells,
             timing_path_max_branch_records=timing_path_max_branch_records,
+            timing_path_branch_pair_scan_limit=timing_path_branch_pair_scan_limit,
+            timing_path_segment_fallback_limit=timing_path_segment_fallback_limit,
+            timing_path_anchor_search_limit=timing_path_anchor_search_limit,
             results=(),
         )
     tcl_path = Path(vivado_session.project_root) / "tcl" / "feature_extraction.tcl"
@@ -309,7 +368,10 @@ def validate_candidate_selectors(
             f"{max_paths} {nworst} "
             f"{timing_path_max_ordered_pins} "
             f"{timing_path_max_ordered_cells} "
-            f"{timing_path_max_branch_records}"
+            f"{timing_path_max_branch_records} "
+            f"{timing_path_branch_pair_scan_limit} "
+            f"{timing_path_segment_fallback_limit} "
+            f"{timing_path_anchor_search_limit}"
         )
     output = vivado_session.run_tcl(
         "\n".join(calls),
@@ -324,6 +386,9 @@ def validate_candidate_selectors(
         timing_path_max_ordered_pins=timing_path_max_ordered_pins,
         timing_path_max_ordered_cells=timing_path_max_ordered_cells,
         timing_path_max_branch_records=timing_path_max_branch_records,
+        timing_path_branch_pair_scan_limit=timing_path_branch_pair_scan_limit,
+        timing_path_segment_fallback_limit=timing_path_segment_fallback_limit,
+        timing_path_anchor_search_limit=timing_path_anchor_search_limit,
     )
 
 
@@ -368,6 +433,9 @@ def parse_selector_validation_output(
     timing_path_max_ordered_pins: int = TIMING_PATH_MAX_ORDERED_PINS_DEFAULT,
     timing_path_max_ordered_cells: int = TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT,
     timing_path_max_branch_records: int = TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT,
+    timing_path_branch_pair_scan_limit: int = TIMING_PATH_BRANCH_PAIR_SCAN_LIMIT_DEFAULT,
+    timing_path_segment_fallback_limit: int = TIMING_PATH_SEGMENT_FALLBACK_LIMIT_DEFAULT,
+    timing_path_anchor_search_limit: int = TIMING_PATH_ANCHOR_SEARCH_LIMIT_DEFAULT,
 ) -> SelectorValidationExport:
     headers: dict[str, dict[str, str]] = {}
     setup_paths: dict[str, list[VivadoCriticalPathRecord]] = {}
@@ -426,6 +494,9 @@ def parse_selector_validation_output(
                 "timing_path_max_ordered_pins": timing_path_max_ordered_pins,
                 "timing_path_max_ordered_cells": timing_path_max_ordered_cells,
                 "timing_path_max_branch_records": timing_path_max_branch_records,
+                "timing_path_branch_pair_scan_limit": timing_path_branch_pair_scan_limit,
+                "timing_path_segment_fallback_limit": timing_path_segment_fallback_limit,
+                "timing_path_anchor_search_limit": timing_path_anchor_search_limit,
                 "queried_path_count": 0,
                 "truncated_by_cap": False,
                 "reason": "selector_validation_header_missing",
@@ -453,6 +524,9 @@ def parse_selector_validation_output(
             expected_timing_path_max_ordered_pins=timing_path_max_ordered_pins,
             expected_timing_path_max_ordered_cells=timing_path_max_ordered_cells,
             expected_timing_path_max_branch_records=timing_path_max_branch_records,
+            expected_timing_path_branch_pair_scan_limit=timing_path_branch_pair_scan_limit,
+            expected_timing_path_segment_fallback_limit=timing_path_segment_fallback_limit,
+            expected_timing_path_anchor_search_limit=timing_path_anchor_search_limit,
         )
         paths = tuple(setup_paths.get(candidate_group_id, ()))
         if validation["queried_path_count"] != len(paths):
@@ -471,6 +545,12 @@ def parse_selector_validation_output(
                 "ordered_cells": validation["timing_path_max_ordered_cells"],
                 "branch_records": validation["timing_path_max_branch_records"],
             },
+        )
+        _verify_branch_extraction_budgets_match_header(
+            paths,
+            branch_pair_scan_limit=validation["timing_path_branch_pair_scan_limit"],
+            segment_fallback_limit=validation["timing_path_segment_fallback_limit"],
+            anchor_search_limit=validation["timing_path_anchor_search_limit"],
         )
         status = "ok"
         timing: dict[str, Any] | None = None
@@ -512,6 +592,9 @@ def parse_selector_validation_output(
         timing_path_max_ordered_pins=timing_path_max_ordered_pins,
         timing_path_max_ordered_cells=timing_path_max_ordered_cells,
         timing_path_max_branch_records=timing_path_max_branch_records,
+        timing_path_branch_pair_scan_limit=timing_path_branch_pair_scan_limit,
+        timing_path_segment_fallback_limit=timing_path_segment_fallback_limit,
+        timing_path_anchor_search_limit=timing_path_anchor_search_limit,
         results=tuple(results),
     )
 
@@ -552,6 +635,18 @@ def _parse_export_header(
         fields,
         "timing_path_max_branch_records",
     )
+    timing_path_branch_pair_scan_limit = _positive_int_field(
+        fields,
+        "timing_path_branch_pair_scan_limit",
+    )
+    timing_path_segment_fallback_limit = _non_negative_int_field(
+        fields,
+        "timing_path_segment_fallback_limit",
+    )
+    timing_path_anchor_search_limit = _positive_int_field(
+        fields,
+        "timing_path_anchor_search_limit",
+    )
     _verify_path_limits_match_header(
         paths,
         {
@@ -559,6 +654,12 @@ def _parse_export_header(
             "ordered_cells": timing_path_max_ordered_cells,
             "branch_records": timing_path_max_branch_records,
         },
+    )
+    _verify_branch_extraction_budgets_match_header(
+        paths,
+        branch_pair_scan_limit=timing_path_branch_pair_scan_limit,
+        segment_fallback_limit=timing_path_segment_fallback_limit,
+        anchor_search_limit=timing_path_anchor_search_limit,
     )
     return VivadoCriticalPathExport(
         target_clock=_require_field(fields, "target_clock"),
@@ -569,6 +670,9 @@ def _parse_export_header(
         timing_path_max_ordered_pins=timing_path_max_ordered_pins,
         timing_path_max_ordered_cells=timing_path_max_ordered_cells,
         timing_path_max_branch_records=timing_path_max_branch_records,
+        timing_path_branch_pair_scan_limit=timing_path_branch_pair_scan_limit,
+        timing_path_segment_fallback_limit=timing_path_segment_fallback_limit,
+        timing_path_anchor_search_limit=timing_path_anchor_search_limit,
         paths=paths,
     )
 
@@ -658,6 +762,9 @@ def _parse_selector_validation_header(
     expected_timing_path_max_ordered_pins: int,
     expected_timing_path_max_ordered_cells: int,
     expected_timing_path_max_branch_records: int,
+    expected_timing_path_branch_pair_scan_limit: int,
+    expected_timing_path_segment_fallback_limit: int,
+    expected_timing_path_anchor_search_limit: int,
 ) -> dict[str, Any]:
     schema_version = _require_int(fields, "schema_version")
     if schema_version != TCL_RECORD_SCHEMA_VERSION:
@@ -702,15 +809,33 @@ def _parse_selector_validation_header(
         fields,
         "timing_path_max_branch_records",
     )
+    timing_path_branch_pair_scan_limit = _positive_int_field(
+        fields,
+        "timing_path_branch_pair_scan_limit",
+    )
+    timing_path_segment_fallback_limit = _non_negative_int_field(
+        fields,
+        "timing_path_segment_fallback_limit",
+    )
+    timing_path_anchor_search_limit = _positive_int_field(
+        fields,
+        "timing_path_anchor_search_limit",
+    )
     expected_limits = {
         "timing_path_max_ordered_pins": expected_timing_path_max_ordered_pins,
         "timing_path_max_ordered_cells": expected_timing_path_max_ordered_cells,
         "timing_path_max_branch_records": expected_timing_path_max_branch_records,
+        "timing_path_branch_pair_scan_limit": expected_timing_path_branch_pair_scan_limit,
+        "timing_path_segment_fallback_limit": expected_timing_path_segment_fallback_limit,
+        "timing_path_anchor_search_limit": expected_timing_path_anchor_search_limit,
     }
     actual_limits = {
         "timing_path_max_ordered_pins": timing_path_max_ordered_pins,
         "timing_path_max_ordered_cells": timing_path_max_ordered_cells,
         "timing_path_max_branch_records": timing_path_max_branch_records,
+        "timing_path_branch_pair_scan_limit": timing_path_branch_pair_scan_limit,
+        "timing_path_segment_fallback_limit": timing_path_segment_fallback_limit,
+        "timing_path_anchor_search_limit": timing_path_anchor_search_limit,
     }
     for field_name, expected_value in expected_limits.items():
         if actual_limits[field_name] != expected_value:
@@ -739,6 +864,9 @@ def _parse_selector_validation_header(
         "timing_path_max_ordered_pins": timing_path_max_ordered_pins,
         "timing_path_max_ordered_cells": timing_path_max_ordered_cells,
         "timing_path_max_branch_records": timing_path_max_branch_records,
+        "timing_path_branch_pair_scan_limit": timing_path_branch_pair_scan_limit,
+        "timing_path_segment_fallback_limit": timing_path_segment_fallback_limit,
+        "timing_path_anchor_search_limit": timing_path_anchor_search_limit,
         "queried_path_count": queried_path_count,
         "truncated_by_cap": truncated_by_cap,
     }
@@ -938,12 +1066,21 @@ def _parse_path_record(
         )
     first_data_source_pin = _optional_single_name(fields, "first_data_source_pin")
     capture_data_pin = _optional_single_name(fields, "capture_data_pin")
-    if ordered_nets and (first_data_source_pin is None or capture_data_pin is None):
-        raise VivadoTimingExportError(
-            "Branch records require first_data_source_pin and capture_data_pin"
-        )
     ordered_pins = _require_non_empty_names(fields, "ordered_pins")
     ordered_cells = _require_non_empty_names(fields, "ordered_cells")
+    branch_extraction = _parse_path_branch_extraction(
+        fields,
+        emitted_branch_record_count=len(ordered_nets),
+    )
+    if (
+        ordered_nets
+        and (first_data_source_pin is None or capture_data_pin is None)
+        and not branch_extraction["anchor_search_limited"]
+    ):
+        raise VivadoTimingExportError(
+            "Branch records require first_data_source_pin and capture_data_pin "
+            "unless branch extraction anchor search was explicitly limited"
+        )
     evidence_limits = _parse_path_evidence_limits(
         fields,
         emitted_counts={
@@ -984,7 +1121,242 @@ def _parse_path_record(
         first_data_source_pin=first_data_source_pin,
         capture_data_pin=capture_data_pin,
         evidence_limits=evidence_limits,
+        branch_extraction=branch_extraction,
     )
+
+
+def _parse_path_branch_extraction(
+    fields: dict[str, str],
+    *,
+    emitted_branch_record_count: int,
+) -> dict[str, Any]:
+    prefix = "branch_extraction_"
+    source = _require_field(fields, prefix + "source")
+    if source != "Vivado timing path adjacent pin pairs":
+        raise VivadoTimingExportError(f"Unexpected branch_extraction.source: {source}")
+    branch_pair_scan_limit = _positive_int_field(
+        fields,
+        prefix + "branch_pair_scan_limit",
+    )
+    segment_fallback_limit = _non_negative_int_field(
+        fields,
+        prefix + "segment_fallback_limit",
+    )
+    anchor_search_limit = _positive_int_field(
+        fields,
+        prefix + "anchor_search_limit",
+    )
+    adjacent_pair_count = _non_negative_int_field(fields, prefix + "adjacent_pair_count")
+    candidate_inter_cell_pair_count_known = _require_bool(
+        fields,
+        prefix + "candidate_inter_cell_pair_count_known",
+    )
+    candidate_inter_cell_pair_count = _non_negative_int_field(
+        fields,
+        prefix + "candidate_inter_cell_pair_count",
+    )
+    candidate_inter_cell_pair_count_seen = _non_negative_int_field(
+        fields,
+        prefix + "candidate_inter_cell_pair_count_seen",
+    )
+    branch_pairs_scanned = _non_negative_int_field(
+        fields,
+        prefix + "branch_pairs_scanned",
+    )
+    branch_pairs_skipped_by_budget_known = _require_bool(
+        fields,
+        prefix + "branch_pairs_skipped_by_budget_known",
+    )
+    branch_pairs_skipped_by_budget = _non_negative_int_field(
+        fields,
+        prefix + "branch_pairs_skipped_by_budget",
+    )
+    unscanned_adjacent_pair_count_upper_bound = _non_negative_int_field(
+        fields,
+        prefix + "unscanned_adjacent_pair_count_upper_bound",
+    )
+    segment_fallback_attempted_count = _non_negative_int_field(
+        fields,
+        prefix + "segment_fallback_attempted_count",
+    )
+    segment_fallback_skipped_by_budget = _non_negative_int_field(
+        fields,
+        prefix + "segment_fallback_skipped_by_budget",
+    )
+    resolved_immediate_count = _non_negative_int_field(
+        fields,
+        prefix + "resolved_immediate_count",
+    )
+    resolved_with_segments_count = _non_negative_int_field(
+        fields,
+        prefix + "resolved_with_segments_count",
+    )
+    unresolved_no_common_net_count = _non_negative_int_field(
+        fields,
+        prefix + "unresolved_no_common_net_count",
+    )
+    unresolved_branch_pair_count = _non_negative_int_field(
+        fields,
+        prefix + "unresolved_branch_pair_count",
+    )
+    resolved_branch_record_count = _non_negative_int_field(
+        fields,
+        prefix + "resolved_branch_record_count",
+    )
+    emitted_count = _non_negative_int_field(
+        fields,
+        prefix + "emitted_branch_record_count",
+    )
+    first_anchor_search_status = _require_field(
+        fields,
+        prefix + "first_anchor_search_status",
+    )
+    first_anchor_search_limited = _require_bool(
+        fields,
+        prefix + "first_anchor_search_limited",
+    )
+    first_anchor_adjacent_pairs_scanned = _non_negative_int_field(
+        fields,
+        prefix + "first_anchor_adjacent_pairs_scanned",
+    )
+    capture_anchor_search_status = _require_field(
+        fields,
+        prefix + "capture_anchor_search_status",
+    )
+    capture_anchor_search_limited = _require_bool(
+        fields,
+        prefix + "capture_anchor_search_limited",
+    )
+    capture_anchor_adjacent_pairs_scanned = _non_negative_int_field(
+        fields,
+        prefix + "capture_anchor_adjacent_pairs_scanned",
+    )
+    source_limited = _require_bool(fields, prefix + "source_limited")
+    status = _require_field(fields, prefix + "status")
+    reason = fields.get(prefix + "reason", "")
+
+    if branch_pairs_scanned > branch_pair_scan_limit:
+        raise VivadoTimingExportError("branch_pairs_scanned exceeds branch_pair_scan_limit")
+    if segment_fallback_attempted_count > segment_fallback_limit:
+        raise VivadoTimingExportError(
+            "segment_fallback_attempted_count exceeds segment_fallback_limit"
+        )
+    if emitted_count != emitted_branch_record_count:
+        raise VivadoTimingExportError(
+            "branch_extraction emitted_branch_record_count mismatch: "
+            f"metadata={emitted_count} actual={emitted_branch_record_count}"
+        )
+    resolved_count = resolved_immediate_count + resolved_with_segments_count
+    if resolved_count != resolved_branch_record_count:
+        raise VivadoTimingExportError(
+            "branch_extraction resolved counts must equal resolved_branch_record_count"
+        )
+    if emitted_count > resolved_branch_record_count:
+        raise VivadoTimingExportError(
+            "branch_extraction emitted_branch_record_count exceeds resolved count"
+        )
+    if unresolved_branch_pair_count < (
+        segment_fallback_skipped_by_budget + unresolved_no_common_net_count
+    ):
+        raise VivadoTimingExportError(
+            "unresolved_branch_pair_count must include skipped fallback and "
+            "unresolved common-net cases"
+        )
+    if resolved_count + unresolved_branch_pair_count > branch_pairs_scanned:
+        raise VivadoTimingExportError(
+            "resolved and unresolved branch pair counts exceed scanned pairs"
+        )
+    if candidate_inter_cell_pair_count_seen < branch_pairs_scanned:
+        raise VivadoTimingExportError(
+            "candidate_inter_cell_pair_count_seen is less than branch_pairs_scanned"
+        )
+    if candidate_inter_cell_pair_count_known:
+        if candidate_inter_cell_pair_count < branch_pairs_scanned:
+            raise VivadoTimingExportError(
+                "candidate_inter_cell_pair_count is less than branch_pairs_scanned"
+            )
+        if branch_pairs_skipped_by_budget_known and (
+            branch_pairs_skipped_by_budget
+            != candidate_inter_cell_pair_count - branch_pairs_scanned
+        ):
+            raise VivadoTimingExportError(
+                "branch_pairs_skipped_by_budget must equal candidate_inter_cell_pair_count "
+                "minus branch_pairs_scanned when counts are known"
+            )
+    if not branch_pairs_skipped_by_budget_known and branch_pairs_skipped_by_budget != 0:
+        raise VivadoTimingExportError(
+            "branch_pairs_skipped_by_budget must be 0 when skipped count is unknown"
+        )
+    if source_limited and not reason:
+        raise VivadoTimingExportError(
+            "branch_extraction.reason is required when branch evidence is source-limited"
+        )
+    budget_limited = (
+        branch_pairs_skipped_by_budget > 0
+        or unscanned_adjacent_pair_count_upper_bound > 0
+        or segment_fallback_skipped_by_budget > 0
+        or first_anchor_search_limited
+        or capture_anchor_search_limited
+    )
+    incomplete = budget_limited or unresolved_branch_pair_count > 0
+    if source_limited != incomplete:
+        raise VivadoTimingExportError(
+            "branch_extraction.source_limited must match budget or unresolved evidence"
+        )
+    allowed_statuses = {"complete", "budget_limited", "partial_unresolved"}
+    if status not in allowed_statuses:
+        raise VivadoTimingExportError(
+            f"branch_extraction.status must be one of {sorted(allowed_statuses)}"
+        )
+    if status == "complete" and source_limited:
+        raise VivadoTimingExportError(
+            "branch_extraction.status cannot be complete when source_limited is true"
+        )
+    if status == "budget_limited" and not budget_limited:
+        raise VivadoTimingExportError(
+            "branch_extraction.status budget_limited requires a budget limit condition"
+        )
+    if status == "partial_unresolved" and budget_limited:
+        raise VivadoTimingExportError(
+            "branch_extraction.status must be budget_limited when a budget was reached"
+        )
+    anchor_search_limited = first_anchor_search_limited or capture_anchor_search_limited
+    return {
+        "source": source,
+        "branch_pair_scan_limit": branch_pair_scan_limit,
+        "segment_fallback_limit": segment_fallback_limit,
+        "anchor_search_limit": anchor_search_limit,
+        "adjacent_pair_count": adjacent_pair_count,
+        "candidate_inter_cell_pair_count_known": candidate_inter_cell_pair_count_known,
+        "candidate_inter_cell_pair_count": candidate_inter_cell_pair_count,
+        "candidate_inter_cell_pair_count_seen": candidate_inter_cell_pair_count_seen,
+        "branch_pairs_scanned": branch_pairs_scanned,
+        "branch_pairs_skipped_by_budget_known": branch_pairs_skipped_by_budget_known,
+        "branch_pairs_skipped_by_budget": branch_pairs_skipped_by_budget,
+        "unscanned_adjacent_pair_count_upper_bound": unscanned_adjacent_pair_count_upper_bound,
+        "segment_fallback_attempted_count": segment_fallback_attempted_count,
+        "segment_fallback_skipped_by_budget": segment_fallback_skipped_by_budget,
+        "resolved_immediate_count": resolved_immediate_count,
+        "resolved_with_segments_count": resolved_with_segments_count,
+        "unresolved_no_common_net_count": unresolved_no_common_net_count,
+        "unresolved_branch_pair_count": unresolved_branch_pair_count,
+        "resolved_branch_record_count": resolved_branch_record_count,
+        "emitted_branch_record_count": emitted_count,
+        "first_anchor_search": {
+            "status": first_anchor_search_status,
+            "limited": first_anchor_search_limited,
+            "adjacent_pairs_scanned": first_anchor_adjacent_pairs_scanned,
+        },
+        "capture_anchor_search": {
+            "status": capture_anchor_search_status,
+            "limited": capture_anchor_search_limited,
+            "adjacent_pairs_scanned": capture_anchor_adjacent_pairs_scanned,
+        },
+        "anchor_search_limited": anchor_search_limited,
+        "source_limited": source_limited,
+        "status": status,
+        "reason": reason,
+    }
 
 
 def _parse_path_evidence_limits(
@@ -1091,6 +1463,29 @@ def _verify_path_limits_match_header(
                 )
 
 
+def _verify_branch_extraction_budgets_match_header(
+    paths: Sequence[VivadoCriticalPathRecord],
+    *,
+    branch_pair_scan_limit: int,
+    segment_fallback_limit: int,
+    anchor_search_limit: int,
+) -> None:
+    for path in paths:
+        branch_extraction = path.branch_extraction
+        expected = {
+            "branch_pair_scan_limit": branch_pair_scan_limit,
+            "segment_fallback_limit": segment_fallback_limit,
+            "anchor_search_limit": anchor_search_limit,
+        }
+        for field_name, expected_value in expected.items():
+            actual = branch_extraction.get(field_name)
+            if actual != expected_value:
+                raise VivadoTimingExportError(
+                    f"Path rank {path.path_rank} branch_extraction.{field_name} "
+                    "does not match timing export header"
+                )
+
+
 def _aggregate_path_evidence_limits(
     paths: Sequence[VivadoCriticalPathRecord],
 ) -> dict[str, Any]:
@@ -1123,20 +1518,62 @@ def _aggregate_path_evidence_limits(
             "max_observed_count": max_observed,
             "max_emitted_count": max_emitted,
         }
+    branch_extraction = _aggregate_branch_extraction(paths)
+    source_limited = source_limited or branch_extraction["source_limited"]
     return {
         "source": "Vivado timing path export",
         "paths_considered": len(paths),
         "source_limited": source_limited,
         "status": "source_limited" if source_limited else "complete",
         "limits": limits,
+        "branch_extraction": branch_extraction,
         "notes": (
             [
-                "Selector timing was aggregated from capped path-object samples; "
-                "omitted pins, cells, or branches are not negative evidence."
+                "Selector timing was aggregated from capped or budget-limited "
+                "path-object samples; omitted pins, cells, or branches are not "
+                "negative evidence."
             ]
             if source_limited
             else []
         ),
+    }
+
+
+def _aggregate_branch_extraction(
+    paths: Sequence[VivadoCriticalPathRecord],
+) -> dict[str, Any]:
+    paths_with_branch_pair_budget = 0
+    paths_with_segment_budget = 0
+    paths_with_source_limited = 0
+    total_unscanned_upper = 0
+    total_segment_skipped = 0
+    for path in paths:
+        branch_extraction = path.branch_extraction
+        unscanned_upper = _mapping_non_negative_int(
+            branch_extraction,
+            "unscanned_adjacent_pair_count_upper_bound",
+        )
+        segment_skipped = _mapping_non_negative_int(
+            branch_extraction,
+            "segment_fallback_skipped_by_budget",
+        )
+        if unscanned_upper > 0:
+            paths_with_branch_pair_budget += 1
+        if segment_skipped > 0:
+            paths_with_segment_budget += 1
+        if branch_extraction.get("source_limited") is True:
+            paths_with_source_limited += 1
+        total_unscanned_upper += unscanned_upper
+        total_segment_skipped += segment_skipped
+    return {
+        "source": "Vivado timing path adjacent pin pairs",
+        "paths_considered": len(paths),
+        "source_limited": paths_with_source_limited > 0,
+        "paths_with_branch_pair_scan_budget_reached": paths_with_branch_pair_budget,
+        "paths_with_segment_fallback_budget_reached": paths_with_segment_budget,
+        "paths_with_source_limited_branch_extraction": paths_with_source_limited,
+        "total_unscanned_adjacent_pair_count_upper_bound": total_unscanned_upper,
+        "total_segment_fallback_skipped_by_budget": total_segment_skipped,
     }
 
 
