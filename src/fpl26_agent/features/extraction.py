@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 import math
 from pathlib import Path
+import time
+import traceback
 from typing import Any
 
 from fpl26_agent.config import FeatureExtractionConfig, PolicyThresholds
@@ -275,6 +278,7 @@ def extract_feature_evidence(
     config: FeatureEvidenceExtractionConfig | Mapping[str, Any] | None = None,
     previous_attempts: Sequence[Mapping[str, Any]] = (),
     vivado_congestion_report_path: Path | None = None,
+    timeline: Any | None = None,
 ) -> FeatureEvidenceExtractionResult:
     """Build the production evidence-first feature snapshot from live sessions."""
 
@@ -287,138 +291,186 @@ def extract_feature_evidence(
     checkpoint_id = _checkpoint_id(checkpoint, iteration=iteration)
     operations: list[dict[str, Any]] = []
 
-    critical_path_export = export_vivado_critical_paths(
-        vivado_session,
-        target_clock,
-        max_paths=extraction_config.max_paths,
-        nworst=extraction_config.nworst,
-        timing_path_max_ordered_pins=extraction_config.timing_path_max_ordered_pins,
-        timing_path_max_ordered_cells=extraction_config.timing_path_max_ordered_cells,
-        timing_path_max_branch_records=extraction_config.timing_path_max_branch_records,
-    )
-    _record_operation(operations, "export_vivado_critical_paths")
-
-    candidate_snapshot = build_candidate_path_group_snapshot(
-        critical_path_export,
-        iteration=iteration,
-        top_k=extraction_config.top_k_candidate_groups,
-    )
-    _record_operation(operations, "build_candidate_path_group_snapshot")
-
-    selector_validation_export = validate_candidate_selectors(
-        vivado_session,
-        candidate_snapshot,
-        max_paths=extraction_config.selector_validation_max_paths,
-        nworst=extraction_config.selector_validation_nworst,
-        timing_path_max_ordered_pins=extraction_config.timing_path_max_ordered_pins,
-        timing_path_max_ordered_cells=extraction_config.timing_path_max_ordered_cells,
-        timing_path_max_branch_records=extraction_config.timing_path_max_branch_records,
-    )
-    candidate_snapshot = apply_selector_validation_to_snapshot(
-        candidate_snapshot,
-        selector_validation_export,
-    )
-    _record_operation(operations, "validate_candidate_selectors")
-
-    path_group_validation_export = validate_vivado_path_groups(
-        vivado_session,
-        candidate_snapshot,
-        max_paths=extraction_config.path_group_validation_max_paths,
-        nworst=extraction_config.path_group_validation_nworst,
-    )
-    candidate_snapshot = apply_path_group_validation_to_snapshot(
-        candidate_snapshot,
-        path_group_validation_export,
-    )
-    _record_operation(operations, "validate_vivado_path_groups")
-
-    global_context_payload = build_global_context(
-        vivado_session,
-        target_clock=target_clock,
-        checkpoint_id=checkpoint_id,
-        vivado_path_export=critical_path_export,
-        previous_attempts=previous_attempts,
-    )
-    _attach_feature_extraction_limits(global_context_payload, extraction_config)
-    global_context_payload["vivado_congestion_summary"] = collect_vivado_congestion(
-        vivado_session,
-        raw_report_path=vivado_congestion_report_path,
-    )
-    _record_operation(operations, "build_global_context")
-
-    candidate_snapshot, rapidwright_mapping_report, rapidwright_enrichment_report = (
-        _enrich_and_apply(
-            rw_worker=rw_worker,
-            checkpoint_identity=checkpoint_identity,
-            candidate_snapshot=candidate_snapshot,
-            critical_path_export=critical_path_export,
-            high_fanout_min=extraction_config.high_fanout_min,
-            global_context_payload=global_context_payload,
+    def timed_operation(operation: str, details: Mapping[str, Any] | None = None):
+        return _timed_operation(
+            operations,
+            operation,
+            timeline=timeline,
+            details=details,
         )
-    )
-    vivado_blocker_report = _collect_and_apply_blockers(
-        vivado_session=vivado_session,
-        checkpoint_identity=checkpoint_identity,
-        candidate_snapshot=candidate_snapshot,
-        critical_path_export=critical_path_export,
-    )
-    _apply_candidate_group_blocker_summary(
-        global_context_payload,
-        vivado_blocker_report,
-    )
-    rapidwright_enrichment_report = attach_vivado_blockers_to_enrichment(
-        rapidwright_enrichment_report,
-        vivado_blocker_report,
-    )
-    candidate_snapshot = apply_vivado_blockers_to_snapshot(
-        candidate_snapshot,
-        vivado_blocker_report,
-    )
-    _record_operation(operations, "enrich_candidate_path_groups")
 
-    branch_splitting_report: dict[str, Any]
-    branch_plan = plan_branch_splitting(
-        candidate_snapshot,
-        vivado_path_export=critical_path_export,
-        rapidwright_enrichment_report=rapidwright_enrichment_report,
-        top_k=extraction_config.top_k_candidate_groups,
-        selector_validation_max_paths=extraction_config.selector_validation_max_paths,
-        selector_validation_nworst=extraction_config.selector_validation_nworst,
-        config=extraction_config.branch_splitting,
-    )
-    branch_splitting_report = branch_plan.report
-    _record_operation(operations, "plan_branch_splitting")
-
-    split_groups = branch_plan.split_candidate_snapshot.get("candidate_path_groups", [])
-    if isinstance(split_groups, list) and split_groups:
-        split_selector_validation_export = validate_candidate_selectors(
+    with timed_operation(
+        "export_vivado_critical_paths",
+        {
+            "target_clock": target_clock,
+            "max_paths": extraction_config.max_paths,
+            "nworst": extraction_config.nworst,
+        },
+    ):
+        critical_path_export = export_vivado_critical_paths(
             vivado_session,
-            branch_plan.split_candidate_snapshot,
+            target_clock,
+            max_paths=extraction_config.max_paths,
+            nworst=extraction_config.nworst,
+            timing_path_max_ordered_pins=extraction_config.timing_path_max_ordered_pins,
+            timing_path_max_ordered_cells=extraction_config.timing_path_max_ordered_cells,
+            timing_path_max_branch_records=extraction_config.timing_path_max_branch_records,
+        )
+
+    with timed_operation(
+        "build_candidate_path_group_snapshot",
+        {"top_k_candidate_groups": extraction_config.top_k_candidate_groups},
+    ):
+        candidate_snapshot = build_candidate_path_group_snapshot(
+            critical_path_export,
+            iteration=iteration,
+            top_k=extraction_config.top_k_candidate_groups,
+        )
+
+    with timed_operation(
+        "validate_candidate_selectors",
+        {
+            "max_paths": extraction_config.selector_validation_max_paths,
+            "nworst": extraction_config.selector_validation_nworst,
+            "candidate_group_count": _candidate_group_count(candidate_snapshot),
+        },
+    ):
+        selector_validation_export = validate_candidate_selectors(
+            vivado_session,
+            candidate_snapshot,
             max_paths=extraction_config.selector_validation_max_paths,
             nworst=extraction_config.selector_validation_nworst,
             timing_path_max_ordered_pins=extraction_config.timing_path_max_ordered_pins,
             timing_path_max_ordered_cells=extraction_config.timing_path_max_ordered_cells,
             timing_path_max_branch_records=extraction_config.timing_path_max_branch_records,
         )
-        selector_valid_split_snapshot = build_selector_valid_branch_split_snapshot(
-            branch_plan.split_candidate_snapshot,
-            split_selector_validation_export,
+        candidate_snapshot = apply_selector_validation_to_snapshot(
+            candidate_snapshot,
+            selector_validation_export,
         )
+
+    with timed_operation(
+        "validate_vivado_path_groups",
+        {
+            "max_paths": extraction_config.path_group_validation_max_paths,
+            "nworst": extraction_config.path_group_validation_nworst,
+            "candidate_group_count": _candidate_group_count(candidate_snapshot),
+        },
+    ):
+        path_group_validation_export = validate_vivado_path_groups(
+            vivado_session,
+            candidate_snapshot,
+            max_paths=extraction_config.path_group_validation_max_paths,
+            nworst=extraction_config.path_group_validation_nworst,
+        )
+        candidate_snapshot = apply_path_group_validation_to_snapshot(
+            candidate_snapshot,
+            path_group_validation_export,
+        )
+
+    with timed_operation(
+        "build_global_context",
+        {"target_clock": target_clock, "checkpoint_id": checkpoint_id},
+    ):
+        global_context_payload = build_global_context(
+            vivado_session,
+            target_clock=target_clock,
+            checkpoint_id=checkpoint_id,
+            vivado_path_export=critical_path_export,
+            previous_attempts=previous_attempts,
+        )
+        _attach_feature_extraction_limits(global_context_payload, extraction_config)
+        global_context_payload["vivado_congestion_summary"] = collect_vivado_congestion(
+            vivado_session,
+            raw_report_path=vivado_congestion_report_path,
+        )
+
+    with timed_operation(
+        "enrich_candidate_path_groups",
+        {"candidate_group_count": _candidate_group_count(candidate_snapshot)},
+    ):
+        candidate_snapshot, rapidwright_mapping_report, rapidwright_enrichment_report = (
+            _enrich_and_apply(
+                rw_worker=rw_worker,
+                checkpoint_identity=checkpoint_identity,
+                candidate_snapshot=candidate_snapshot,
+                critical_path_export=critical_path_export,
+                high_fanout_min=extraction_config.high_fanout_min,
+                global_context_payload=global_context_payload,
+            )
+        )
+        vivado_blocker_report = _collect_and_apply_blockers(
+            vivado_session=vivado_session,
+            checkpoint_identity=checkpoint_identity,
+            candidate_snapshot=candidate_snapshot,
+            critical_path_export=critical_path_export,
+        )
+        _apply_candidate_group_blocker_summary(
+            global_context_payload,
+            vivado_blocker_report,
+        )
+        rapidwright_enrichment_report = attach_vivado_blockers_to_enrichment(
+            rapidwright_enrichment_report,
+            vivado_blocker_report,
+        )
+        candidate_snapshot = apply_vivado_blockers_to_snapshot(
+            candidate_snapshot,
+            vivado_blocker_report,
+        )
+
+    with timed_operation(
+        "plan_branch_splitting",
+        {"candidate_group_count": _candidate_group_count(candidate_snapshot)},
+    ):
+        branch_plan = plan_branch_splitting(
+            candidate_snapshot,
+            vivado_path_export=critical_path_export,
+            rapidwright_enrichment_report=rapidwright_enrichment_report,
+            top_k=extraction_config.top_k_candidate_groups,
+            selector_validation_max_paths=extraction_config.selector_validation_max_paths,
+            selector_validation_nworst=extraction_config.selector_validation_nworst,
+            config=extraction_config.branch_splitting,
+        )
+        branch_splitting_report = branch_plan.report
+
+    split_groups = branch_plan.split_candidate_snapshot.get("candidate_path_groups", [])
+    if isinstance(split_groups, list) and split_groups:
+        with timed_operation(
+            "validate_branch_split_selectors",
+            {"candidate_group_count": len(split_groups)},
+        ):
+            split_selector_validation_export = validate_candidate_selectors(
+                vivado_session,
+                branch_plan.split_candidate_snapshot,
+                max_paths=extraction_config.selector_validation_max_paths,
+                nworst=extraction_config.selector_validation_nworst,
+                timing_path_max_ordered_pins=extraction_config.timing_path_max_ordered_pins,
+                timing_path_max_ordered_cells=extraction_config.timing_path_max_ordered_cells,
+                timing_path_max_branch_records=extraction_config.timing_path_max_branch_records,
+            )
+            selector_valid_split_snapshot = build_selector_valid_branch_split_snapshot(
+                branch_plan.split_candidate_snapshot,
+                split_selector_validation_export,
+            )
         selector_valid_groups = selector_valid_split_snapshot.get(
             "candidate_path_groups",
             [],
         )
         if isinstance(selector_valid_groups, list) and selector_valid_groups:
-            split_path_group_validation_export = validate_vivado_path_groups(
-                vivado_session,
-                selector_valid_split_snapshot,
-                max_paths=extraction_config.path_group_validation_max_paths,
-                nworst=extraction_config.path_group_validation_nworst,
-            )
-            selector_valid_split_snapshot = apply_path_group_validation_to_snapshot(
-                selector_valid_split_snapshot,
-                split_path_group_validation_export,
-            )
+            with timed_operation(
+                "validate_branch_split_path_groups",
+                {"candidate_group_count": len(selector_valid_groups)},
+            ):
+                split_path_group_validation_export = validate_vivado_path_groups(
+                    vivado_session,
+                    selector_valid_split_snapshot,
+                    max_paths=extraction_config.path_group_validation_max_paths,
+                    nworst=extraction_config.path_group_validation_nworst,
+                )
+                selector_valid_split_snapshot = apply_path_group_validation_to_snapshot(
+                    selector_valid_split_snapshot,
+                    split_path_group_validation_export,
+                )
         else:
             split_path_group_validation_export = VivadoPathGroupValidationExport(
                 target_clock=branch_plan.split_candidate_snapshot["target_clock"],
@@ -428,119 +480,149 @@ def extract_feature_evidence(
             )
 
         previous_candidate_ids = _candidate_group_ids(candidate_snapshot)
-        branch_result = apply_branch_splitting_results(
-            candidate_snapshot,
-            branch_splitting_report=branch_splitting_report,
-            selector_valid_split_snapshot=selector_valid_split_snapshot,
-            split_selector_validation_export=split_selector_validation_export,
-            split_path_group_validation_export=split_path_group_validation_export.to_dict(),
-            top_k=extraction_config.top_k_candidate_groups,
-        )
-        branch_splitting_report = branch_result.report
-        candidate_snapshot = branch_result.candidate_path_group_snapshot
-        replacement_applied = _candidate_group_ids(candidate_snapshot) != previous_candidate_ids
-        _record_operation(operations, "apply_branch_splitting_results")
+        with timed_operation(
+            "apply_branch_splitting_results",
+            {
+                "candidate_group_count_before": len(previous_candidate_ids),
+                "split_candidate_group_count": len(split_groups),
+            },
+        ):
+            branch_result = apply_branch_splitting_results(
+                candidate_snapshot,
+                branch_splitting_report=branch_splitting_report,
+                selector_valid_split_snapshot=selector_valid_split_snapshot,
+                split_selector_validation_export=split_selector_validation_export,
+                split_path_group_validation_export=split_path_group_validation_export.to_dict(),
+                top_k=extraction_config.top_k_candidate_groups,
+            )
+            branch_splitting_report = branch_result.report
+            candidate_snapshot = branch_result.candidate_path_group_snapshot
+            replacement_applied = (
+                _candidate_group_ids(candidate_snapshot) != previous_candidate_ids
+            )
 
         if replacement_applied:
-            selector_validation_export = validate_candidate_selectors(
-                vivado_session,
-                candidate_snapshot,
-                max_paths=extraction_config.selector_validation_max_paths,
-                nworst=extraction_config.selector_validation_nworst,
-                timing_path_max_ordered_pins=extraction_config.timing_path_max_ordered_pins,
-                timing_path_max_ordered_cells=extraction_config.timing_path_max_ordered_cells,
-                timing_path_max_branch_records=extraction_config.timing_path_max_branch_records,
-            )
-            candidate_snapshot = apply_selector_validation_to_snapshot(
-                candidate_snapshot,
-                selector_validation_export,
-            )
-            path_group_validation_export = validate_vivado_path_groups(
-                vivado_session,
-                candidate_snapshot,
-                max_paths=extraction_config.path_group_validation_max_paths,
-                nworst=extraction_config.path_group_validation_nworst,
-            )
-            candidate_snapshot = apply_path_group_validation_to_snapshot(
-                candidate_snapshot,
-                path_group_validation_export,
-            )
-            candidate_snapshot, rapidwright_mapping_report, rapidwright_enrichment_report = (
-                _enrich_and_apply(
-                    rw_worker=rw_worker,
+            with timed_operation(
+                "validate_final_candidate_selectors",
+                {"candidate_group_count": _candidate_group_count(candidate_snapshot)},
+            ):
+                selector_validation_export = validate_candidate_selectors(
+                    vivado_session,
+                    candidate_snapshot,
+                    max_paths=extraction_config.selector_validation_max_paths,
+                    nworst=extraction_config.selector_validation_nworst,
+                    timing_path_max_ordered_pins=extraction_config.timing_path_max_ordered_pins,
+                    timing_path_max_ordered_cells=extraction_config.timing_path_max_ordered_cells,
+                    timing_path_max_branch_records=extraction_config.timing_path_max_branch_records,
+                )
+                candidate_snapshot = apply_selector_validation_to_snapshot(
+                    candidate_snapshot,
+                    selector_validation_export,
+                )
+            with timed_operation(
+                "validate_final_vivado_path_groups",
+                {"candidate_group_count": _candidate_group_count(candidate_snapshot)},
+            ):
+                path_group_validation_export = validate_vivado_path_groups(
+                    vivado_session,
+                    candidate_snapshot,
+                    max_paths=extraction_config.path_group_validation_max_paths,
+                    nworst=extraction_config.path_group_validation_nworst,
+                )
+                candidate_snapshot = apply_path_group_validation_to_snapshot(
+                    candidate_snapshot,
+                    path_group_validation_export,
+                )
+            with timed_operation(
+                "enrich_final_candidate_path_groups",
+                {"candidate_group_count": _candidate_group_count(candidate_snapshot)},
+            ):
+                candidate_snapshot, rapidwright_mapping_report, rapidwright_enrichment_report = (
+                    _enrich_and_apply(
+                        rw_worker=rw_worker,
+                        checkpoint_identity=checkpoint_identity,
+                        candidate_snapshot=candidate_snapshot,
+                        critical_path_export=critical_path_export,
+                        high_fanout_min=extraction_config.high_fanout_min,
+                        global_context_payload=global_context_payload,
+                    )
+                )
+                vivado_blocker_report = _collect_and_apply_blockers(
+                    vivado_session=vivado_session,
                     checkpoint_identity=checkpoint_identity,
                     candidate_snapshot=candidate_snapshot,
                     critical_path_export=critical_path_export,
-                    high_fanout_min=extraction_config.high_fanout_min,
-                    global_context_payload=global_context_payload,
                 )
-            )
-            vivado_blocker_report = _collect_and_apply_blockers(
-                vivado_session=vivado_session,
-                checkpoint_identity=checkpoint_identity,
-                candidate_snapshot=candidate_snapshot,
-                critical_path_export=critical_path_export,
-            )
-            _apply_candidate_group_blocker_summary(
-                global_context_payload,
-                vivado_blocker_report,
-            )
-            rapidwright_enrichment_report = attach_vivado_blockers_to_enrichment(
-                rapidwright_enrichment_report,
-                vivado_blocker_report,
-            )
-            candidate_snapshot = apply_vivado_blockers_to_snapshot(
-                candidate_snapshot,
-                vivado_blocker_report,
-            )
-            _record_operation(operations, "enrich_final_candidate_path_groups")
+                _apply_candidate_group_blocker_summary(
+                    global_context_payload,
+                    vivado_blocker_report,
+                )
+                rapidwright_enrichment_report = attach_vivado_blockers_to_enrichment(
+                    rapidwright_enrichment_report,
+                    vivado_blocker_report,
+                )
+                candidate_snapshot = apply_vivado_blockers_to_snapshot(
+                    candidate_snapshot,
+                    vivado_blocker_report,
+                )
 
-    cross_group_result = build_cross_group_context(
-        snapshot=candidate_snapshot,
-        rapidwright_enrichment=rapidwright_enrichment_report,
-        global_context=global_context_payload,
-    )
-    candidate_snapshot = cross_group_result.candidate_path_group_snapshot
-    cross_group_context_diagnostics = cross_group_result.diagnostics
-    _record_operation(operations, "build_cross_group_context")
+    with timed_operation(
+        "build_cross_group_context",
+        {"candidate_group_count": _candidate_group_count(candidate_snapshot)},
+    ):
+        cross_group_result = build_cross_group_context(
+            snapshot=candidate_snapshot,
+            rapidwright_enrichment=rapidwright_enrichment_report,
+            global_context=global_context_payload,
+        )
+        candidate_snapshot = cross_group_result.candidate_path_group_snapshot
+        cross_group_context_diagnostics = cross_group_result.diagnostics
 
-    evidence_flag_result = add_derived_evidence_flags(
-        snapshot=candidate_snapshot,
-        global_context=global_context_payload,
-        config=extraction_config.evidence_flags,
-    )
-    candidate_snapshot = evidence_flag_result.candidate_path_group_snapshot
-    derived_evidence_flags_diagnostics = evidence_flag_result.diagnostics
-    _record_operation(operations, "add_derived_evidence_flags")
+    with timed_operation(
+        "add_derived_evidence_flags",
+        {"candidate_group_count": _candidate_group_count(candidate_snapshot)},
+    ):
+        evidence_flag_result = add_derived_evidence_flags(
+            snapshot=candidate_snapshot,
+            global_context=global_context_payload,
+            config=extraction_config.evidence_flags,
+        )
+        candidate_snapshot = evidence_flag_result.candidate_path_group_snapshot
+        derived_evidence_flags_diagnostics = evidence_flag_result.diagnostics
 
-    _validate_evidence_bundle(global_context_payload, candidate_snapshot)
+    with timed_operation(
+        "validate_evidence_bundle",
+        {"candidate_group_count": _candidate_group_count(candidate_snapshot)},
+    ):
+        _validate_evidence_bundle(global_context_payload, candidate_snapshot)
     feature_snapshot = EvidenceFeatureSnapshot(
         benchmark_id=benchmark_id,
         global_context=global_context_payload,
         candidate_path_group_snapshot=candidate_snapshot,
     )
-    artifacts = {
-        contracts.VIVADO_CRITICAL_PATHS_ARTIFACT: critical_path_export.to_dict(),
-        contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT: _copy_json_like(candidate_snapshot),
-        contracts.SELECTOR_VALIDATION_ARTIFACT: selector_validation_export.to_dict(),
-        contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT: path_group_validation_export.to_dict(),
-        contracts.GLOBAL_CONTEXT_ARTIFACT: _copy_json_like(global_context_payload),
-        contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT: _copy_json_like(
-            rapidwright_mapping_report
-        ),
-        contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT: _copy_json_like(
-            rapidwright_enrichment_report
-        ),
-        contracts.BRANCH_SPLITTING_REPORT_ARTIFACT: _copy_json_like(
-            branch_splitting_report
-        ),
-        contracts.CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT: _copy_json_like(
-            cross_group_context_diagnostics
-        ),
-        contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT: _copy_json_like(
-            derived_evidence_flags_diagnostics
-        ),
-    }
+    with timed_operation("build_artifact_payloads"):
+        artifacts = {
+            contracts.VIVADO_CRITICAL_PATHS_ARTIFACT: critical_path_export.to_dict(),
+            contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT: _copy_json_like(candidate_snapshot),
+            contracts.SELECTOR_VALIDATION_ARTIFACT: selector_validation_export.to_dict(),
+            contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT: path_group_validation_export.to_dict(),
+            contracts.GLOBAL_CONTEXT_ARTIFACT: _copy_json_like(global_context_payload),
+            contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT: _copy_json_like(
+                rapidwright_mapping_report
+            ),
+            contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT: _copy_json_like(
+                rapidwright_enrichment_report
+            ),
+            contracts.BRANCH_SPLITTING_REPORT_ARTIFACT: _copy_json_like(
+                branch_splitting_report
+            ),
+            contracts.CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT: _copy_json_like(
+                cross_group_context_diagnostics
+            ),
+            contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT: _copy_json_like(
+                derived_evidence_flags_diagnostics
+            ),
+        }
     return FeatureEvidenceExtractionResult(
         feature_snapshot=feature_snapshot,
         artifacts=artifacts,
@@ -916,14 +998,110 @@ def _checkpoint_id(checkpoint: Mapping[str, Any], *, iteration: int) -> str:
     return f"iter_{iteration:02d}_start_{sha256[:16]}"
 
 
-def _record_operation(operations: list[dict[str, Any]], operation: str) -> None:
-    operations.append(
-        {
-            "producer": FEATURE_EVIDENCE_PRODUCER,
-            "operation": operation,
-            "status": "ok",
-        }
+@contextmanager
+def _timed_operation(
+    operations: list[dict[str, Any]],
+    operation: str,
+    *,
+    timeline: Any | None,
+    details: Mapping[str, Any] | None = None,
+):
+    event_details = {
+        "producer": FEATURE_EVIDENCE_PRODUCER,
+        "operation": operation,
+        **dict(details or {}),
+    }
+    _timeline_event(
+        timeline,
+        "feature_extraction.step.start",
+        status="started",
+        details=event_details,
     )
+    started = time.perf_counter()
+    try:
+        yield
+    except Exception as exc:
+        duration_sec = time.perf_counter() - started
+        _record_operation(
+            operations,
+            operation,
+            status="failed",
+            duration_sec=duration_sec,
+            error=exc,
+        )
+        _timeline_event(
+            timeline,
+            "feature_extraction.step.end",
+            status="failed",
+            duration_sec=duration_sec,
+            details=event_details,
+            error=exc,
+            traceback_text=traceback.format_exc(),
+        )
+        raise
+    duration_sec = time.perf_counter() - started
+    _record_operation(
+        operations,
+        operation,
+        status="ok",
+        duration_sec=duration_sec,
+    )
+    _timeline_event(
+        timeline,
+        "feature_extraction.step.end",
+        duration_sec=duration_sec,
+        details=event_details,
+    )
+
+
+def _timeline_event(
+    timeline: Any | None,
+    event_type: str,
+    *,
+    status: str = "succeeded",
+    duration_sec: float | None = None,
+    details: Mapping[str, Any] | None = None,
+    error: BaseException | None = None,
+    traceback_text: str | None = None,
+) -> None:
+    if timeline is None:
+        return
+    event = getattr(timeline, "event", None)
+    if not callable(event):
+        return
+    event(
+        event_type,
+        status=status,
+        duration_sec=duration_sec,
+        details=dict(details or {}),
+        error=error,
+        traceback_text=traceback_text,
+    )
+
+
+def _record_operation(
+    operations: list[dict[str, Any]],
+    operation: str,
+    *,
+    status: str = "ok",
+    duration_sec: float | None = None,
+    error: BaseException | None = None,
+) -> None:
+    record: dict[str, Any] = {
+        "producer": FEATURE_EVIDENCE_PRODUCER,
+        "operation": operation,
+        "status": status,
+    }
+    if duration_sec is not None:
+        record["duration_sec"] = round(duration_sec, 6)
+    if error is not None:
+        record["error"] = f"{error.__class__.__name__}: {error}"
+    operations.append(record)
+
+
+def _candidate_group_count(snapshot: Mapping[str, Any]) -> int:
+    groups = snapshot.get("candidate_path_groups", [])
+    return len(groups) if isinstance(groups, list) else 0
 
 
 def _candidate_group_ids(snapshot: Mapping[str, Any]) -> list[str]:

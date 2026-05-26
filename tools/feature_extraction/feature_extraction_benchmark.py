@@ -2,8 +2,11 @@ from __future__ import annotations
 
 import argparse
 import hashlib
+import math
 import sys
 import time
+import traceback
+from collections.abc import Mapping
 from dataclasses import replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -102,6 +105,474 @@ class FeatureExtractionBenchmarkError(RuntimeError):
 
 class _FeatureExtractionFlowComplete(Exception):
     pass
+
+
+class _FeatureExtractionTimelineLogger:
+    def __init__(
+        self,
+        *,
+        run_id: str,
+        benchmark_id: str,
+        case_name: str,
+        case_index: int,
+        case_total: int,
+        input_dcp: Path,
+        output_dir: Path,
+        artifact_dir: Path,
+        work_dir: Path,
+        timeline_json: Path,
+    ) -> None:
+        self.run_id = run_id
+        self.benchmark_id = benchmark_id
+        self.case_name = case_name
+        self.case_index = case_index
+        self.case_total = case_total
+        self.input_dcp = input_dcp.resolve()
+        self.output_dir = output_dir
+        self.artifact_dir = artifact_dir
+        self.work_dir = work_dir
+        self.timeline_json = timeline_json
+        self.started = time.perf_counter()
+        self.events: list[dict[str, Any]] = []
+
+    def event(
+        self,
+        event_type: str,
+        *,
+        status: str = "succeeded",
+        duration_sec: float | None = None,
+        details: Mapping[str, Any] | None = None,
+        error: BaseException | None = None,
+        traceback_text: str | None = None,
+    ) -> dict[str, Any]:
+        record: dict[str, Any] = {
+            "schema_version": "feature_extraction_benchmark_timeline_event_v1",
+            "run_id": self.run_id,
+            "benchmark_id": self.benchmark_id,
+            "case_name": self.case_name,
+            "case_index": self.case_index,
+            "case_total": self.case_total,
+            "input_dcp": str(self.input_dcp),
+            "output_dir": str(self.output_dir),
+            "artifact_dir": str(self.artifact_dir),
+            "work_dir": str(self.work_dir),
+            "event_index": len(self.events) + 1,
+            "event_type": event_type,
+            "timestamp_utc": datetime.now(timezone.utc).isoformat(),
+            "elapsed_since_case_start_sec": round(
+                time.perf_counter() - self.started,
+                6,
+            ),
+            "duration_sec": None if duration_sec is None else round(duration_sec, 6),
+            "status": status,
+            "error": None if error is None else _exception_summary(error),
+        }
+        if details:
+            record.update(_json_safe(details))
+        if error is not None:
+            record["error_class"] = error.__class__.__name__
+        if traceback_text:
+            record["traceback"] = traceback_text
+        self.events.append(record)
+        self.flush()
+        return record
+
+    def flush(self) -> None:
+        write_json_atomic(self.timeline_json, self.events)
+
+    def duration_summary(self) -> dict[str, Any]:
+        timed_events = [
+            event
+            for event in self.events
+            if isinstance(event.get("duration_sec"), (int, float))
+            and event.get("duration_sec") is not None
+        ]
+        by_category: dict[str, float] = {}
+        by_event_type: dict[str, float] = {}
+        for event in timed_events:
+            duration = float(event["duration_sec"])
+            event_type = str(event.get("event_type", "unknown"))
+            category = event_type.split(".", 1)[0]
+            by_category[category] = by_category.get(category, 0.0) + duration
+            by_event_type[event_type] = by_event_type.get(event_type, 0.0) + duration
+        top_events = sorted(
+            [
+                event
+                for event in timed_events
+                if event.get("event_type") != "case.end"
+            ],
+            key=lambda item: float(item.get("duration_sec") or 0.0),
+            reverse=True,
+        )[:20]
+        return {
+            "event_count": len(self.events),
+            "timed_event_count": len(timed_events),
+            "duration_by_category_sec": {
+                key: round(value, 6) for key, value in sorted(by_category.items())
+            },
+            "duration_by_event_type_sec": {
+                key: round(value, 6) for key, value in sorted(by_event_type.items())
+            },
+            "top_events_by_duration": [
+                {
+                    "event_index": event.get("event_index"),
+                    "event_type": event.get("event_type"),
+                    "status": event.get("status"),
+                    "duration_sec": event.get("duration_sec"),
+                    "operation": event.get("operation"),
+                    "tool": event.get("tool"),
+                    "method": event.get("method"),
+                }
+                for event in top_events
+            ],
+        }
+
+
+class _TimelineVivadoSession:
+    def __init__(
+        self,
+        inner: VivadoSession,
+        timeline: _FeatureExtractionTimelineLogger,
+    ) -> None:
+        self._inner = inner
+        self._timeline = timeline
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._inner, name)
+        if name.startswith("_") or not callable(attr):
+            return attr
+
+        def wrapped(*args: Any, **kwargs: Any) -> Any:
+            return _timed_callable(
+                self._timeline,
+                f"vivado.{name}",
+                lambda: attr(*args, **kwargs),
+                details=_method_call_details("vivado", name, args, kwargs),
+            )
+
+        return wrapped
+
+    def start(self) -> Any:
+        details = {
+            "tool": "vivado",
+            "executable": getattr(self._inner, "executable", None),
+        }
+        self._timeline.event("tool.startup.start", status="started", details=details)
+        started = time.perf_counter()
+        try:
+            result = self._inner.start()
+        except Exception as exc:
+            self._timeline.event(
+                "tool.startup.end",
+                status="failed",
+                duration_sec=time.perf_counter() - started,
+                details=details,
+                error=exc,
+                traceback_text=traceback.format_exc(),
+            )
+            raise
+        self._timeline.event(
+            "tool.startup.end",
+            duration_sec=time.perf_counter() - started,
+            details={
+                **details,
+                "thread_budget": _thread_budget_payload(
+                    getattr(self._inner, "thread_budget", None)
+                ),
+            },
+        )
+        return result
+
+    def close(self) -> Any:
+        return _timed_callable(
+            self._timeline,
+            "tool.close",
+            self._inner.close,
+            details={"tool": "vivado"},
+            emit_start=False,
+        )
+
+    def open_checkpoint(self, dcp_path: str | Path) -> Any:
+        path = Path(dcp_path).resolve()
+        return _timed_callable(
+            self._timeline,
+            "vivado.open_checkpoint",
+            lambda: self._inner.open_checkpoint(path),
+            details={"path": str(path)},
+        )
+
+    def run_tcl(
+        self,
+        script: str,
+        *,
+        timeout_sec: int | float | None = None,
+        operation: str = "vivado_tcl",
+    ) -> Any:
+        details = {
+            "tool": "vivado",
+            "operation": operation,
+            "timeout_sec": timeout_sec,
+            "script_line_count": _line_count(script),
+            "script_char_count": len(script),
+            "script_sha256": hashlib.sha256(script.encode("utf-8")).hexdigest()[:16],
+        }
+
+        def call() -> Any:
+            return self._inner.run_tcl(
+                script,
+                timeout_sec=timeout_sec,
+                operation=operation,
+            )
+
+        return _timed_callable(
+            self._timeline,
+            "vivado.tcl",
+            call,
+            details=details,
+            result_details=_tcl_result_details,
+        )
+
+
+class _TimelineRwWorker:
+    def __init__(
+        self,
+        inner: RwWorkerClient,
+        timeline: _FeatureExtractionTimelineLogger,
+    ) -> None:
+        self._inner = inner
+        self._timeline = timeline
+
+    def __getattr__(self, name: str) -> Any:
+        attr = getattr(self._inner, name)
+        if name.startswith("_") or not callable(attr):
+            return attr
+
+        def wrapped(*args: Any, **kwargs: Any) -> Any:
+            return _timed_callable(
+                self._timeline,
+                f"rapidwright.{name}",
+                lambda: attr(*args, **kwargs),
+                details=_method_call_details("rapidwright", name, args, kwargs),
+                result_details=_rw_response_details,
+            )
+
+        return wrapped
+
+    def start(self) -> Any:
+        details = {
+            "tool": "rapidwright",
+            "java_executable": getattr(self._inner, "java_executable", None),
+            "main_class": getattr(self._inner, "main_class", None),
+        }
+        self._timeline.event("tool.startup.start", status="started", details=details)
+        started = time.perf_counter()
+        try:
+            result = self._inner.start()
+        except Exception as exc:
+            self._timeline.event(
+                "tool.startup.end",
+                status="failed",
+                duration_sec=time.perf_counter() - started,
+                details=details,
+                error=exc,
+                traceback_text=traceback.format_exc(),
+            )
+            raise
+        self._timeline.event(
+            "tool.startup.end",
+            duration_sec=time.perf_counter() - started,
+            details=details,
+        )
+        return result
+
+    def close(self) -> Any:
+        return _timed_callable(
+            self._timeline,
+            "tool.close",
+            self._inner.close,
+            details={"tool": "rapidwright"},
+            emit_start=False,
+        )
+
+    def reload_from(self, dcp_path: str | Path) -> Any:
+        path = Path(dcp_path).resolve()
+        return _timed_callable(
+            self._timeline,
+            "rapidwright.reload_from",
+            lambda: self._inner.reload_from(path),
+            details={"path": str(path)},
+            result_details=_rw_response_details,
+        )
+
+    def enrich_candidate_path_groups(self, **kwargs: Any) -> Any:
+        details = {
+            "mapping_only": kwargs.get("mapping_only", True),
+            "high_fanout_min": kwargs.get("high_fanout_min"),
+            "candidate_group_count": _candidate_group_count(
+                kwargs.get("candidate_path_group_snapshot")
+            ),
+            "vivado_congestion_summary_present": isinstance(
+                kwargs.get("vivado_congestion_summary"),
+                Mapping,
+            ),
+            "checkpoint_sha256_prefix": _checkpoint_sha256_prefix(
+                kwargs.get("checkpoint")
+            ),
+        }
+        return _timed_callable(
+            self._timeline,
+            "rapidwright.enrich_candidate_path_groups",
+            lambda: self._inner.enrich_candidate_path_groups(**kwargs),
+            details=details,
+            result_details=_rw_enrichment_result_details,
+        )
+
+
+def _timed_callable(
+    timeline: _FeatureExtractionTimelineLogger,
+    event_base: str,
+    func: Any,
+    *,
+    details: Mapping[str, Any] | None = None,
+    result_details: Any | None = None,
+    emit_start: bool = True,
+) -> Any:
+    call_details = dict(details or {})
+    if emit_start:
+        timeline.event(
+            f"{event_base}.start",
+            status="started",
+            details=call_details,
+        )
+    started = time.perf_counter()
+    try:
+        result = func()
+    except Exception as exc:
+        timeline.event(
+            f"{event_base}.end" if emit_start else event_base,
+            status="failed",
+            duration_sec=time.perf_counter() - started,
+            details=call_details,
+            error=exc,
+            traceback_text=traceback.format_exc(),
+        )
+        raise
+    end_details = dict(call_details)
+    if callable(result_details):
+        end_details.update(result_details(result))
+    timeline.event(
+        f"{event_base}.end" if emit_start else event_base,
+        duration_sec=time.perf_counter() - started,
+        details=end_details,
+    )
+    return result
+
+
+def _line_count(text: str) -> int:
+    if not text:
+        return 0
+    return len(text.splitlines())
+
+
+def _method_call_details(
+    tool: str,
+    method: str,
+    args: tuple[Any, ...],
+    kwargs: Mapping[str, Any],
+) -> dict[str, Any]:
+    return {
+        "tool": tool,
+        "method": method,
+        "arg_count": len(args),
+        "kwarg_keys": sorted(str(key) for key in kwargs),
+    }
+
+
+def _thread_budget_payload(thread_budget: Any) -> Any:
+    if hasattr(thread_budget, "to_dict"):
+        return thread_budget.to_dict()
+    return thread_budget
+
+
+def _tcl_result_details(result: Any) -> dict[str, Any]:
+    stdout = getattr(result, "stdout", "")
+    if not isinstance(stdout, str):
+        stdout = str(stdout)
+    return {
+        "stdout_line_count": _line_count(stdout),
+        "stdout_char_count": len(stdout),
+    }
+
+
+def _rw_response_details(response: Any) -> dict[str, Any]:
+    result = getattr(response, "result", None)
+    details: dict[str, Any] = {}
+    if isinstance(result, Mapping):
+        details["response_result_keys"] = sorted(str(key) for key in result)[:20]
+        details["response_status"] = result.get("status")
+    return details
+
+
+def _rw_enrichment_result_details(response: Any) -> dict[str, Any]:
+    details = _rw_response_details(response)
+    result = getattr(response, "result", None)
+    if isinstance(result, Mapping):
+        groups = result.get("candidate_groups")
+        details["response_candidate_group_count"] = (
+            len(groups) if isinstance(groups, list) else 0
+        )
+        mapping_report = result.get("mapping_report")
+        if isinstance(mapping_report, Mapping):
+            details["mapping_report_status"] = mapping_report.get("status")
+            mapping_groups = mapping_report.get("candidate_groups")
+            details["mapping_report_candidate_group_count"] = (
+                len(mapping_groups) if isinstance(mapping_groups, list) else 0
+            )
+        summary = result.get("summary")
+        if isinstance(summary, Mapping):
+            details["rapidwright_summary"] = {
+                key: summary.get(key)
+                for key in sorted(summary)
+                if isinstance(summary.get(key), (str, int, float, bool, type(None)))
+            }
+    return details
+
+
+def _checkpoint_sha256_prefix(checkpoint: Any) -> str | None:
+    payload: Mapping[str, Any] | None = None
+    if hasattr(checkpoint, "to_dict"):
+        raw = checkpoint.to_dict()
+        if isinstance(raw, Mapping):
+            payload = raw
+    elif isinstance(checkpoint, Mapping):
+        payload = checkpoint
+    if payload is None:
+        return None
+    sha256 = payload.get("sha256")
+    return sha256[:16] if isinstance(sha256, str) and sha256 else None
+
+
+def _candidate_group_count(snapshot: Any) -> int:
+    if not isinstance(snapshot, Mapping):
+        return 0
+    groups = snapshot.get("candidate_path_groups", [])
+    return len(groups) if isinstance(groups, list) else 0
+
+
+def _json_safe(value: Any) -> Any:
+    if value is None or isinstance(value, (bool, int, str)):
+        return value
+    if isinstance(value, float):
+        return value if math.isfinite(value) else str(value)
+    if isinstance(value, Path):
+        return str(value)
+    if hasattr(value, "to_dict"):
+        return _json_safe(value.to_dict())
+    if isinstance(value, Mapping):
+        return {str(key): _json_safe(item) for key, item in value.items()}
+    if isinstance(value, (list, tuple, set)):
+        return [_json_safe(item) for item in value]
+    return str(value)
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -466,11 +937,36 @@ def run_one_case(
     case_output_dir = (output_dir / case_name).resolve()
     case_work_dir = (work_dir / case_name).resolve()
     artifacts_dir = case_output_dir / "artifacts"
+    logs_dir = case_output_dir / "logs"
+    timeline_json = logs_dir / "timeline.json"
     scratch_root = case_work_dir / "scratch"
     official_output = case_output_dir / "official_output.dcp"
     case_output_dir.mkdir(parents=True, exist_ok=True)
     case_work_dir.mkdir(parents=True, exist_ok=True)
     artifacts_dir.mkdir(parents=True, exist_ok=True)
+    logs_dir.mkdir(parents=True, exist_ok=True)
+    timeline = _FeatureExtractionTimelineLogger(
+        run_id=run_id,
+        benchmark_id=dcp_path.stem,
+        case_name=case_name,
+        case_index=case_index,
+        case_total=case_total,
+        input_dcp=dcp_path,
+        output_dir=case_output_dir,
+        artifact_dir=artifacts_dir,
+        work_dir=case_work_dir,
+        timeline_json=timeline_json,
+    )
+    timeline.event(
+        "case.start",
+        status="started",
+        details={
+            "output_dir": str(case_output_dir),
+            "artifact_dir": str(artifacts_dir),
+            "log_dir": str(logs_dir),
+            "work_dir": str(case_work_dir),
+        },
+    )
 
     artifact_paths = {
         artifact_name: artifacts_dir / artifact_name
@@ -478,6 +974,7 @@ def run_one_case(
     }
     extra_artifact_paths = {
         "vivado_congestion_report.txt": artifacts_dir / "vivado_congestion_report.txt",
+        "timeline.json": timeline_json,
     }
     if args.exercise_runtime_measurement or args.exercise_physopt_integration:
         extra_artifact_paths["runtime_measurement_summary.json"] = (
@@ -491,14 +988,35 @@ def run_one_case(
             artifacts_dir / "post_physopt_feature_extraction.json"
         )
     producer_statuses = _producer_statuses()
-    _write_initial_artifacts(artifact_paths, producer_statuses)
-
-    config = _load_case_config(
-        config_path=args.config,
-        benchmark_id=dcp_path.stem,
-        vivado_command_timeout_sec=args.vivado_command_timeout_sec,
+    _timed_callable(
+        timeline,
+        "artifact.write_initial",
+        lambda: _write_initial_artifacts(artifact_paths, producer_statuses),
+        details={"artifact_count": len(artifact_paths)},
+        emit_start=False,
     )
-    resource_plan = resolve_resource_plan(config)
+
+    config = _timed_callable(
+        timeline,
+        "config.load",
+        lambda: _load_case_config(
+            config_path=args.config,
+            benchmark_id=dcp_path.stem,
+            vivado_command_timeout_sec=args.vivado_command_timeout_sec,
+        ),
+        details={
+            "config_path": None if args.config is None else str(args.config),
+            "benchmark_id": dcp_path.stem,
+        },
+        emit_start=False,
+    )
+    resource_plan = _timed_callable(
+        timeline,
+        "resource_plan.resolve",
+        lambda: resolve_resource_plan(config),
+        details={"source": "AgentConfig"},
+        emit_start=False,
+    )
     manager = CheckpointManager(
         input_dcp=dcp_path,
         official_output=official_output,
@@ -511,7 +1029,13 @@ def run_one_case(
     failure: dict[str, Any] | None = None
     initialization: dict[str, Any] | None = None
     reload_provenance: EngineReloadProvenance | None = None
-    input_identity = fingerprint_checkpoint(dcp_path).to_dict()
+    input_identity = _timed_callable(
+        timeline,
+        "input.identity",
+        lambda: fingerprint_checkpoint(dcp_path).to_dict(),
+        details={"path": str(dcp_path.resolve())},
+        emit_start=False,
+    )
     tools: dict[str, Any] = {
         "vivado": {
             "status": "not_started",
@@ -528,8 +1052,8 @@ def run_one_case(
             "checkpoint_timeout_sec": config.rw_worker.checkpoint_timeout_sec,
         },
     }
-    vivado: VivadoSession | None = None
-    rw_worker: RwWorkerClient | None = None
+    vivado: Any | None = None
+    rw_worker: Any | None = None
     cleanup = DcpCleanupResult()
     global_context_payload: dict[str, Any] | None = None
     rapidwright_mapping_report: dict[str, Any] | None = None
@@ -543,7 +1067,15 @@ def run_one_case(
 
     try:
         operation = "initialize_official_checkpoint"
-        initialization_result = manager.initialize_official()
+        initialization_result = _timed_callable(
+            timeline,
+            "checkpoint.initialize_official",
+            manager.initialize_official,
+            details={
+                "input_dcp": str(dcp_path.resolve()),
+                "official_output": str(official_output),
+            },
+        )
         initialization = {
             "action": initialization_result.action,
             "official_output": str(initialization_result.official_output),
@@ -556,12 +1088,15 @@ def run_one_case(
         }
 
         operation = "start_vivado"
-        vivado = VivadoSession(
-            executable=config.vivado.executable,
-            startup_timeout_sec=config.vivado.startup_timeout_sec,
-            command_timeout_sec=config.vivado.command_timeout_sec,
-            max_threads=resource_plan.vivado_max_threads_effective,
-            project_root=config.repo_root,
+        vivado = _TimelineVivadoSession(
+            VivadoSession(
+                executable=config.vivado.executable,
+                startup_timeout_sec=config.vivado.startup_timeout_sec,
+                command_timeout_sec=config.vivado.command_timeout_sec,
+                max_threads=resource_plan.vivado_max_threads_effective,
+                project_root=config.repo_root,
+            ),
+            timeline,
         )
         vivado.start()
         tools["vivado"]["status"] = "started"
@@ -569,77 +1104,125 @@ def run_one_case(
             tools["vivado"]["thread_budget"] = vivado.thread_budget.to_dict()
 
         operation = "start_rapidwright"
-        rw_worker = RwWorkerClient(
-            java_executable=config.rw_worker.java_executable,
-            classpath=(
-                tuple(worker_classpath)
-                if worker_classpath is not None
-                else config.rw_worker.classpath
+        rw_worker = _TimelineRwWorker(
+            RwWorkerClient(
+                java_executable=config.rw_worker.java_executable,
+                classpath=(
+                    tuple(worker_classpath)
+                    if worker_classpath is not None
+                    else config.rw_worker.classpath
+                ),
+                jvm_args=config.rw_worker.jvm_args,
+                main_class=config.rw_worker.main_class,
+                startup_timeout_sec=config.rw_worker.startup_timeout_sec,
+                request_timeout_sec=config.rw_worker.request_timeout_sec,
+                checkpoint_timeout_sec=config.rw_worker.checkpoint_timeout_sec,
+                feature_timeout_sec=config.rw_worker.feature_timeout_sec,
+                project_root=config.repo_root,
             ),
-            jvm_args=config.rw_worker.jvm_args,
-            main_class=config.rw_worker.main_class,
-            startup_timeout_sec=config.rw_worker.startup_timeout_sec,
-            request_timeout_sec=config.rw_worker.request_timeout_sec,
-            checkpoint_timeout_sec=config.rw_worker.checkpoint_timeout_sec,
-            feature_timeout_sec=config.rw_worker.feature_timeout_sec,
-            project_root=config.repo_root,
+            timeline,
         )
         rw_worker.start()
         tools["rapidwright"]["status"] = "started"
 
         operation = "reload_engines"
-        reload_provenance = manager.reload_engines(
-            vivado,
-            rw_worker,
-            action="feature_extraction_benchmark",
+        reload_provenance = _timed_callable(
+            timeline,
+            "checkpoint.reload_engines",
+            lambda: manager.reload_engines(
+                vivado,
+                rw_worker,
+                action="feature_extraction_benchmark",
+            ),
+            details={"action": "feature_extraction_benchmark"},
         )
         _verify_identity_consistency(reload_provenance)
         tools["vivado"]["status"] = "opened_checkpoint"
         tools["rapidwright"]["status"] = "reloaded_checkpoint"
 
         operation = "extract_feature_evidence"
-        extraction_config = _feature_evidence_config_from_args(args, config)
+        extraction_config = _timed_callable(
+            timeline,
+            "feature_extraction.config_from_args",
+            lambda: _feature_evidence_config_from_args(args, config),
+            details={"source": "benchmark_cli"},
+            emit_start=False,
+        )
         runtime_measurement = None
         if args.exercise_runtime_measurement or args.exercise_physopt_integration:
             operation = "exercise_runtime_measurement"
-            runtime_measurement = measure_current_best(
-                vivado_session=vivado,
-                rw_worker=rw_worker,
-                checkpoint_identity=reload_provenance.checkpoint,
-                benchmark_id=dcp_path.stem,
-                contest_clock=config.contest_clock,
-                feature_extraction=config.feature_extraction,
-                thresholds=config.policy,
-                critical_path_count=args.max_paths,
-                vivado_congestion_report_path=extra_artifact_paths[
-                    "vivado_congestion_report.txt"
-                ],
-                feature_evidence_config=extraction_config,
+            runtime_measurement = _timed_callable(
+                timeline,
+                "runtime.measure_current_best",
+                lambda: measure_current_best(
+                    vivado_session=vivado,
+                    rw_worker=rw_worker,
+                    checkpoint_identity=reload_provenance.checkpoint,
+                    benchmark_id=dcp_path.stem,
+                    contest_clock=config.contest_clock,
+                    feature_extraction=config.feature_extraction,
+                    thresholds=config.policy,
+                    critical_path_count=args.max_paths,
+                    vivado_congestion_report_path=extra_artifact_paths[
+                        "vivado_congestion_report.txt"
+                    ],
+                    feature_evidence_config=extraction_config,
+                ),
+                details={"critical_path_count": args.max_paths},
             )
             if runtime_measurement.feature_extraction_result is None:
                 raise FeatureExtractionBenchmarkError(
                     "Runtime measurement did not expose feature extraction artifacts"
                 )
             extraction_result = runtime_measurement.feature_extraction_result
-            write_json_atomic(
-                extra_artifact_paths["runtime_measurement_summary.json"],
-                _runtime_measurement_smoke_payload(runtime_measurement),
+            _timed_callable(
+                timeline,
+                "artifact.write",
+                lambda: write_json_atomic(
+                    extra_artifact_paths["runtime_measurement_summary.json"],
+                    _runtime_measurement_smoke_payload(runtime_measurement),
+                ),
+                details={
+                    "artifact_name": "runtime_measurement_summary.json",
+                    "path": str(extra_artifact_paths["runtime_measurement_summary.json"]),
+                },
+                emit_start=False,
             )
         else:
-            extraction_result = extract_feature_evidence(
-                benchmark_id=dcp_path.stem,
-                iteration=0,
-                target_clock=config.contest_clock,
-                checkpoint_identity=reload_provenance.checkpoint,
-                vivado_session=vivado,
-                rw_worker=rw_worker,
-                config=extraction_config,
-                vivado_congestion_report_path=extra_artifact_paths[
-                    "vivado_congestion_report.txt"
-                ],
+            extraction_result = _timed_callable(
+                timeline,
+                "feature_extraction.extract_feature_evidence",
+                lambda: extract_feature_evidence(
+                    benchmark_id=dcp_path.stem,
+                    iteration=0,
+                    target_clock=config.contest_clock,
+                    checkpoint_identity=reload_provenance.checkpoint,
+                    vivado_session=vivado,
+                    rw_worker=rw_worker,
+                    config=extraction_config,
+                    vivado_congestion_report_path=extra_artifact_paths[
+                        "vivado_congestion_report.txt"
+                    ],
+                    timeline=timeline,
+                ),
+                details={
+                    "target_clock": config.contest_clock,
+                    "max_paths": extraction_config.max_paths,
+                    "top_k_candidate_groups": extraction_config.top_k_candidate_groups,
+                },
             )
         for artifact_name, artifact_payload in extraction_result.artifacts.items():
-            write_json_atomic(artifact_paths[artifact_name], artifact_payload)
+            artifact_path = artifact_paths[artifact_name]
+            _timed_callable(
+                timeline,
+                "artifact.write",
+                lambda path=artifact_path, payload=artifact_payload: write_json_atomic(
+                    path,
+                    payload,
+                ),
+                details={"artifact_name": artifact_name, "path": str(artifact_path)},
+                emit_start=False,
+            )
 
         critical_path_export = extraction_result.vivado_critical_path_export
         selector_validation_export = extraction_result.selector_validation_export
@@ -682,24 +1265,29 @@ def run_one_case(
                     "Physopt integration smoke requires runtime measurement evidence"
                 )
             operation = "exercise_physopt_integration"
-            physopt_integration_smoke = _exercise_physopt_integration_smoke(
-                action_id=args.physopt_action,
-                measurement=runtime_measurement,
-                vivado=vivado,
-                rw_worker=rw_worker,
-                manager=manager,
-                config=config,
-                extraction_config=extraction_config,
-                dcp_path=dcp_path,
-                artifacts_dir=artifacts_dir,
-                provenance_checkpoint=reload_provenance.checkpoint,
-                physopt_artifact_path=extra_artifact_paths[
-                    "physopt_integration_smoke.json"
-                ],
-                post_feature_artifact_path=extra_artifact_paths[
-                    "post_physopt_feature_extraction.json"
-                ],
-                critical_path_count=args.max_paths,
+            physopt_integration_smoke = _timed_callable(
+                timeline,
+                "physopt.integration_smoke",
+                lambda: _exercise_physopt_integration_smoke(
+                    action_id=args.physopt_action,
+                    measurement=runtime_measurement,
+                    vivado=vivado,
+                    rw_worker=rw_worker,
+                    manager=manager,
+                    config=config,
+                    extraction_config=extraction_config,
+                    dcp_path=dcp_path,
+                    artifacts_dir=artifacts_dir,
+                    provenance_checkpoint=reload_provenance.checkpoint,
+                    physopt_artifact_path=extra_artifact_paths[
+                        "physopt_integration_smoke.json"
+                    ],
+                    post_feature_artifact_path=extra_artifact_paths[
+                        "post_physopt_feature_extraction.json"
+                    ],
+                    critical_path_count=args.max_paths,
+                ),
+                details={"action_id": args.physopt_action},
             )
         status = "succeeded"
         raise _FeatureExtractionFlowComplete()
@@ -1015,17 +1603,38 @@ def run_one_case(
             except Exception as artifact_exc:
                 failure["artifact_write_error"] = _exception_summary(artifact_exc)
     finally:
-        close_results = _close_tools(vivado=vivado, rw_worker=rw_worker)
+        close_results = _timed_callable(
+            timeline,
+            "tools.close_all",
+            lambda: _close_tools(vivado=vivado, rw_worker=rw_worker),
+            emit_start=False,
+        )
         tools["close_results"] = close_results
-        cleanup = _apply_generated_dcp_cleanup(
-            official_output=official_output,
-            scratch_root=scratch_root,
-            case_output_dir=case_output_dir,
-            case_work_dir=case_work_dir,
-            save_output_dcp=args.save_output_dcp,
+        cleanup = _timed_callable(
+            timeline,
+            "dcp.cleanup",
+            lambda: _apply_generated_dcp_cleanup(
+                official_output=official_output,
+                scratch_root=scratch_root,
+                case_output_dir=case_output_dir,
+                case_work_dir=case_work_dir,
+                save_output_dcp=args.save_output_dcp,
+            ),
+            details={"save_output_dcp": bool(args.save_output_dcp)},
+            emit_start=False,
         )
 
     elapsed_sec = round(time.perf_counter() - started, 6)
+    timeline.event(
+        "case.end",
+        status=status,
+        duration_sec=elapsed_sec,
+        details={
+            "failure": failure,
+            "timeline_duration_summary": timeline.duration_summary(),
+        },
+    )
+    timeline_summary = timeline.duration_summary()
     record = {
         "schema_version": "feature_extraction_benchmark_case_v1",
         "status": status,
@@ -1039,6 +1648,8 @@ def run_one_case(
         "output_dir": str(case_output_dir),
         "work_dir": str(case_work_dir),
         "artifact_dir": str(artifacts_dir),
+        "timeline_json": str(timeline_json),
+        "timeline_summary": timeline_summary,
         "config": {
             "path": str(config.config_path),
             "benchmark_override_applied": config.benchmark_override_applied,
@@ -2447,6 +3058,18 @@ def _print_case_record(record: dict[str, Any]) -> None:
     print(f"Status: {record['status']}")
     print(f"Elapsed: {record['elapsed_sec']:.3f}s")
     print(f"Artifacts: {record['artifact_dir']}")
+    if record.get("timeline_json"):
+        print(f"Timeline: {record['timeline_json']}")
+    timeline_summary = record.get("timeline_summary")
+    if isinstance(timeline_summary, dict):
+        top_events = timeline_summary.get("top_events_by_duration")
+        if isinstance(top_events, list) and top_events:
+            first = top_events[0]
+            print(
+                "Slowest timeline event: "
+                f"{first.get('event_type')} "
+                f"{first.get('duration_sec')}s"
+            )
     producer_statuses = record.get("producer_statuses", {})
     if isinstance(producer_statuses, dict):
         vivado_status = producer_statuses.get(contracts.VIVADO_CRITICAL_PATHS_ARTIFACT)
