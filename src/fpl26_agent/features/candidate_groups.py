@@ -95,6 +95,7 @@ class _PathView:
     first_data_source_pin: str
     setup_clock_skew_ns: float | None
     clock_pessimism_ns: float | None
+    evidence_limits: Mapping[str, Any]
 
 
 @dataclass(frozen=True)
@@ -934,14 +935,21 @@ def _broad_group_reasons(
         ):
             reasons.append("selector_validation_hit_path_cap")
     if len(parent_paths) > 1:
+        if _paths_source_limited_for(parent_paths, "branch_records") or _paths_source_limited_for(
+            parent_paths,
+            "ordered_cells",
+        ):
+            reasons.append("vivado_path_evidence_source_limited")
         if _first_branch_sink_diversity(parent_paths) > 1:
             reasons.append("different_first_branches")
-        net_shared_ratio = _shared_object_ratio(parent_paths, "ordered_nets")
-        if net_shared_ratio is not None and net_shared_ratio < config.shared_object_ratio_threshold:
-            reasons.append("low_shared_nets")
-        cell_shared_ratio = _shared_object_ratio(parent_paths, "ordered_cells")
-        if cell_shared_ratio is not None and cell_shared_ratio < config.shared_object_ratio_threshold:
-            reasons.append("low_shared_cells")
+        if not _paths_source_limited_for(parent_paths, "branch_records"):
+            net_shared_ratio = _shared_object_ratio(parent_paths, "ordered_nets")
+            if net_shared_ratio is not None and net_shared_ratio < config.shared_object_ratio_threshold:
+                reasons.append("low_shared_nets")
+        if not _paths_source_limited_for(parent_paths, "ordered_cells"):
+            cell_shared_ratio = _shared_object_ratio(parent_paths, "ordered_cells")
+            if cell_shared_ratio is not None and cell_shared_ratio < config.shared_object_ratio_threshold:
+                reasons.append("low_shared_cells")
     route_branches = _route_branch_list(enrichment_group)
     path_count = _timing_path_count(group)
     if path_count > 1 and _distinct_route_branch_sink_count(route_branches) > 1:
@@ -1000,11 +1008,26 @@ def _anchor_candidates_for_parent(
     }
     rank_one_pin_set = _rank_one_path_pin_set(parent_paths)
     fanout_by_net = _fanout_by_net(group, enrichment_group)
+    branch_evidence_source_limited = _paths_source_limited_for(
+        parent_paths,
+        "branch_records",
+    )
+    exported_pin_set = {
+        pin
+        for path in parent_paths
+        for pin in (
+            _string_list_or_empty(path.get("ordered_pins"))
+            + _string_list_or_empty(path.get("net_source_pins"))
+            + _string_list_or_empty(path.get("net_sink_pins"))
+        )
+    }
     candidates: dict[str, dict[str, Any]] = {}
 
     for branch in _route_branch_list(enrichment_group):
         sink_pin = _optional_string(branch.get("sink_pin"))
         if sink_pin is None or sink_pin in excluded_pins:
+            continue
+        if branch_evidence_source_limited and sink_pin not in exported_pin_set:
             continue
         net_name = _optional_string(branch.get("net"))
         path_coverage = max(1, _non_negative_int_or_zero(branch.get("appears_in_path_count")))
@@ -1177,6 +1200,7 @@ def _split_child_group_from_anchor(
         and bool(anchor.get("captures_parent_worst_path")),
         "selector": _selector_to_dict(child_selector),
         "timing": _copy_json_like(parent_group.get("timing", {})),
+        "evidence_limits": _copy_json_like(parent_group.get("evidence_limits", {})),
         "geometry": {},
         "route_branches": [],
         "fanout": {},
@@ -1420,6 +1444,23 @@ def _shared_object_ratio(
     if not union:
         return None
     return len(shared) / len(union)
+
+
+def _paths_source_limited_for(
+    paths: Sequence[Mapping[str, Any]],
+    limit_name: str,
+) -> bool:
+    for path in paths:
+        evidence_limits = path.get("evidence_limits")
+        if not isinstance(evidence_limits, Mapping):
+            continue
+        limits = evidence_limits.get("limits")
+        if not isinstance(limits, Mapping):
+            continue
+        entry = limits.get(limit_name)
+        if isinstance(entry, Mapping) and entry.get("truncated_by_cap") is True:
+            return True
+    return False
 
 
 def _distinct_route_branch_sink_count(branches: Sequence[Mapping[str, Any]]) -> int:
@@ -1697,6 +1738,7 @@ def _path_view_from_record(path: VivadoCriticalPathRecord) -> _PathView:
             path.clock_pessimism_ns,
             "clock_pessimism_ns",
         ),
+        evidence_limits=_copy_json_like(path.evidence_limits),
     )
 
 
@@ -1763,7 +1805,41 @@ def _path_view_from_mapping(path: Any, index: int) -> _PathView:
             path.get("clock_pessimism_ns"),
             f"paths[{index}].clock_pessimism_ns",
         ),
+        evidence_limits=_path_evidence_limits_from_mapping(path, f"paths[{index}]"),
     )
+
+
+def _path_evidence_limits_from_mapping(
+    path: Mapping[str, Any],
+    field: str,
+) -> dict[str, Any]:
+    evidence_limits = path.get("evidence_limits")
+    if not isinstance(evidence_limits, Mapping):
+        raise CandidateGroupBuildError(f"{field}.evidence_limits must be an object")
+    limits = evidence_limits.get("limits")
+    if not isinstance(limits, Mapping):
+        raise CandidateGroupBuildError(f"{field}.evidence_limits.limits must be an object")
+    for name in ("ordered_pins", "ordered_cells", "branch_records"):
+        entry = limits.get(name)
+        if not isinstance(entry, Mapping):
+            raise CandidateGroupBuildError(
+                f"{field}.evidence_limits.limits.{name} must be an object"
+            )
+        for count_field in ("limit", "observed_count", "emitted_count", "omitted_count"):
+            _optional_non_negative_int(
+                entry.get(count_field),
+                default=0,
+                field=f"{field}.evidence_limits.limits.{name}.{count_field}",
+            )
+        if not isinstance(entry.get("complete"), bool):
+            raise CandidateGroupBuildError(
+                f"{field}.evidence_limits.limits.{name}.complete must be boolean"
+            )
+        if not isinstance(entry.get("truncated_by_cap"), bool):
+            raise CandidateGroupBuildError(
+                f"{field}.evidence_limits.limits.{name}.truncated_by_cap must be boolean"
+            )
+    return _copy_json_like(evidence_limits)
 
 
 def _group_paths_by_selector(
@@ -1831,6 +1907,7 @@ def _candidate_group_to_dict(
         ),
         "selector": _selector_to_dict(group.selector),
         "timing": _timing_to_dict(group.paths),
+        "evidence_limits": _aggregate_group_evidence_limits(group.paths),
     }
 
 
@@ -1887,6 +1964,75 @@ def _timing_to_dict(paths: tuple[_PathView, ...]) -> dict[str, Any]:
     if clock_pessimism:
         result["clock_pessimism_ns"] = _median_max(clock_pessimism)
     return result
+
+
+def _aggregate_group_evidence_limits(paths: tuple[_PathView, ...]) -> dict[str, Any]:
+    limits_by_name: dict[str, dict[str, Any]] = {}
+    source_limited = False
+    for name in ("ordered_pins", "ordered_cells", "branch_records"):
+        paths_with_truncation = 0
+        max_observed_count = 0
+        max_emitted_count = 0
+        configured_limit: int | None = None
+        for path in paths:
+            limits = path.evidence_limits.get("limits")
+            if not isinstance(limits, Mapping):
+                continue
+            entry = limits.get(name)
+            if not isinstance(entry, Mapping):
+                continue
+            limit = _non_negative_int_or_zero(entry.get("limit"))
+            observed_count = _non_negative_int_or_zero(entry.get("observed_count"))
+            emitted_count = _non_negative_int_or_zero(entry.get("emitted_count"))
+            configured_limit = limit if configured_limit is None else min(configured_limit, limit)
+            max_observed_count = max(max_observed_count, observed_count)
+            max_emitted_count = max(max_emitted_count, emitted_count)
+            if entry.get("truncated_by_cap") is True:
+                paths_with_truncation += 1
+        source_limited = source_limited or paths_with_truncation > 0
+        limits_by_name[name] = {
+            "configured_limit": configured_limit,
+            "paths_with_truncation": paths_with_truncation,
+            "max_observed_count": max_observed_count,
+            "max_emitted_count": max_emitted_count,
+        }
+    notes: list[str] = []
+    if source_limited:
+        notes.append(
+            "Some route branch evidence is a capped Vivado timing-path sample; "
+            "omitted pins, cells, or branches are not negative evidence."
+        )
+    return {
+        "source": "Vivado timing path export",
+        "status": "source_limited" if source_limited else "complete",
+        "paths_considered": len(paths),
+        "paths_with_truncated_ordered_pins": limits_by_name["ordered_pins"][
+            "paths_with_truncation"
+        ],
+        "paths_with_truncated_ordered_cells": limits_by_name["ordered_cells"][
+            "paths_with_truncation"
+        ],
+        "paths_with_truncated_branch_records": limits_by_name["branch_records"][
+            "paths_with_truncation"
+        ],
+        "max_observed_ordered_pin_count": limits_by_name["ordered_pins"][
+            "max_observed_count"
+        ],
+        "max_observed_ordered_cell_count": limits_by_name["ordered_cells"][
+            "max_observed_count"
+        ],
+        "max_observed_branch_record_count": limits_by_name["branch_records"][
+            "max_observed_count"
+        ],
+        "configured_limits": {
+            "ordered_pins": limits_by_name["ordered_pins"]["configured_limit"],
+            "ordered_cells": limits_by_name["ordered_cells"]["configured_limit"],
+            "branch_records": limits_by_name["branch_records"]["configured_limit"],
+        },
+        "source_limited": source_limited,
+        "limits": limits_by_name,
+        "notes": notes,
+    }
 
 
 def _median_max(values: Iterable[float]) -> dict[str, float]:

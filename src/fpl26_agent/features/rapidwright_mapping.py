@@ -217,6 +217,10 @@ def build_candidate_group_mapping_payload(
             for pin in _optional_pin(path.get("capture_data_pin"))
         )
         route_branch_observations = _route_branch_observations(matching_paths)
+        vivado_path_evidence_limits = _group_vivado_path_evidence_limits(
+            group,
+            matching_paths,
+        )
         groups_payload.append(
             {
                 "candidate_group_id": candidate_group_id,
@@ -233,6 +237,7 @@ def build_candidate_group_mapping_payload(
                 "net_source_pins": net_source_pins,
                 "net_sink_pins": net_sink_pins,
                 "route_branch_observations": route_branch_observations,
+                "vivado_path_evidence_limits": vivado_path_evidence_limits,
                 "representative_path_count": len(matching_paths),
             }
         )
@@ -325,6 +330,12 @@ def validate_rapidwright_mapping_report(
         if report_group.get("generated_vivado_path_group_name") != expected_group_id:
             raise RapidWrightMappingError(
                 f"candidate_groups[{index}].generated_vivado_path_group_name mismatch"
+            )
+        evidence_limits = report_group.get("vivado_path_evidence_limits")
+        if isinstance(evidence_limits, Mapping):
+            _validate_vivado_path_evidence_limits(
+                evidence_limits,
+                f"candidate_groups[{index}].vivado_path_evidence_limits",
             )
         for block_name in ("input_object_counts", "resolved", "route_object_availability"):
             block = report_group.get(block_name)
@@ -1368,6 +1379,11 @@ def _route_branch_observations(
         ordered_nets = _string_sequence(path.get("ordered_nets"), "ordered_nets")
         net_source_pins = _string_sequence(path.get("net_source_pins"), "net_source_pins")
         net_sink_pins = _string_sequence(path.get("net_sink_pins"), "net_sink_pins")
+        branch_limit = _path_limit_entry(path, "branch_records")
+        branch_source_limited = (
+            isinstance(branch_limit, Mapping)
+            and branch_limit.get("truncated_by_cap") is True
+        )
         if (
             len(ordered_nets) != len(net_source_pins)
             or len(ordered_nets) != len(net_sink_pins)
@@ -1386,9 +1402,94 @@ def _route_branch_observations(
                     "net": net,
                     "source_pin": source_pin,
                     "sink_pin": sink_pin,
+                    "source_limited": branch_source_limited,
+                    "source_limit": (
+                        _copy_json_like(branch_limit)
+                        if isinstance(branch_limit, Mapping)
+                        else None
+                    ),
                 }
             )
     return observations
+
+
+def _group_vivado_path_evidence_limits(
+    group: Mapping[str, Any],
+    matching_paths: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    existing = group.get("evidence_limits")
+    if isinstance(existing, Mapping):
+        _validate_vivado_path_evidence_limits(existing, "group.evidence_limits")
+        return _copy_json_like(existing)
+    limits_by_name: dict[str, dict[str, Any]] = {}
+    source_limited = False
+    for name in ("ordered_pins", "ordered_cells", "branch_records"):
+        paths_with_truncation = 0
+        max_observed_count = 0
+        max_emitted_count = 0
+        configured_limit: int | None = None
+        for path in matching_paths:
+            entry = _path_limit_entry(path, name)
+            if not isinstance(entry, Mapping):
+                continue
+            limit = _non_negative_int(entry.get("limit"), f"{name}.limit")
+            observed = _non_negative_int(
+                entry.get("observed_count"),
+                f"{name}.observed_count",
+            )
+            emitted = _non_negative_int(
+                entry.get("emitted_count"),
+                f"{name}.emitted_count",
+            )
+            configured_limit = limit if configured_limit is None else min(configured_limit, limit)
+            max_observed_count = max(max_observed_count, observed)
+            max_emitted_count = max(max_emitted_count, emitted)
+            if entry.get("truncated_by_cap") is True:
+                paths_with_truncation += 1
+        source_limited = source_limited or paths_with_truncation > 0
+        limits_by_name[name] = {
+            "configured_limit": configured_limit,
+            "paths_with_truncation": paths_with_truncation,
+            "max_observed_count": max_observed_count,
+            "max_emitted_count": max_emitted_count,
+        }
+    return {
+        "source": "Vivado timing path export",
+        "status": "source_limited" if source_limited else "complete",
+        "paths_considered": len(matching_paths),
+        "source_limited": source_limited,
+        "limits": limits_by_name,
+        "notes": (
+            [
+                "RapidWright mapping received capped Vivado timing-path object "
+                "evidence; omitted objects are not negative evidence."
+            ]
+            if source_limited
+            else []
+        ),
+    }
+
+
+def _path_limit_entry(path: Mapping[str, Any], name: str) -> Mapping[str, Any] | None:
+    evidence_limits = path.get("evidence_limits")
+    if not isinstance(evidence_limits, Mapping):
+        return None
+    limits = evidence_limits.get("limits")
+    if not isinstance(limits, Mapping):
+        return None
+    entry = limits.get(name)
+    return entry if isinstance(entry, Mapping) else None
+
+
+def _validate_vivado_path_evidence_limits(value: Mapping[str, Any], field: str) -> None:
+    if value.get("source") != "Vivado timing path export":
+        raise RapidWrightMappingError(f"{field}.source must be Vivado timing path export")
+    if not isinstance(value.get("source_limited"), bool):
+        raise RapidWrightMappingError(f"{field}.source_limited must be boolean")
+    limits = value.get("limits")
+    if not isinstance(limits, Mapping):
+        raise RapidWrightMappingError(f"{field}.limits must be an object")
+    _validate_finite_json(value)
 
 
 def _unique_ordered(values: Sequence[str] | Any) -> list[str]:

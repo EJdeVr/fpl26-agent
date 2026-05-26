@@ -64,6 +64,21 @@ _LIMIT_SPECS: dict[str, FeatureExtractionLimitSpec] = {
         hard_max=512,
         purpose="Runtime contest critical-path collection count",
     ),
+    "timing_path_max_ordered_pins": FeatureExtractionLimitSpec(
+        policy_name="timing_path_max_ordered_pins",
+        hard_max=4096,
+        purpose="Per-path Vivado ordered pin evidence emitted to feature extraction",
+    ),
+    "timing_path_max_ordered_cells": FeatureExtractionLimitSpec(
+        policy_name="timing_path_max_ordered_cells",
+        hard_max=4096,
+        purpose="Per-path Vivado ordered cell evidence emitted to feature extraction",
+    ),
+    "timing_path_max_branch_records": FeatureExtractionLimitSpec(
+        policy_name="timing_path_max_branch_records",
+        hard_max=4096,
+        purpose="Per-path Vivado branch/net evidence emitted to feature extraction",
+    ),
 }
 
 _METADATA_POLICY_NAMES: dict[str, str] = {
@@ -75,6 +90,9 @@ _METADATA_POLICY_NAMES: dict[str, str] = {
     "path_group_validation_max_paths": "path_group_validation_max_paths",
     "path_group_validation_nworst": "path_group_validation_nworst",
     "runtime_critical_path_count": "critical_path_count",
+    "timing_path_max_ordered_pins": "timing_path_max_ordered_pins",
+    "timing_path_max_ordered_cells": "timing_path_max_ordered_cells",
+    "timing_path_max_branch_records": "timing_path_max_branch_records",
 }
 
 FEATURE_EXTRACTION_LIMIT_METADATA_KEYS: tuple[str, ...] = tuple(

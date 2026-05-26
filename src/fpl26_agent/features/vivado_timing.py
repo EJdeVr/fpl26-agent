@@ -23,6 +23,14 @@ SELECTOR_HOLD_RECORD_PREFIX = "FPL26_FEATURE_SELECTOR_HOLD"
 SELECTOR_ERROR_RECORD_PREFIX = "FPL26_FEATURE_SELECTOR_ERROR"
 TCL_RECORD_SCHEMA_VERSION = 1
 DELAY_PERCENT_TOLERANCE = 0.05
+TIMING_PATH_MAX_ORDERED_PINS_DEFAULT = 1024
+TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT = 1024
+TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT = 1024
+TIMING_PATH_EVIDENCE_LIMIT_NAMES = (
+    "ordered_pins",
+    "ordered_cells",
+    "branch_records",
+)
 
 
 class VivadoTimingExportError(RuntimeError):
@@ -59,6 +67,7 @@ class VivadoCriticalPathRecord:
     net_sink_pins: tuple[str, ...]
     first_data_source_pin: str | None
     capture_data_pin: str | None
+    evidence_limits: Mapping[str, Any]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -86,6 +95,7 @@ class VivadoCriticalPathRecord:
             "net_sink_pins": list(self.net_sink_pins),
             "first_data_source_pin": self.first_data_source_pin,
             "capture_data_pin": self.capture_data_pin,
+            "evidence_limits": _json_copy(self.evidence_limits),
         }
 
 
@@ -96,6 +106,9 @@ class VivadoCriticalPathExport:
     setup: bool
     max_paths_requested: int
     nworst_requested: int
+    timing_path_max_ordered_pins: int
+    timing_path_max_ordered_cells: int
+    timing_path_max_branch_records: int
     paths: tuple[VivadoCriticalPathRecord, ...]
 
     def to_dict(self) -> dict[str, Any]:
@@ -108,6 +121,9 @@ class VivadoCriticalPathExport:
                 "setup": self.setup,
                 "max_paths_requested": self.max_paths_requested,
                 "nworst_requested": self.nworst_requested,
+                "timing_path_max_ordered_pins": self.timing_path_max_ordered_pins,
+                "timing_path_max_ordered_cells": self.timing_path_max_ordered_cells,
+                "timing_path_max_branch_records": self.timing_path_max_branch_records,
                 "queried_path_count": len(self.paths),
             },
             "paths": [path.to_dict() for path in self.paths],
@@ -151,6 +167,9 @@ class SelectorValidationExport:
     target_clock: str
     max_paths_requested: int
     nworst_requested: int
+    timing_path_max_ordered_pins: int
+    timing_path_max_ordered_cells: int
+    timing_path_max_branch_records: int
     results: tuple[SelectorValidationResult, ...]
 
     def to_dict(self) -> dict[str, Any]:
@@ -161,6 +180,9 @@ class SelectorValidationExport:
             "setup_query": {
                 "max_paths_requested": self.max_paths_requested,
                 "nworst_requested": self.nworst_requested,
+                "timing_path_max_ordered_pins": self.timing_path_max_ordered_pins,
+                "timing_path_max_ordered_cells": self.timing_path_max_ordered_cells,
+                "timing_path_max_branch_records": self.timing_path_max_branch_records,
             },
             "result_count": len(self.results),
             "results": [result.to_dict() for result in self.results],
@@ -173,6 +195,9 @@ def export_vivado_critical_paths(
     *,
     max_paths: int = 200,
     nworst: int = 10,
+    timing_path_max_ordered_pins: int = TIMING_PATH_MAX_ORDERED_PINS_DEFAULT,
+    timing_path_max_ordered_cells: int = TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT,
+    timing_path_max_branch_records: int = TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT,
 ) -> VivadoCriticalPathExport:
     if not isinstance(target_clock, str) or not target_clock.strip():
         raise VivadoTimingExportError("target_clock must be a non-empty string")
@@ -186,13 +211,31 @@ def export_vivado_critical_paths(
         "nworst",
         exception_type=VivadoTimingExportError,
     )
+    timing_path_max_ordered_pins = validate_feature_extraction_limit(
+        timing_path_max_ordered_pins,
+        "timing_path_max_ordered_pins",
+        exception_type=VivadoTimingExportError,
+    )
+    timing_path_max_ordered_cells = validate_feature_extraction_limit(
+        timing_path_max_ordered_cells,
+        "timing_path_max_ordered_cells",
+        exception_type=VivadoTimingExportError,
+    )
+    timing_path_max_branch_records = validate_feature_extraction_limit(
+        timing_path_max_branch_records,
+        "timing_path_max_branch_records",
+        exception_type=VivadoTimingExportError,
+    )
     tcl_path = Path(vivado_session.project_root) / "tcl" / "feature_extraction.tcl"
     script = "\n".join(
         [
             f"source {tcl_word(tcl_path)}",
             (
                 "fpl26_export_vivado_critical_paths "
-                f"{tcl_word(target_clock.strip())} {max_paths} {nworst}"
+                f"{tcl_word(target_clock.strip())} {max_paths} {nworst} "
+                f"{timing_path_max_ordered_pins} "
+                f"{timing_path_max_ordered_cells} "
+                f"{timing_path_max_branch_records}"
             ),
         ]
     )
@@ -209,6 +252,9 @@ def validate_candidate_selectors(
     *,
     max_paths: int = 30,
     nworst: int = 30,
+    timing_path_max_ordered_pins: int = TIMING_PATH_MAX_ORDERED_PINS_DEFAULT,
+    timing_path_max_ordered_cells: int = TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT,
+    timing_path_max_branch_records: int = TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT,
 ) -> SelectorValidationExport:
     max_paths = validate_feature_extraction_limit(
         max_paths,
@@ -220,6 +266,21 @@ def validate_candidate_selectors(
         "selector_validation_nworst",
         exception_type=SelectorValidationError,
     )
+    timing_path_max_ordered_pins = validate_feature_extraction_limit(
+        timing_path_max_ordered_pins,
+        "timing_path_max_ordered_pins",
+        exception_type=SelectorValidationError,
+    )
+    timing_path_max_ordered_cells = validate_feature_extraction_limit(
+        timing_path_max_ordered_cells,
+        "timing_path_max_ordered_cells",
+        exception_type=SelectorValidationError,
+    )
+    timing_path_max_branch_records = validate_feature_extraction_limit(
+        timing_path_max_branch_records,
+        "timing_path_max_branch_records",
+        exception_type=SelectorValidationError,
+    )
     target_clock, selector_inputs = _selector_inputs_from_snapshot(
         candidate_path_group_snapshot
     )
@@ -228,6 +289,9 @@ def validate_candidate_selectors(
             target_clock=target_clock,
             max_paths_requested=max_paths,
             nworst_requested=nworst,
+            timing_path_max_ordered_pins=timing_path_max_ordered_pins,
+            timing_path_max_ordered_cells=timing_path_max_ordered_cells,
+            timing_path_max_branch_records=timing_path_max_branch_records,
             results=(),
         )
     tcl_path = Path(vivado_session.project_root) / "tcl" / "feature_extraction.tcl"
@@ -242,7 +306,10 @@ def validate_candidate_selectors(
             f"{tcl_word(str(selector['first_data_source_pin']))} "
             f"{tcl_list_word(tuple(str(pin) for pin in selector['through_data_pins']))} "
             f"{tcl_list_word(tuple(str(pin) for pin in selector['timing_endpoint_pins']))} "
-            f"{max_paths} {nworst}"
+            f"{max_paths} {nworst} "
+            f"{timing_path_max_ordered_pins} "
+            f"{timing_path_max_ordered_cells} "
+            f"{timing_path_max_branch_records}"
         )
     output = vivado_session.run_tcl(
         "\n".join(calls),
@@ -254,6 +321,9 @@ def validate_candidate_selectors(
         selector_inputs=selector_inputs,
         max_paths=max_paths,
         nworst=nworst,
+        timing_path_max_ordered_pins=timing_path_max_ordered_pins,
+        timing_path_max_ordered_cells=timing_path_max_ordered_cells,
+        timing_path_max_branch_records=timing_path_max_branch_records,
     )
 
 
@@ -295,6 +365,9 @@ def parse_selector_validation_output(
     selector_inputs: Sequence[_SelectorInput],
     max_paths: int,
     nworst: int,
+    timing_path_max_ordered_pins: int = TIMING_PATH_MAX_ORDERED_PINS_DEFAULT,
+    timing_path_max_ordered_cells: int = TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT,
+    timing_path_max_branch_records: int = TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT,
 ) -> SelectorValidationExport:
     headers: dict[str, dict[str, str]] = {}
     setup_paths: dict[str, list[VivadoCriticalPathRecord]] = {}
@@ -350,6 +423,9 @@ def parse_selector_validation_output(
                 "collected": False,
                 "max_paths_requested": max_paths,
                 "nworst_requested": nworst,
+                "timing_path_max_ordered_pins": timing_path_max_ordered_pins,
+                "timing_path_max_ordered_cells": timing_path_max_ordered_cells,
+                "timing_path_max_branch_records": timing_path_max_branch_records,
                 "queried_path_count": 0,
                 "truncated_by_cap": False,
                 "reason": "selector_validation_header_missing",
@@ -374,6 +450,9 @@ def parse_selector_validation_output(
             expected_target_clock=target_clock,
             expected_max_paths=max_paths,
             expected_nworst=nworst,
+            expected_timing_path_max_ordered_pins=timing_path_max_ordered_pins,
+            expected_timing_path_max_ordered_cells=timing_path_max_ordered_cells,
+            expected_timing_path_max_branch_records=timing_path_max_branch_records,
         )
         paths = tuple(setup_paths.get(candidate_group_id, ()))
         if validation["queried_path_count"] != len(paths):
@@ -385,6 +464,14 @@ def parse_selector_validation_output(
             raise SelectorValidationError(
                 f"Selector validation returned more paths than cap for {candidate_group_id}"
             )
+        _verify_path_limits_match_header(
+            paths,
+            {
+                "ordered_pins": validation["timing_path_max_ordered_pins"],
+                "ordered_cells": validation["timing_path_max_ordered_cells"],
+                "branch_records": validation["timing_path_max_branch_records"],
+            },
+        )
         status = "ok"
         timing: dict[str, Any] | None = None
         if not paths:
@@ -422,6 +509,9 @@ def parse_selector_validation_output(
         target_clock=target_clock,
         max_paths_requested=max_paths,
         nworst_requested=nworst,
+        timing_path_max_ordered_pins=timing_path_max_ordered_pins,
+        timing_path_max_ordered_cells=timing_path_max_ordered_cells,
+        timing_path_max_branch_records=timing_path_max_branch_records,
         results=tuple(results),
     )
 
@@ -450,12 +540,35 @@ def _parse_export_header(
     setup = _require_bool(fields, "setup")
     if not setup:
         raise VivadoTimingExportError("Vivado timing export must be setup analysis")
+    timing_path_max_ordered_pins = _positive_int_field(
+        fields,
+        "timing_path_max_ordered_pins",
+    )
+    timing_path_max_ordered_cells = _positive_int_field(
+        fields,
+        "timing_path_max_ordered_cells",
+    )
+    timing_path_max_branch_records = _positive_int_field(
+        fields,
+        "timing_path_max_branch_records",
+    )
+    _verify_path_limits_match_header(
+        paths,
+        {
+            "ordered_pins": timing_path_max_ordered_pins,
+            "ordered_cells": timing_path_max_ordered_cells,
+            "branch_records": timing_path_max_branch_records,
+        },
+    )
     return VivadoCriticalPathExport(
         target_clock=_require_field(fields, "target_clock"),
         query_mode=_require_field(fields, "mode"),
         setup=setup,
         max_paths_requested=_require_int(fields, "max_paths_requested"),
         nworst_requested=_require_int(fields, "nworst_requested"),
+        timing_path_max_ordered_pins=timing_path_max_ordered_pins,
+        timing_path_max_ordered_cells=timing_path_max_ordered_cells,
+        timing_path_max_branch_records=timing_path_max_branch_records,
         paths=paths,
     )
 
@@ -542,6 +655,9 @@ def _parse_selector_validation_header(
     expected_target_clock: str,
     expected_max_paths: int,
     expected_nworst: int,
+    expected_timing_path_max_ordered_pins: int,
+    expected_timing_path_max_ordered_cells: int,
+    expected_timing_path_max_branch_records: int,
 ) -> dict[str, Any]:
     schema_version = _require_int(fields, "schema_version")
     if schema_version != TCL_RECORD_SCHEMA_VERSION:
@@ -574,6 +690,34 @@ def _parse_selector_validation_header(
         raise SelectorValidationError(
             f"Selector nworst mismatch: {nworst_requested} != {expected_nworst}"
         )
+    timing_path_max_ordered_pins = _positive_int_field(
+        fields,
+        "timing_path_max_ordered_pins",
+    )
+    timing_path_max_ordered_cells = _positive_int_field(
+        fields,
+        "timing_path_max_ordered_cells",
+    )
+    timing_path_max_branch_records = _positive_int_field(
+        fields,
+        "timing_path_max_branch_records",
+    )
+    expected_limits = {
+        "timing_path_max_ordered_pins": expected_timing_path_max_ordered_pins,
+        "timing_path_max_ordered_cells": expected_timing_path_max_ordered_cells,
+        "timing_path_max_branch_records": expected_timing_path_max_branch_records,
+    }
+    actual_limits = {
+        "timing_path_max_ordered_pins": timing_path_max_ordered_pins,
+        "timing_path_max_ordered_cells": timing_path_max_ordered_cells,
+        "timing_path_max_branch_records": timing_path_max_branch_records,
+    }
+    for field_name, expected_value in expected_limits.items():
+        if actual_limits[field_name] != expected_value:
+            raise SelectorValidationError(
+                f"Selector {field_name} mismatch: "
+                f"{actual_limits[field_name]} != {expected_value}"
+            )
     queried_path_count = _require_int(fields, "queried_path_count")
     if queried_path_count < 0 or queried_path_count > expected_max_paths:
         raise SelectorValidationError(
@@ -592,6 +736,9 @@ def _parse_selector_validation_header(
         "source": VIVADO_CRITICAL_PATH_SOURCE,
         "max_paths_requested": max_paths_requested,
         "nworst_requested": nworst_requested,
+        "timing_path_max_ordered_pins": timing_path_max_ordered_pins,
+        "timing_path_max_ordered_cells": timing_path_max_ordered_cells,
+        "timing_path_max_branch_records": timing_path_max_branch_records,
         "queried_path_count": queried_path_count,
         "truncated_by_cap": truncated_by_cap,
     }
@@ -661,6 +808,7 @@ def _selector_timing_to_dict(
         ),
         "logic_levels": _median_max(float(path.logic_levels) for path in paths),
         "hold_slack_ns_for_selector": hold_summary,
+        "evidence_limits": _aggregate_path_evidence_limits(paths),
     }
     setup_clock_skews = [
         path.setup_clock_skew_ns
@@ -794,6 +942,16 @@ def _parse_path_record(
         raise VivadoTimingExportError(
             "Branch records require first_data_source_pin and capture_data_pin"
         )
+    ordered_pins = _require_non_empty_names(fields, "ordered_pins")
+    ordered_cells = _require_non_empty_names(fields, "ordered_cells")
+    evidence_limits = _parse_path_evidence_limits(
+        fields,
+        emitted_counts={
+            "ordered_pins": len(ordered_pins),
+            "ordered_cells": len(ordered_cells),
+            "branch_records": len(ordered_nets),
+        },
+    )
     return VivadoCriticalPathRecord(
         path_rank=path_rank,
         slack_ns=_require_float(fields, "slack_ns"),
@@ -818,14 +976,168 @@ def _parse_path_record(
         setup_clock_skew_ns=_optional_float(fields, "setup_clock_skew_ns"),
         clock_uncertainty_ns=_optional_float(fields, "clock_uncertainty_ns"),
         clock_pessimism_ns=_optional_float(fields, "clock_pessimism_ns"),
-        ordered_pins=_require_non_empty_names(fields, "ordered_pins"),
-        ordered_cells=_require_non_empty_names(fields, "ordered_cells"),
+        ordered_pins=ordered_pins,
+        ordered_cells=ordered_cells,
         ordered_nets=ordered_nets,
         net_source_pins=net_source_pins,
         net_sink_pins=net_sink_pins,
         first_data_source_pin=first_data_source_pin,
         capture_data_pin=capture_data_pin,
+        evidence_limits=evidence_limits,
     )
+
+
+def _parse_path_evidence_limits(
+    fields: dict[str, str],
+    *,
+    emitted_counts: Mapping[str, int],
+) -> dict[str, Any]:
+    limits: dict[str, dict[str, Any]] = {}
+    source_limited = False
+    for name in TIMING_PATH_EVIDENCE_LIMIT_NAMES:
+        prefix = f"evidence_limit_{name}_"
+        limit = _positive_int_field(fields, prefix + "limit")
+        observed_count = _non_negative_int_field(fields, prefix + "observed_count")
+        emitted_count = _non_negative_int_field(fields, prefix + "emitted_count")
+        omitted_count = _non_negative_int_field(fields, prefix + "omitted_count")
+        complete = _require_bool(fields, prefix + "complete")
+        truncated_by_cap = _require_bool(fields, prefix + "truncated_by_cap")
+        policy = _require_field(fields, prefix + "policy")
+        reason = fields.get(prefix + "reason", "")
+        actual_emitted = emitted_counts.get(name)
+        if actual_emitted is None:
+            raise VivadoTimingExportError(f"Unknown evidence limit block: {name}")
+        if emitted_count != actual_emitted:
+            raise VivadoTimingExportError(
+                f"{name} emitted_count mismatch: metadata={emitted_count} "
+                f"actual={actual_emitted}"
+            )
+        if emitted_count > limit:
+            raise VivadoTimingExportError(
+                f"{name} emitted_count {emitted_count} exceeds limit {limit}"
+            )
+        if observed_count < emitted_count:
+            raise VivadoTimingExportError(
+                f"{name} observed_count {observed_count} is less than emitted_count "
+                f"{emitted_count}"
+            )
+        if omitted_count != observed_count - emitted_count:
+            raise VivadoTimingExportError(
+                f"{name} omitted_count mismatch: observed={observed_count} "
+                f"emitted={emitted_count} omitted={omitted_count}"
+            )
+        expected_truncated = observed_count > emitted_count
+        if truncated_by_cap != expected_truncated:
+            raise VivadoTimingExportError(
+                f"{name}.truncated_by_cap must be true exactly when observed_count "
+                "exceeds emitted_count"
+            )
+        if complete != (not expected_truncated):
+            raise VivadoTimingExportError(
+                f"{name}.complete must be false when evidence is truncated"
+            )
+        if truncated_by_cap and not reason:
+            raise VivadoTimingExportError(
+                f"{name}.reason is required when evidence is truncated"
+            )
+        if not policy:
+            raise VivadoTimingExportError(f"{name}.policy must be non-empty")
+        source_limited = source_limited or truncated_by_cap
+        limits[name] = {
+            "limit": limit,
+            "observed_count": observed_count,
+            "emitted_count": emitted_count,
+            "omitted_count": omitted_count,
+            "complete": complete,
+            "truncated_by_cap": truncated_by_cap,
+            "policy": policy,
+            "reason": reason,
+        }
+    notes: list[str] = []
+    if source_limited:
+        notes.append(
+            "Some Vivado timing-path object evidence is capped; omitted objects are "
+            "not negative evidence."
+        )
+    return {
+        "source": "Vivado timing path export",
+        "status": "source_limited" if source_limited else "complete",
+        "source_limited": source_limited,
+        "limits": limits,
+        "notes": notes,
+    }
+
+
+def _verify_path_limits_match_header(
+    paths: Sequence[VivadoCriticalPathRecord],
+    expected_limits: Mapping[str, int],
+) -> None:
+    for path in paths:
+        limits = path.evidence_limits.get("limits")
+        if not isinstance(limits, Mapping):
+            raise VivadoTimingExportError(
+                f"Path rank {path.path_rank} evidence_limits.limits missing"
+            )
+        for name, expected_limit in expected_limits.items():
+            entry = limits.get(name)
+            if not isinstance(entry, Mapping):
+                raise VivadoTimingExportError(
+                    f"Path rank {path.path_rank} evidence limit {name} missing"
+                )
+            if _mapping_non_negative_int(entry, "limit") != expected_limit:
+                raise VivadoTimingExportError(
+                    f"Path rank {path.path_rank} {name} limit does not match "
+                    "timing export header"
+                )
+
+
+def _aggregate_path_evidence_limits(
+    paths: Sequence[VivadoCriticalPathRecord],
+) -> dict[str, Any]:
+    source_limited = False
+    limits: dict[str, dict[str, Any]] = {}
+    for name in TIMING_PATH_EVIDENCE_LIMIT_NAMES:
+        truncated = 0
+        max_observed = 0
+        max_emitted = 0
+        configured_limit: int | None = None
+        for path in paths:
+            evidence_limits = path.evidence_limits.get("limits", {})
+            if not isinstance(evidence_limits, Mapping):
+                continue
+            entry = evidence_limits.get(name)
+            if not isinstance(entry, Mapping):
+                continue
+            limit = _mapping_non_negative_int(entry, "limit")
+            observed_count = _mapping_non_negative_int(entry, "observed_count")
+            emitted_count = _mapping_non_negative_int(entry, "emitted_count")
+            configured_limit = limit if configured_limit is None else min(configured_limit, limit)
+            max_observed = max(max_observed, observed_count)
+            max_emitted = max(max_emitted, emitted_count)
+            if entry.get("truncated_by_cap") is True:
+                truncated += 1
+        source_limited = source_limited or truncated > 0
+        limits[name] = {
+            "configured_limit": configured_limit,
+            "paths_with_truncation": truncated,
+            "max_observed_count": max_observed,
+            "max_emitted_count": max_emitted,
+        }
+    return {
+        "source": "Vivado timing path export",
+        "paths_considered": len(paths),
+        "source_limited": source_limited,
+        "status": "source_limited" if source_limited else "complete",
+        "limits": limits,
+        "notes": (
+            [
+                "Selector timing was aggregated from capped path-object samples; "
+                "omitted pins, cells, or branches are not negative evidence."
+            ]
+            if source_limited
+            else []
+        ),
+    }
 
 
 def _verify_delay_percent(
@@ -921,6 +1233,35 @@ def _require_int(fields: dict[str, str], key: str) -> int:
     return result
 
 
+def _non_negative_int_field(fields: dict[str, str], key: str) -> int:
+    result = _require_int(fields, key)
+    if result < 0:
+        raise VivadoTimingExportError(f"{key} must be non-negative")
+    return result
+
+
+def _positive_int_field(fields: dict[str, str], key: str) -> int:
+    result = _require_int(fields, key)
+    if result < 1:
+        raise VivadoTimingExportError(f"{key} must be positive")
+    return result
+
+
+def _mapping_non_negative_int(mapping: Mapping[str, Any], key: str) -> int:
+    value = mapping.get(key)
+    if isinstance(value, bool) or value is None:
+        raise VivadoTimingExportError(f"{key} must be a non-negative integer")
+    try:
+        result = int(value)
+    except (TypeError, ValueError) as exc:
+        raise VivadoTimingExportError(
+            f"{key} must be a non-negative integer"
+        ) from exc
+    if result < 0 or float(result) != float(value):
+        raise VivadoTimingExportError(f"{key} must be a non-negative integer")
+    return result
+
+
 def _require_bool(fields: dict[str, str], key: str) -> bool:
     value = _require_field(fields, key).lower()
     if value == "true":
@@ -979,3 +1320,11 @@ def _require_non_empty_names(fields: dict[str, str], key: str) -> tuple[str, ...
     if not names:
         raise VivadoTimingExportError(f"{key} must contain at least one name")
     return names
+
+
+def _json_copy(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {str(key): _json_copy(item) for key, item in value.items()}
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return [_json_copy(item) for item in value]
+    return value

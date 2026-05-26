@@ -43,6 +43,11 @@ class FeatureExtractionLimitTests(unittest.TestCase):
         )
         self.assertFalse(limits["max_paths"]["clamped"])
         self.assertEqual(limits["runtime_critical_path_count"]["requested"], 64)
+        self.assertEqual(limits["timing_path_max_ordered_pins"]["requested"], 1024)
+        self.assertEqual(
+            limits["timing_path_max_branch_records"]["hard_max"],
+            feature_extraction_limit_hard_max("timing_path_max_branch_records"),
+        )
         self.assertIn("feature_extraction_limits", config.to_dict())
 
     def test_extraction_config_rejects_oversized_limit(self) -> None:
@@ -65,6 +70,15 @@ class FeatureExtractionLimitTests(unittest.TestCase):
         ):
             _coerce_config({"top_k_candidate_groups": hard_max + 1})
 
+        cap_hard_max = feature_extraction_limit_hard_max(
+            "timing_path_max_branch_records"
+        )
+        with self.assertRaisesRegex(
+            FeatureEvidenceExtractionError,
+            f"timing_path_max_branch_records requested value {cap_hard_max + 1} exceeds",
+        ):
+            _coerce_config({"timing_path_max_branch_records": cap_hard_max + 1})
+
     def test_final_global_context_includes_limit_evidence(self) -> None:
         context = global_context()
         snapshot = candidate_path_group_snapshot()
@@ -76,6 +90,7 @@ class FeatureExtractionLimitTests(unittest.TestCase):
         limits = context["analysis_scope"]["feature_extraction_limits"]["limits"]
         self.assertEqual(limits["selector_validation_max_paths"]["effective"], 30)
         self.assertEqual(limits["path_group_validation_nworst"]["hard_max"], 64)
+        self.assertEqual(limits["timing_path_max_ordered_cells"]["effective"], 1024)
 
     def test_vivado_helpers_reject_oversized_limits_before_running_tcl(self) -> None:
         session = _FailIfRunTclSession()

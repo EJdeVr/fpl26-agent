@@ -150,7 +150,8 @@ public final class CandidateGroupFeatureService {
             JsonSupport.stringArrayField(groupJson, "ordered_cells"),
             JsonSupport.stringArrayField(groupJson, "ordered_nets"),
             parseRouteBranchObservations(groupJson),
-            JsonSupport.optionalIntField(groupJson, "representative_path_count", 0)
+            JsonSupport.optionalIntField(groupJson, "representative_path_count", 0),
+            JsonSupport.optionalObjectField(groupJson, "vivado_path_evidence_limits")
         );
     }
 
@@ -2114,6 +2115,11 @@ public final class CandidateGroupFeatureService {
             "representative_path_count",
             group.input.representativePathCount
         );
+        if (group.input.vivadoPathEvidenceLimitsJson != null
+            && !group.input.vivadoPathEvidenceLimitsJson.isEmpty()) {
+            appendFieldName(builder, "vivado_path_evidence_limits");
+            builder.append(group.input.vivadoPathEvidenceLimitsJson);
+        }
         appendFieldName(builder, "input_object_counts");
         builder.append("{");
         appendIntField(builder, "pins", uniqueOrdered(group.input.orderedPins).size());
@@ -2970,6 +2976,7 @@ public final class CandidateGroupFeatureService {
         private final List<String> orderedNets;
         private final List<RouteBranchObservation> routeBranchObservations;
         private final int representativePathCount;
+        private final String vivadoPathEvidenceLimitsJson;
 
         private GroupInput(
             String candidateGroupId,
@@ -2981,7 +2988,8 @@ public final class CandidateGroupFeatureService {
             List<String> orderedCells,
             List<String> orderedNets,
             List<RouteBranchObservation> routeBranchObservations,
-            int representativePathCount
+            int representativePathCount,
+            String vivadoPathEvidenceLimitsJson
         ) {
             this.candidateGroupId = candidateGroupId;
             this.generatedGroupName = generatedGroupName;
@@ -2993,6 +3001,7 @@ public final class CandidateGroupFeatureService {
             this.orderedNets = orderedNets;
             this.routeBranchObservations = routeBranchObservations;
             this.representativePathCount = representativePathCount;
+            this.vivadoPathEvidenceLimitsJson = vivadoPathEvidenceLimitsJson;
         }
     }
 

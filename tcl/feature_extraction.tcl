@@ -16,6 +16,17 @@ proc fpl26_feature_status_value {value} {
     return $output
 }
 
+set ::fpl26_feature_default_timing_path_max_ordered_pins 1024
+set ::fpl26_feature_default_timing_path_max_ordered_cells 1024
+set ::fpl26_feature_default_timing_path_max_branch_records 1024
+
+proc fpl26_feature_validate_positive_integer {field_name value} {
+    if {![string is integer -strict $value] || $value < 1} {
+        error "$field_name must be a positive integer"
+    }
+    return $value
+}
+
 proc fpl26_feature_put_record {record_name fields} {
     set parts [list $record_name]
     foreach {key value} $fields {
@@ -559,6 +570,54 @@ proc fpl26_feature_last_branch_sink_pin_name {branch_records} {
     return [get_property NAME [lindex [lindex $branch_records end] 2]]
 }
 
+proc fpl26_feature_limited_list {items limit} {
+    set limit [fpl26_feature_validate_positive_integer limit $limit]
+    set count [llength $items]
+    if {$count <= $limit} {
+        return $items
+    }
+    if {$limit == 1} {
+        return [list [lindex $items 0]]
+    }
+    set head_count [expr {($limit + 1) / 2}]
+    set tail_count [expr {$limit - $head_count}]
+    set result {}
+    for {set index 0} {$index < $head_count} {incr index} {
+        lappend result [lindex $items $index]
+    }
+    set tail_start [expr {$count - $tail_count}]
+    for {set index $tail_start} {$index < $count} {incr index} {
+        if {$index >= $head_count} {
+            lappend result [lindex $items $index]
+        }
+    }
+    return $result
+}
+
+proc fpl26_feature_evidence_limit_fields {name limit observed_count emitted_count policy} {
+    if {$observed_count < $emitted_count} {
+        error "$name observed_count is less than emitted_count"
+    }
+    set omitted_count [expr {$observed_count - $emitted_count}]
+    set complete true
+    set truncated_by_cap false
+    set reason {}
+    if {$omitted_count > 0} {
+        set complete false
+        set truncated_by_cap true
+        set reason truncated_by_cap
+    }
+    return [list \
+        [format "evidence_limit_%s_limit" $name] $limit \
+        [format "evidence_limit_%s_observed_count" $name] $observed_count \
+        [format "evidence_limit_%s_emitted_count" $name] $emitted_count \
+        [format "evidence_limit_%s_omitted_count" $name] $omitted_count \
+        [format "evidence_limit_%s_complete" $name] $complete \
+        [format "evidence_limit_%s_truncated_by_cap" $name] $truncated_by_cap \
+        [format "evidence_limit_%s_policy" $name] $policy \
+        [format "evidence_limit_%s_reason" $name] $reason]
+}
+
 proc fpl26_feature_optional_clock_skew {path} {
     set start_delay [fpl26_feature_safe_numeric_property $path STARTPOINT_CLOCK_DELAY]
     set endpoint_delay [fpl26_feature_safe_numeric_property $path ENDPOINT_CLOCK_DELAY]
@@ -569,7 +628,16 @@ proc fpl26_feature_optional_clock_skew {path} {
     return [expr {double($endpoint_delay) - double($start_delay) + double($pessimism)}]
 }
 
-proc fpl26_feature_timing_path_fields {path_rank path} {
+proc fpl26_feature_timing_path_fields {
+    path_rank
+    path
+    {max_ordered_pins 1024}
+    {max_ordered_cells 1024}
+    {max_branch_records 1024}
+} {
+    set max_ordered_pins [fpl26_feature_validate_positive_integer max_ordered_pins $max_ordered_pins]
+    set max_ordered_cells [fpl26_feature_validate_positive_integer max_ordered_cells $max_ordered_cells]
+    set max_branch_records [fpl26_feature_validate_positive_integer max_branch_records $max_branch_records]
     fpl26_feature_validate_path_properties $path
     set pins [get_pins -quiet -of_objects $path]
     set cells [get_cells -quiet -of_objects $path]
@@ -591,7 +659,20 @@ proc fpl26_feature_timing_path_fields {path_rank path} {
     set branch_records [fpl26_feature_branch_records_for_path $pins]
     set first_data_source_pin [fpl26_feature_first_branch_source_pin_name $branch_records]
     set capture_data_pin [fpl26_feature_last_branch_sink_pin_name $branch_records]
-    return [list \
+    set emitted_pins [fpl26_feature_limited_list $pins $max_ordered_pins]
+    set emitted_cells [fpl26_feature_limited_list $cells $max_ordered_cells]
+    set emitted_branch_records [fpl26_feature_limited_list $branch_records $max_branch_records]
+    set evidence_limit_fields [concat \
+        [fpl26_feature_evidence_limit_fields ordered_pins \
+            $max_ordered_pins [llength $pins] [llength $emitted_pins] \
+            head_tail_sample_preserving_path_extremes] \
+        [fpl26_feature_evidence_limit_fields ordered_cells \
+            $max_ordered_cells [llength $cells] [llength $emitted_cells] \
+            head_tail_sample_preserving_path_extremes] \
+        [fpl26_feature_evidence_limit_fields branch_records \
+            $max_branch_records [llength $branch_records] [llength $emitted_branch_records] \
+            head_tail_sample_preserving_first_and_capture_branches]]
+    return [concat [list \
         schema_version 1 \
         path_rank $path_rank \
         slack_ns [format %.6f $slack_ns] \
@@ -610,21 +691,36 @@ proc fpl26_feature_timing_path_fields {path_rank path} {
         setup_clock_skew_ns [fpl26_feature_format_optional_number [fpl26_feature_optional_clock_skew $path]] \
         clock_uncertainty_ns [fpl26_feature_format_optional_number [fpl26_feature_safe_numeric_property $path CLOCK_UNCERTAINTY]] \
         clock_pessimism_ns [fpl26_feature_format_optional_number [fpl26_feature_safe_numeric_property $path CLOCK_PESSIMISM]] \
-        ordered_pins [fpl26_feature_join_object_names $pins] \
-        ordered_cells [fpl26_feature_join_object_names $cells] \
-        ordered_nets [fpl26_feature_branch_net_names $branch_records] \
-        net_source_pins [fpl26_feature_branch_pin_names $branch_records "source"] \
-        net_sink_pins [fpl26_feature_branch_pin_names $branch_records "sink"] \
+        ordered_pins [fpl26_feature_join_object_names $emitted_pins] \
+        ordered_cells [fpl26_feature_join_object_names $emitted_cells] \
+        ordered_nets [fpl26_feature_branch_net_names $emitted_branch_records] \
+        net_source_pins [fpl26_feature_branch_pin_names $emitted_branch_records "source"] \
+        net_sink_pins [fpl26_feature_branch_pin_names $emitted_branch_records "sink"] \
         first_data_source_pin [fpl26_feature_escape_name $first_data_source_pin] \
-        capture_data_pin [fpl26_feature_escape_name $capture_data_pin]]
+        capture_data_pin [fpl26_feature_escape_name $capture_data_pin]] \
+        $evidence_limit_fields]
 }
 
-proc fpl26_feature_emit_timing_path {path_rank path} {
+proc fpl26_feature_emit_timing_path {
+    path_rank
+    path
+    {max_ordered_pins 1024}
+    {max_ordered_cells 1024}
+    {max_branch_records 1024}
+} {
     fpl26_feature_put_record FPL26_FEATURE_TIMING_PATH \
-        [fpl26_feature_timing_path_fields $path_rank $path]
+        [fpl26_feature_timing_path_fields \
+            $path_rank $path $max_ordered_pins $max_ordered_cells $max_branch_records]
 }
 
-proc fpl26_export_vivado_critical_paths {target_clock max_paths nworst} {
+proc fpl26_export_vivado_critical_paths {
+    target_clock
+    max_paths
+    nworst
+    {max_ordered_pins 1024}
+    {max_ordered_cells 1024}
+    {max_branch_records 1024}
+} {
     set step validate_inputs
     if {[catch {
         if {$target_clock eq ""} {
@@ -636,6 +732,9 @@ proc fpl26_export_vivado_critical_paths {target_clock max_paths nworst} {
         if {![string is integer -strict $nworst] || $nworst < 1} {
             error "nworst must be a positive integer"
         }
+        set max_ordered_pins [fpl26_feature_validate_positive_integer max_ordered_pins $max_ordered_pins]
+        set max_ordered_cells [fpl26_feature_validate_positive_integer max_ordered_cells $max_ordered_cells]
+        set max_branch_records [fpl26_feature_validate_positive_integer max_branch_records $max_branch_records]
 
         set step get_timing_paths
         set paths [get_timing_paths \
@@ -658,13 +757,17 @@ proc fpl26_export_vivado_critical_paths {target_clock max_paths nworst} {
             setup true \
             max_paths_requested $max_paths \
             nworst_requested $nworst \
+            timing_path_max_ordered_pins $max_ordered_pins \
+            timing_path_max_ordered_cells $max_ordered_cells \
+            timing_path_max_branch_records $max_branch_records \
             queried_path_count $queried_path_count]
 
         set step emit_timing_paths
         set path_rank 0
         foreach path $paths {
             incr path_rank
-            fpl26_feature_emit_timing_path $path_rank $path
+            fpl26_feature_emit_timing_path \
+                $path_rank $path $max_ordered_pins $max_ordered_cells $max_branch_records
         }
     } message]} {
         fpl26_feature_error $step export_failed $message
@@ -717,10 +820,18 @@ proc fpl26_feature_selector_timing_paths {analysis from_pin through_pins endpoin
     return [{*}$command]
 }
 
-proc fpl26_feature_emit_selector_setup_path {candidate_group_id path_rank path} {
+proc fpl26_feature_emit_selector_setup_path {
+    candidate_group_id
+    path_rank
+    path
+    {max_ordered_pins 1024}
+    {max_ordered_cells 1024}
+    {max_branch_records 1024}
+} {
     set fields [concat \
         [list candidate_group_id $candidate_group_id] \
-        [fpl26_feature_timing_path_fields $path_rank $path]]
+        [fpl26_feature_timing_path_fields \
+            $path_rank $path $max_ordered_pins $max_ordered_cells $max_branch_records]]
     fpl26_feature_put_record FPL26_FEATURE_SELECTOR_SETUP_PATH $fields
 }
 
@@ -771,6 +882,9 @@ proc fpl26_validate_candidate_selector {
     timing_endpoint_pins
     max_paths
     nworst
+    {max_ordered_pins 1024}
+    {max_ordered_cells 1024}
+    {max_branch_records 1024}
 } {
     set step validate_inputs
     if {[catch {
@@ -792,6 +906,9 @@ proc fpl26_validate_candidate_selector {
         if {![string is integer -strict $nworst] || $nworst < 1} {
             error "nworst must be a positive integer"
         }
+        set max_ordered_pins [fpl26_feature_validate_positive_integer max_ordered_pins $max_ordered_pins]
+        set max_ordered_cells [fpl26_feature_validate_positive_integer max_ordered_cells $max_ordered_cells]
+        set max_branch_records [fpl26_feature_validate_positive_integer max_branch_records $max_branch_records]
 
         set step resolve_selector_pins
         set from_pin [fpl26_feature_resolve_exact_pin first_data_source_pin $first_data_source_pin]
@@ -822,6 +939,9 @@ proc fpl26_validate_candidate_selector {
             setup true \
             max_paths_requested $max_paths \
             nworst_requested $nworst \
+            timing_path_max_ordered_pins $max_ordered_pins \
+            timing_path_max_ordered_cells $max_ordered_cells \
+            timing_path_max_branch_records $max_branch_records \
             queried_path_count $queried_path_count \
             truncated_by_cap $truncated_by_cap]
 
@@ -829,7 +949,9 @@ proc fpl26_validate_candidate_selector {
         set path_rank 0
         foreach path $setup_paths {
             incr path_rank
-            fpl26_feature_emit_selector_setup_path $candidate_group_id $path_rank $path
+            fpl26_feature_emit_selector_setup_path \
+                $candidate_group_id $path_rank $path \
+                $max_ordered_pins $max_ordered_cells $max_branch_records
         }
 
         set step emit_hold_summary

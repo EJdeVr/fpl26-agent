@@ -15,6 +15,9 @@ class TclContractTests(unittest.TestCase):
     def _route_helper(self) -> str:
         return (repo_root() / "tcl" / "route_repair.tcl").read_text(encoding="utf-8")
 
+    def _feature_extraction_helper(self) -> str:
+        return (repo_root() / "tcl" / "feature_extraction.tcl").read_text(encoding="utf-8")
+
     def test_contest_clock_helper_allows_multiple_matching_contest_clocks(self) -> None:
         helper = self._contest_helper()
 
@@ -237,6 +240,21 @@ class TclContractTests(unittest.TestCase):
         self.assertIn("ambiguous_pin_exact", helper)
         self.assertNotIn("lappend resolved_nets {*}$objects", helper)
         self.assertNotIn("lappend resolved_pins {*}$objects", helper)
+
+    def test_feature_extraction_caps_timing_path_object_evidence(self) -> None:
+        helper = self._feature_extraction_helper()
+
+        self.assertIn("proc fpl26_feature_limited_list", helper)
+        self.assertIn("proc fpl26_feature_evidence_limit_fields", helper)
+        self.assertIn("timing_path_max_ordered_pins $max_ordered_pins", helper)
+        self.assertIn("timing_path_max_ordered_cells $max_ordered_cells", helper)
+        self.assertIn("timing_path_max_branch_records $max_branch_records", helper)
+        self.assertIn("ordered_pins [fpl26_feature_join_object_names $emitted_pins]", helper)
+        self.assertIn("ordered_cells [fpl26_feature_join_object_names $emitted_cells]", helper)
+        self.assertIn("ordered_nets [fpl26_feature_branch_net_names $emitted_branch_records]", helper)
+        self.assertIn("evidence_limit_%s_truncated_by_cap", helper)
+        self.assertIn("head_tail_sample_preserving_path_extremes", helper)
+        self.assertIn("head_tail_sample_preserving_first_and_capture_branches", helper)
 
 
 if __name__ == "__main__":

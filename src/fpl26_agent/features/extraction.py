@@ -67,6 +67,9 @@ class FeatureEvidenceExtractionConfig:
     selector_validation_nworst: int = 30
     path_group_validation_max_paths: int = 20
     path_group_validation_nworst: int = 20
+    timing_path_max_ordered_pins: int = 1024
+    timing_path_max_ordered_cells: int = 1024
+    timing_path_max_branch_records: int = 1024
     runtime_critical_path_count: int | None = None
     high_fanout_min: int = 64
     branch_splitting: BranchSplittingConfig = field(default_factory=BranchSplittingConfig)
@@ -108,6 +111,21 @@ class FeatureEvidenceExtractionConfig:
             "path_group_validation_nworst",
             exception_type=FeatureEvidenceExtractionError,
         )
+        validate_feature_extraction_limit(
+            self.timing_path_max_ordered_pins,
+            "timing_path_max_ordered_pins",
+            exception_type=FeatureEvidenceExtractionError,
+        )
+        validate_feature_extraction_limit(
+            self.timing_path_max_ordered_cells,
+            "timing_path_max_ordered_cells",
+            exception_type=FeatureEvidenceExtractionError,
+        )
+        validate_feature_extraction_limit(
+            self.timing_path_max_branch_records,
+            "timing_path_max_branch_records",
+            exception_type=FeatureEvidenceExtractionError,
+        )
         if self.runtime_critical_path_count is not None:
             validate_feature_extraction_limit(
                 self.runtime_critical_path_count,
@@ -144,6 +162,9 @@ class FeatureEvidenceExtractionConfig:
             selector_validation_nworst=30,
             path_group_validation_max_paths=20,
             path_group_validation_nworst=20,
+            timing_path_max_ordered_pins=1024,
+            timing_path_max_ordered_cells=1024,
+            timing_path_max_branch_records=1024,
             runtime_critical_path_count=max_paths,
             high_fanout_min=feature_extraction.high_fanout_min,
             branch_splitting=BranchSplittingConfig(
@@ -172,6 +193,11 @@ class FeatureEvidenceExtractionConfig:
                 "max_paths": int(self.path_group_validation_max_paths),
                 "nworst": int(self.path_group_validation_nworst),
             },
+            "timing_path_object_export": {
+                "max_ordered_pins": int(self.timing_path_max_ordered_pins),
+                "max_ordered_cells": int(self.timing_path_max_ordered_cells),
+                "max_branch_records": int(self.timing_path_max_branch_records),
+            },
             "runtime_critical_path_count": (
                 None
                 if self.runtime_critical_path_count is None
@@ -195,6 +221,9 @@ class FeatureEvidenceExtractionConfig:
                     self.path_group_validation_max_paths
                 ),
                 "path_group_validation_nworst": self.path_group_validation_nworst,
+                "timing_path_max_ordered_pins": self.timing_path_max_ordered_pins,
+                "timing_path_max_ordered_cells": self.timing_path_max_ordered_cells,
+                "timing_path_max_branch_records": self.timing_path_max_branch_records,
                 "runtime_critical_path_count": self.runtime_critical_path_count,
             },
             source=FEATURE_EVIDENCE_PRODUCER,
@@ -263,6 +292,9 @@ def extract_feature_evidence(
         target_clock,
         max_paths=extraction_config.max_paths,
         nworst=extraction_config.nworst,
+        timing_path_max_ordered_pins=extraction_config.timing_path_max_ordered_pins,
+        timing_path_max_ordered_cells=extraction_config.timing_path_max_ordered_cells,
+        timing_path_max_branch_records=extraction_config.timing_path_max_branch_records,
     )
     _record_operation(operations, "export_vivado_critical_paths")
 
@@ -278,6 +310,9 @@ def extract_feature_evidence(
         candidate_snapshot,
         max_paths=extraction_config.selector_validation_max_paths,
         nworst=extraction_config.selector_validation_nworst,
+        timing_path_max_ordered_pins=extraction_config.timing_path_max_ordered_pins,
+        timing_path_max_ordered_cells=extraction_config.timing_path_max_ordered_cells,
+        timing_path_max_branch_records=extraction_config.timing_path_max_branch_records,
     )
     candidate_snapshot = apply_selector_validation_to_snapshot(
         candidate_snapshot,
@@ -361,6 +396,9 @@ def extract_feature_evidence(
             branch_plan.split_candidate_snapshot,
             max_paths=extraction_config.selector_validation_max_paths,
             nworst=extraction_config.selector_validation_nworst,
+            timing_path_max_ordered_pins=extraction_config.timing_path_max_ordered_pins,
+            timing_path_max_ordered_cells=extraction_config.timing_path_max_ordered_cells,
+            timing_path_max_branch_records=extraction_config.timing_path_max_branch_records,
         )
         selector_valid_split_snapshot = build_selector_valid_branch_split_snapshot(
             branch_plan.split_candidate_snapshot,
@@ -409,6 +447,9 @@ def extract_feature_evidence(
                 candidate_snapshot,
                 max_paths=extraction_config.selector_validation_max_paths,
                 nworst=extraction_config.selector_validation_nworst,
+                timing_path_max_ordered_pins=extraction_config.timing_path_max_ordered_pins,
+                timing_path_max_ordered_cells=extraction_config.timing_path_max_ordered_cells,
+                timing_path_max_branch_records=extraction_config.timing_path_max_branch_records,
             )
             candidate_snapshot = apply_selector_validation_to_snapshot(
                 candidate_snapshot,
@@ -770,6 +811,33 @@ def _coerce_config(
             _nested_config_value(config, "path_group_validation", "nworst", 20),
             "path_group_validation_nworst",
         ),
+        timing_path_max_ordered_pins=_limit_config_value(
+            _nested_config_value(
+                config,
+                "timing_path_object_export",
+                "max_ordered_pins",
+                config.get("timing_path_max_ordered_pins", 1024),
+            ),
+            "timing_path_max_ordered_pins",
+        ),
+        timing_path_max_ordered_cells=_limit_config_value(
+            _nested_config_value(
+                config,
+                "timing_path_object_export",
+                "max_ordered_cells",
+                config.get("timing_path_max_ordered_cells", 1024),
+            ),
+            "timing_path_max_ordered_cells",
+        ),
+        timing_path_max_branch_records=_limit_config_value(
+            _nested_config_value(
+                config,
+                "timing_path_object_export",
+                "max_branch_records",
+                config.get("timing_path_max_branch_records", 1024),
+            ),
+            "timing_path_max_branch_records",
+        ),
         runtime_critical_path_count=_optional_limit_config_value(
             config.get("runtime_critical_path_count", config.get("critical_path_count")),
             "runtime_critical_path_count",
@@ -950,6 +1018,15 @@ def _validate_final_candidate_group_shape(
     selector = group.get("selector")
     if not isinstance(selector, Mapping):
         raise FeatureEvidenceExtractionError(f"{prefix}.selector missing")
+    evidence_limits = group.get("evidence_limits")
+    if not isinstance(evidence_limits, Mapping):
+        raise FeatureEvidenceExtractionError(f"{prefix}.evidence_limits missing")
+    if evidence_limits.get("source") != "Vivado timing path export":
+        raise FeatureEvidenceExtractionError(f"{prefix}.evidence_limits.source mismatch")
+    if not isinstance(evidence_limits.get("source_limited"), bool):
+        raise FeatureEvidenceExtractionError(
+            f"{prefix}.evidence_limits.source_limited must be boolean"
+        )
     path_group_validation = selector.get("path_group_validation")
     if not isinstance(path_group_validation, Mapping):
         raise FeatureEvidenceExtractionError(
@@ -1007,6 +1084,9 @@ def _validate_feature_extraction_limits_payload(
         "selector_validation_nworst",
         "path_group_validation_max_paths",
         "path_group_validation_nworst",
+        "timing_path_max_ordered_pins",
+        "timing_path_max_ordered_cells",
+        "timing_path_max_branch_records",
         "runtime_critical_path_count",
     )
     for field_name in required:

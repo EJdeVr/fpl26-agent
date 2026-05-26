@@ -60,6 +60,9 @@ from fpl26_agent.features.rapidwright_mapping import (
     RAPIDWRIGHT_MAPPING_REPORT_SOURCE,
 )
 from fpl26_agent.features.vivado_timing import (
+    TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT,
+    TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT,
+    TIMING_PATH_MAX_ORDERED_PINS_DEFAULT,
     VIVADO_CRITICAL_PATH_EXPORT_SCHEMA,
     VIVADO_SELECTOR_VALIDATION_SCHEMA,
     SelectorValidationExport,
@@ -170,6 +173,24 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Number of worst paths per endpoint requested from Vivado get_timing_paths.",
     )
     parser.add_argument(
+        "--timing-path-max-ordered-pins",
+        type=int,
+        default=TIMING_PATH_MAX_ORDERED_PINS_DEFAULT,
+        help="Maximum ordered pin names to emit for each exported Vivado timing path.",
+    )
+    parser.add_argument(
+        "--timing-path-max-ordered-cells",
+        type=int,
+        default=TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT,
+        help="Maximum ordered cell names to emit for each exported Vivado timing path.",
+    )
+    parser.add_argument(
+        "--timing-path-max-branch-records",
+        type=int,
+        default=TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT,
+        help="Maximum branch/net records to emit for each exported Vivado timing path.",
+    )
+    parser.add_argument(
         "--top-k-candidate-groups",
         type=int,
         default=5,
@@ -246,6 +267,21 @@ def _benchmark_limit_metadata(args: argparse.Namespace) -> dict[str, Any]:
             args.nworst,
             "--nworst",
             policy_name="nworst",
+        ),
+        "timing_path_max_ordered_pins": validate_feature_extraction_limit(
+            args.timing_path_max_ordered_pins,
+            "--timing-path-max-ordered-pins",
+            policy_name="timing_path_max_ordered_pins",
+        ),
+        "timing_path_max_ordered_cells": validate_feature_extraction_limit(
+            args.timing_path_max_ordered_cells,
+            "--timing-path-max-ordered-cells",
+            policy_name="timing_path_max_ordered_cells",
+        ),
+        "timing_path_max_branch_records": validate_feature_extraction_limit(
+            args.timing_path_max_branch_records,
+            "--timing-path-max-branch-records",
+            policy_name="timing_path_max_branch_records",
         ),
         "top_k_candidate_groups": validate_feature_extraction_limit(
             args.top_k_candidate_groups,
@@ -330,6 +366,9 @@ def run_benchmark(args: argparse.Namespace) -> int:
         "timing_export": {
             "max_paths": args.max_paths,
             "nworst": args.nworst,
+            "timing_path_max_ordered_pins": args.timing_path_max_ordered_pins,
+            "timing_path_max_ordered_cells": args.timing_path_max_ordered_cells,
+            "timing_path_max_branch_records": args.timing_path_max_branch_records,
         },
         "candidate_groups": {
             "top_k": args.top_k_candidate_groups,
@@ -1109,6 +1148,9 @@ def _feature_evidence_config_from_args(
         selector_validation_nworst=args.selector_validation_nworst,
         path_group_validation_max_paths=args.path_group_validation_max_paths,
         path_group_validation_nworst=args.path_group_validation_nworst,
+        timing_path_max_ordered_pins=args.timing_path_max_ordered_pins,
+        timing_path_max_ordered_cells=args.timing_path_max_ordered_cells,
+        timing_path_max_branch_records=args.timing_path_max_branch_records,
         runtime_critical_path_count=args.max_paths,
         high_fanout_min=config.feature_extraction.high_fanout_min,
         branch_splitting=BranchSplittingConfig(
@@ -1553,6 +1595,10 @@ def _candidate_path_group_snapshot_status(
     overlap_group_count = 0
     pressure_overlap_group_count = 0
     through_branch_split_group_count = 0
+    source_limited_group_count = 0
+    groups_with_truncated_ordered_pins = 0
+    groups_with_truncated_ordered_cells = 0
+    groups_with_truncated_branch_records = 0
     hot_net_count = 0
     derived_evidence_flags_group_count = 0
     derived_evidence_flag_true_counts = {
@@ -1585,6 +1631,22 @@ def _candidate_path_group_snapshot_status(
                 and selector.get("group_kind") == "through_branch_split"
             ):
                 through_branch_split_group_count += 1
+            evidence_limits = group.get("evidence_limits")
+            if isinstance(evidence_limits, dict):
+                if evidence_limits.get("source_limited") is True:
+                    source_limited_group_count += 1
+                if _positive_count(
+                    evidence_limits.get("paths_with_truncated_ordered_pins")
+                ):
+                    groups_with_truncated_ordered_pins += 1
+                if _positive_count(
+                    evidence_limits.get("paths_with_truncated_ordered_cells")
+                ):
+                    groups_with_truncated_ordered_cells += 1
+                if _positive_count(
+                    evidence_limits.get("paths_with_truncated_branch_records")
+                ):
+                    groups_with_truncated_branch_records += 1
             geometry = group.get("geometry")
             if isinstance(geometry, dict) and geometry.get("source") == (
                 RAPIDWRIGHT_MAPPING_REPORT_SOURCE
@@ -1639,6 +1701,10 @@ def _candidate_path_group_snapshot_status(
         "validated_group_count": validated_group_count,
         "generated_group_path_tcl_count": generated_group_path_tcl_count,
         "through_branch_split_group_count": through_branch_split_group_count,
+        "source_limited_vivado_path_group_count": source_limited_group_count,
+        "groups_with_truncated_ordered_pins": groups_with_truncated_ordered_pins,
+        "groups_with_truncated_ordered_cells": groups_with_truncated_ordered_cells,
+        "groups_with_truncated_branch_records": groups_with_truncated_branch_records,
         "geometry_group_count": geometry_group_count,
         "route_branch_group_count": route_branch_group_count,
         "route_branch_count": route_branch_count,
@@ -1836,6 +1902,15 @@ def _selector_validation_status(
         "setup_query": {
             "max_paths_requested": selector_validation_export.max_paths_requested,
             "nworst_requested": selector_validation_export.nworst_requested,
+            "timing_path_max_ordered_pins": (
+                selector_validation_export.timing_path_max_ordered_pins
+            ),
+            "timing_path_max_ordered_cells": (
+                selector_validation_export.timing_path_max_ordered_cells
+            ),
+            "timing_path_max_branch_records": (
+                selector_validation_export.timing_path_max_branch_records
+            ),
         },
         "queried_selector_count": len(results),
         "failed_selector_count": len(failed_results),
@@ -1845,11 +1920,74 @@ def _selector_validation_status(
     }
 
 
+def _timing_path_source_limit_summary(paths: list[dict[str, Any]]) -> dict[str, Any]:
+    result = {
+        "paths_considered": len(paths),
+        "paths_with_truncated_ordered_pins": 0,
+        "paths_with_truncated_ordered_cells": 0,
+        "paths_with_truncated_branch_records": 0,
+        "max_observed_ordered_pin_count": 0,
+        "max_observed_ordered_cell_count": 0,
+        "max_observed_branch_record_count": 0,
+        "configured_caps": {
+            "ordered_pins": None,
+            "ordered_cells": None,
+            "branch_records": None,
+        },
+        "source_limited": False,
+    }
+    fields = {
+        "ordered_pins": (
+            "paths_with_truncated_ordered_pins",
+            "max_observed_ordered_pin_count",
+        ),
+        "ordered_cells": (
+            "paths_with_truncated_ordered_cells",
+            "max_observed_ordered_cell_count",
+        ),
+        "branch_records": (
+            "paths_with_truncated_branch_records",
+            "max_observed_branch_record_count",
+        ),
+    }
+    for path in paths:
+        evidence_limits = path.get("evidence_limits")
+        if not isinstance(evidence_limits, dict):
+            continue
+        limits = evidence_limits.get("limits")
+        if not isinstance(limits, dict):
+            continue
+        for limit_name, (truncated_key, max_key) in fields.items():
+            entry = limits.get(limit_name)
+            if not isinstance(entry, dict):
+                continue
+            limit = entry.get("limit")
+            if isinstance(limit, int) and not isinstance(limit, bool):
+                caps = result["configured_caps"]
+                assert isinstance(caps, dict)
+                current = caps[limit_name]
+                caps[limit_name] = limit if current is None else min(current, limit)
+            observed = entry.get("observed_count")
+            if isinstance(observed, int) and not isinstance(observed, bool):
+                result[max_key] = max(int(result[max_key]), observed)
+            if entry.get("truncated_by_cap") is True:
+                result[truncated_key] = int(result[truncated_key]) + 1
+                result["source_limited"] = True
+    return result
+
+
+def _positive_count(value: Any) -> bool:
+    return isinstance(value, int) and not isinstance(value, bool) and value > 0
+
+
 def _vivado_critical_paths_status(
     critical_path_export: VivadoCriticalPathExport,
 ) -> dict[str, Any]:
     worst_slack_ns = (
         critical_path_export.paths[0].slack_ns if critical_path_export.paths else None
+    )
+    source_limits = _timing_path_source_limit_summary(
+        [path.to_dict() for path in critical_path_export.paths]
     )
     return {
         "artifact_name": contracts.VIVADO_CRITICAL_PATHS_ARTIFACT,
@@ -1863,9 +2001,22 @@ def _vivado_critical_paths_status(
             "setup": critical_path_export.setup,
             "max_paths_requested": critical_path_export.max_paths_requested,
             "nworst_requested": critical_path_export.nworst_requested,
+            "timing_path_max_ordered_pins": critical_path_export.timing_path_max_ordered_pins,
+            "timing_path_max_ordered_cells": critical_path_export.timing_path_max_ordered_cells,
+            "timing_path_max_branch_records": critical_path_export.timing_path_max_branch_records,
         },
         "path_count": len(critical_path_export.paths),
         "worst_slack_ns": worst_slack_ns,
+        "source_limit_summary": source_limits,
+        "paths_with_truncated_ordered_pins": source_limits[
+            "paths_with_truncated_ordered_pins"
+        ],
+        "paths_with_truncated_ordered_cells": source_limits[
+            "paths_with_truncated_ordered_cells"
+        ],
+        "paths_with_truncated_branch_records": source_limits[
+            "paths_with_truncated_branch_records"
+        ],
     }
 
 
@@ -1953,10 +2104,17 @@ def _rapidwright_mapping_report_status(report: dict[str, Any]) -> dict[str, Any]
         "routed_nets": 0,
         "pips": 0,
     }
+    source_limited_group_count = 0
     if isinstance(candidate_groups, list):
         for group in candidate_groups:
             if not isinstance(group, dict):
                 continue
+            evidence_limits = group.get("vivado_path_evidence_limits")
+            if (
+                isinstance(evidence_limits, dict)
+                and evidence_limits.get("source_limited") is True
+            ):
+                source_limited_group_count += 1
             resolved = group.get("resolved", {})
             if not isinstance(resolved, dict):
                 continue
@@ -1987,6 +2145,7 @@ def _rapidwright_mapping_report_status(report: dict[str, Any]) -> dict[str, Any]
             summary.get("total_unresolved_nets") if isinstance(summary, dict) else None
         ),
         "resolved_totals": resolved_totals,
+        "source_limited_vivado_path_group_count": source_limited_group_count,
     }
 
 
@@ -2288,6 +2447,26 @@ def _print_case_record(record: dict[str, Any]) -> None:
     print(f"Status: {record['status']}")
     print(f"Elapsed: {record['elapsed_sec']:.3f}s")
     print(f"Artifacts: {record['artifact_dir']}")
+    producer_statuses = record.get("producer_statuses", {})
+    if isinstance(producer_statuses, dict):
+        vivado_status = producer_statuses.get(contracts.VIVADO_CRITICAL_PATHS_ARTIFACT)
+        if isinstance(vivado_status, dict):
+            source_limits = vivado_status.get("source_limit_summary")
+            if isinstance(source_limits, dict):
+                print(
+                    "Vivado path object caps: "
+                    f"pins_truncated={source_limits.get('paths_with_truncated_ordered_pins')}, "
+                    f"cells_truncated={source_limits.get('paths_with_truncated_ordered_cells')}, "
+                    f"branches_truncated={source_limits.get('paths_with_truncated_branch_records')}"
+                )
+        candidate_status = producer_statuses.get(
+            contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT
+        )
+        if isinstance(candidate_status, dict):
+            print(
+                "Candidate source-limited groups: "
+                f"{candidate_status.get('source_limited_vivado_path_group_count')}"
+            )
     cleanup = record["dcp_cleanup"]
     print(
         "DCP cleanup: "
