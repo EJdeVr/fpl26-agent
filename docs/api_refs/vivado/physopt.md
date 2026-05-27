@@ -23,10 +23,9 @@ Use Vivado's built-in optimization passes as a cheap post-route improvement or r
 
 ## Project use
 - Favor cheap post-route passes first.
-- Runtime recipes whitelist global and path-group-scoped physical-only passes. A pass may omit `-path_groups`, use generated candidate groups, or use existing Vivado path group names:
-  - `phys_opt_design -routing_opt`
-  - `phys_opt_design -routing_opt -path_groups {<path_group> ...}`
-  - `phys_opt_design -hold_fix -path_groups {<path_group> ...}`
+- P5 hardened defaults prefer scoped physical-only passes on the contest path group:
+  - `phys_opt_design -routing_opt -path_groups {<generated_candidate_group> ...}`
+  - `phys_opt_design -placement_opt -routing_opt -path_groups {<generated_candidate_group> ...}`
 - Use targeted options only when the design state justifies them:
   - `-fanout_opt` for fanout-driven paths
   - `-critical_cell_opt` or `-critical_pin_opt` for localized logic/routing hotspots

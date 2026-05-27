@@ -4,7 +4,7 @@ This directory contains the general benchmark harness used to prove the Python r
 
 The current implementation supports two runtime engine labels:
 
-- `runtime: loop` runs `fpl26_agent.runtime.loop.run_optimizer_loop(...)` for null-planner and scripted physopt smoke scenarios.
+- `runtime: loop` runs `fpl26_agent.runtime.loop.run_optimizer_loop(...)` for null-planner and scripted `physopt.runtime` smoke scenarios.
 - `runtime: compat` preserves older benchmark manifests by routing through `fpl26_agent.runtime.compat`, which now builds a final `RunContext` and executes the runtime loop.
 
 The output contract should remain stable throughout the migration.
@@ -46,7 +46,7 @@ Use a one-iteration smoke on small DCPs when Vivado, RapidWright, and the benchm
 python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --max-dcps 1
 ```
 
-The manifest targets `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1` with a scripted `physopt.runtime` action plus a no-tool null-planner scenario for artifact-shape checks. Ad hoc CLI scenarios may use any executable physopt action, including `physopt.routing_opt`, `physopt.hold_fix`, and the other directive-specific presets.
+The manifest targets `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1` with a scripted `physopt.runtime` action plus a no-tool null-planner scenario for artifact-shape checks.
 
 By default, real benchmark runs delete bulky DCP bundles after recording checkpoint identities and JSON/Markdown evidence. Use `--save-output-dcp` to keep per-scenario `official_output.dcp`; use `--save-scratch-dcps` to keep scratch, lifecycle working-best, and preserved forensic candidate DCPs. The manifest equivalents are `run.save_output_dcp` and `run.save_scratch_dcps`.
 
@@ -59,7 +59,7 @@ For ad hoc non-manifest runs, use `--planner scripted`, `--planner null`, or `--
 - `null` records a stop decision and writes the artifact contract without running FPGA tools.
 - `current-policy` is a compatibility label. Forced runtime-loop scenarios are translated into scripted action choices and recorded in `planner_trace.jsonl`.
 
-Scripted action `params` are preserved in planner traces and validated against the action registry before tool startup. Physopt actions run globally when params omit path groups; use `target_path_group_ids` for generated candidate groups or `vivado_path_groups` for existing Vivado path group names.
+Scripted action `params` are preserved in planner traces and validated against the action registry before tool startup.
 
 ## Per-scenario artifact contract
 

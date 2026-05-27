@@ -10,9 +10,8 @@ from fpl26_agent.actions.presets import build_action_presets, preset_by_id
 from fpl26_agent.recipes.base import RecipeExecutionRequest, RecipeMutationStatus
 from fpl26_agent.recipes.physopt_portfolio import (
     INVALID_PHYSOPT_GROUP_SELECTION,
-    INVALID_PHYSOPT_DIRECTIVE,
+    INVALID_PHYSOPT_MODE,
     PHYSOPT_TOOL_FAILED,
-    PHYSOPT_ROUTING_OPT,
     PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
     PHYSOPT_SCOPED_ROUTING_OPT,
     PhysoptPortfolioRecipe,
@@ -48,20 +47,18 @@ class PhysoptPortfolioTests(unittest.TestCase):
         )
 
         self.assertEqual(runtime_params.to_action_params(), {
-            "physopt_directive": PHYSOPT_ROUTING_OPT,
             "physopt_mode": PHYSOPT_SCOPED_ROUTING_OPT,
             "target_path_group_ids": list(_target_ids()),
             "timeout_sec": 180,
         })
         self.assertEqual(explore_params.to_action_params(), {
-            "physopt_directive": "placement_routing_opt",
             "physopt_mode": PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
             "target_path_group_ids": list(_target_ids()),
             "timeout_sec": 420,
         })
 
-    def test_missing_physopt_directive_fails_before_vivado_mutation(self) -> None:
-        with self.assertRaisesRegex(ValueError, INVALID_PHYSOPT_DIRECTIVE):
+    def test_missing_physopt_mode_fails_before_vivado_mutation(self) -> None:
+        with self.assertRaisesRegex(ValueError, INVALID_PHYSOPT_MODE):
             normalize_physopt_params(
                 action_id=ActionId.PHYSOPT_RUNTIME.value,
                 params={"target_path_group_ids": _target_ids()},
@@ -141,10 +138,7 @@ class PhysoptPortfolioTests(unittest.TestCase):
             (
                 "physopt",
                 "physopt.explore",
-                "placement_routing_opt",
                 PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
-                ("-placement_opt", "-routing_opt"),
-                _target_ids(),
                 _target_ids(),
                 420,
             ),
@@ -177,77 +171,12 @@ class PhysoptPortfolioTests(unittest.TestCase):
             (
                 "physopt",
                 "physopt.runtime",
-                PHYSOPT_ROUTING_OPT,
                 PHYSOPT_SCOPED_ROUTING_OPT,
-                ("-routing_opt",),
-                _target_ids(),
                 _target_ids(),
                 180,
             ),
             ("save", Path("scratch_1.dcp")),
         ])
-
-    def test_recipe_runs_global_physopt_without_path_groups(self) -> None:
-        entry = preset_by_id(build_action_presets(), ActionId.PHYSOPT_ROUTING_OPT.value)
-        session = _FakePhysoptSession()
-
-        result = PhysoptPortfolioRecipe().execute(
-            RecipeExecutionRequest(
-                candidate_id="0001_physopt-routing_opt",
-                iteration=1,
-                catalog_entry=entry,
-                snapshot=_measurement_snapshot(),
-                scratch_checkpoint_path=Path("scratch_1.dcp"),
-                contest_clock="clk_fpl26contest",
-                vivado_session=session,
-                open_checkpoint_before_execution=False,
-            )
-        )
-
-        self.assertTrue(result.mutated)
-        self.assertEqual(result.action_params["physopt_directive"], PHYSOPT_ROUTING_OPT)
-        self.assertNotIn("target_path_group_ids", result.action_params)
-        self.assertEqual(result.provenance.scope_data["path_group_source"], "none")
-        self.assertEqual(result.provenance.scope_data["physopt_command"], "phys_opt_design -routing_opt")
-        self.assertEqual(session.calls[0], (
-            "physopt",
-            "physopt.routing_opt",
-            PHYSOPT_ROUTING_OPT,
-            PHYSOPT_ROUTING_OPT,
-            ("-routing_opt",),
-            (),
-            (),
-            180,
-        ))
-
-    def test_recipe_runs_with_existing_vivado_path_groups(self) -> None:
-        entry = preset_by_id(build_action_presets(), ActionId.PHYSOPT_HOLD_FIX.value)
-        entry = replace(
-            entry,
-            params={**entry.params, "vivado_path_groups": ["pg_a", "pg_b"]},
-        )
-        session = _FakePhysoptSession()
-
-        result = PhysoptPortfolioRecipe().execute(
-            RecipeExecutionRequest(
-                candidate_id="0001_physopt-hold_fix",
-                iteration=1,
-                catalog_entry=entry,
-                snapshot=_measurement_snapshot(),
-                scratch_checkpoint_path=Path("scratch_1.dcp"),
-                contest_clock="clk_fpl26contest",
-                vivado_session=session,
-                open_checkpoint_before_execution=False,
-            )
-        )
-
-        self.assertTrue(result.mutated)
-        self.assertEqual(result.provenance.scope_data["path_group_source"], "vivado_existing")
-        self.assertEqual(result.provenance.scope_data["vivado_path_groups"], ["pg_a", "pg_b"])
-        self.assertEqual(
-            result.provenance.scope_data["physopt_command"],
-            "phys_opt_design -hold_fix -path_groups {pg_a pg_b}",
-        )
 
     def test_recipe_returns_failed_result_on_tool_error(self) -> None:
         entry = _entry_with_target_ids(ActionId.PHYSOPT_RUNTIME.value)
@@ -320,68 +249,6 @@ class _FakePhysoptSession:
             local_timing=(),
             global_timing=(),
             reports={},
-            cleanup_succeeded=True,
-        )
-
-    def run_physopt_design(
-        self,
-        *,
-        preset_name,
-        physopt_directive,
-        physopt_mode,
-        physopt_options,
-        path_group_names,
-        target_candidate_group_ids=(),
-        group_path_commands=(),
-        cleanup_group_path_commands=(),
-        report_dir=None,
-        timeout_sec,
-    ):
-        self.calls.append(
-            (
-                "physopt",
-                preset_name,
-                physopt_directive,
-                physopt_mode,
-                tuple(physopt_options),
-                tuple(path_group_names),
-                tuple(target_candidate_group_ids),
-                timeout_sec,
-            )
-        )
-        if self.fail:
-            raise RuntimeError("physopt failed")
-        command = "phys_opt_design " + " ".join(physopt_options)
-        if path_group_names:
-            command += " -path_groups {" + " ".join(path_group_names) + "}"
-        return SimpleNamespace(
-            target_candidate_group_ids=tuple(target_candidate_group_ids),
-            path_group_names=tuple(path_group_names),
-            group_path_commands=tuple(group_path_commands),
-            cleanup_group_path_commands=tuple(cleanup_group_path_commands),
-            physopt_command=command,
-            local_timing=(),
-            global_timing=(
-                SimpleNamespace(
-                    label="before",
-                    setup_wns_ns=-0.2,
-                    setup_tns_ns=-2.0,
-                    report_file=Path("reports/before.rpt"),
-                ),
-                SimpleNamespace(
-                    label="after",
-                    setup_wns_ns=-0.1,
-                    setup_tns_ns=-1.0,
-                    report_file=Path("reports/after.rpt"),
-                ),
-            ),
-            reports={
-                "report_dir": "reports",
-                "global_timing_before": "reports/before.rpt",
-                "global_timing_after": "reports/after.rpt",
-                "report_phys_opt": "reports/physopt.rpt",
-                "local_timing": {},
-            },
             cleanup_succeeded=True,
         )
 

@@ -517,8 +517,6 @@ def _previous_attempt_record(
         return None
     if not isinstance(basis, Mapping):
         raise ValueError("previous_attempt_basis must be an object")
-    if basis.get("path_group_source") in {"none", "vivado_existing"}:
-        return None
     target_ids = _required_string_list(
         basis.get("target_candidate_group_ids"),
         "target_candidate_group_ids",

@@ -50,18 +50,8 @@ The runtime loop can execute:
 
 - `physopt.runtime`
 - `physopt.explore`
-- `physopt.routing_opt`
-- `physopt.critical_pin_opt`
-- `physopt.hold_fix`
-- `physopt.aggressive_hold_fix`
-- `physopt.clock_opt`
-- `physopt.restruct_opt`
-- `physopt.placement_opt`
-- `physopt.critical_cell_opt`
 
-All are Vivado-only physical-optimization actions implemented by `PhysOptAction`. They wrap `PhysoptPortfolioRecipe` rather than duplicating Tcl behavior. `physopt.runtime` and `physopt.explore` are legacy aliases for routing-only and placement+routing physopt.
-
-Path groups are optional. With no path-group params, the recipe runs global `phys_opt_design <directive>`. Use `target_path_group_ids` for bounded generated `pg_...` candidate groups from the current evidence-first `candidate_path_group_snapshot`; use `vivado_path_groups` for existing Vivado path group names. These two fields are mutually exclusive. Planner-supplied Tcl is never execution authority; when present as provenance, it must match the deterministic command for the selected directive and path-group scope.
+Both are Vivado-only physical-optimization actions implemented by `PhysOptAction`. They wrap `PhysoptPortfolioRecipe` rather than duplicating Tcl behavior. Planner params must include `target_path_group_ids`, a non-empty bounded list of stable `pg_...` candidate group IDs from the current evidence-first `candidate_path_group_snapshot`. Presets still provide the expected `physopt_mode`, and the action computes a stable attempt key from action ID plus effective params. Planner-supplied Tcl is never execution authority; when present as provenance, it must match the deterministic selected-group `phys_opt_design ... -path_groups {pg_...}` command.
 
 Other configured presets may exist as metadata-only entries when requested explicitly. They are not exposed to planners by default, and `registry.get_action(action_id)` raises for unsupported metadata-only actions.
 

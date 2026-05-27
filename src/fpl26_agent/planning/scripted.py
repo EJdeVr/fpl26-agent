@@ -4,7 +4,6 @@ from collections.abc import Iterable, Mapping
 from typing import Any
 
 from fpl26_agent.planning.base import PlannedAction, PlannerDecision, PlanningRequest
-from fpl26_agent.types import ActionId
 
 
 class ScriptedPlanner:
@@ -56,10 +55,7 @@ def _with_default_physopt_target(
     action: PlannedAction,
     request: PlanningRequest,
 ) -> PlannedAction:
-    if action.action_id not in {
-        ActionId.PHYSOPT_RUNTIME.value,
-        ActionId.PHYSOPT_EXPLORE.value,
-    }:
+    if not action.action_id.startswith("physopt."):
         return action
     params = dict(action.params)
     if params.get("target_path_group_ids"):

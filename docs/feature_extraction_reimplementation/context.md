@@ -1,128 +1,138 @@
 # Final path group creation strategy
 
-This document specifies only how automatic Vivado path groups are created.
+This document specifies only how automatic Vivado path groups are created for
+feature extraction and later `phys_opt_design -path_groups` actions.
 
-The extractor should create approximately five path groups representing the most
-critical local timing neighborhoods in an already routed design.
+The final strategy is critical-path clustering:
 
-Each generated group should be:
+```text
+top failing Vivado timing paths
+-> recover per-net physical branch evidence with RapidWright
+-> choose the worst uncovered seed path
+-> find the best shared bottleneck on that seed path
+-> emit a Vivado path group covering only failing seed paths through that bottleneck
+-> fall back to an exact seed path when no shared bottleneck is proven or plausible
+-> repeat
+```
 
-- seeded by an actual Vivado setup timing path
-- centered on internal object(s) from that seed path
-- bounded by legal launch and capture timing boundaries
-- larger than one exact timing path when the design provides real neighboring
-  evidence
-- small enough to avoid becoming a broad source/destination product
+The algorithm must not discover broad timing neighborhoods. It must not add
+nearby paths merely because they share physical area, congestion, route pressure,
+or approximate structural context. Structure is used only to answer this
+question:
 
-The extractor should not mutate timing constraints during discovery. In
-particular, it should not use temporary `set_false_path` constraints to hide
-previously discovered groups.
+```text
+Which failing Vivado seed paths share the same bottleneck?
+```
+
+The extractor should normally create up to five path groups. `PG_AUTO_0` must
+contain the current absolute worst failing setup path when any failing paths are
+available.
+
+## Core principles
+
+Path groups are built only from actual failing Vivado seed paths:
+
+```text
+No broad frontier discovery.
+No launch/capture expansion beyond failing seed-path boundaries.
+No arbitrary structural neighborhood.
+No per-candidate timing validation.
+No temporary timing-constraint mutation during discovery.
+```
+
+The seed pool is the entire universe for path-group construction. A generated
+group may cover one seed path or multiple seed paths, but every covered path must
+come from the failing seed pool.
+
+RapidWright physical evidence may explain why paths are grouped, but Vivado
+timing paths define which paths currently matter. The controller promotes only
+improvements to the absolute contest-clock Fmax, so the first action group should
+remain anchored to the absolute worst path.
 
 ## Final abstraction
 
-Each path group has this shape:
+There are two group kinds.
+
+### Clustered bottleneck group
+
+A clustered group represents two or more failing seed paths that share a
+bottleneck anchor.
+
+Internal representation:
 
 ```text
 PG_AUTO_i =
-    bounded launch frontier
-  + small central seed-path signature set
-  + bounded capture frontier
+    seed path P
+  + match_anchor physical branch evidence
+  + emit_through Vivado object
+  + covered failing seed paths
+  + startpoints of covered seed paths
+  + endpoints of covered seed paths
 ```
 
-In Tcl form:
+Tcl form:
 
 ```tcl
 group_path -name PG_AUTO_i \
-  -from    $launch_frontier_i \
-  -through $central_signature_i \
-  -to      $capture_frontier_i
+  -from    $from_set_i \
+  -through $emit_through_i \
+  -to      $to_set_i
 ```
 
-If the central signature set contains more than one object, emit repeated
-`group_path` commands with the same group name:
+`match_anchor` is the physical resource used to prove or explain the cluster. It
+may be a PIP, node, or branch resource recovered from RapidWright.
+
+`emit_through` is the legal Vivado object used in Tcl. It must be tied to the
+chosen physical anchor and is normally a precise pin, a net, or a cell.
+
+Branch resources are matching evidence. They are not assumed to be directly
+legal `group_path -through` objects.
+
+### Exact seed-boundary fallback
+
+If no meaningful shared bottleneck is available for a seed path, emit a
+single-path group:
 
 ```tcl
-foreach sig $central_signature_set_i {
-  group_path -name PG_AUTO_i \
-    -from    $launch_frontier_i \
-    -through $sig \
-    -to      $capture_frontier_i
-}
+group_path -name PG_AUTO_i \
+  -from $seed_startpoint \
+  -to   $seed_endpoint
 ```
 
-Multiple `-through` objects are OR-like:
+Mark:
 
 ```text
-paths through sig0 OR sig1 OR sig2
-```
-
-They are not an ordered AND-chain. For that reason, the signature set is tightly
-capped.
-
-Normal generated groups have:
-
-```text
--from
--through
--to
-```
-
-There is one rare exception. If no meaningful `-through` object can be resolved
-from the seed path, emit an exact seed-boundary group:
-
-```text
--from
--to
-```
-
-and mark:
-
-```text
-no_through_fallback = true
 group_kind = exact_seed_boundary
-central_signature_count = 0
+no_through_fallback = true
+covered_seed_count = 1
+emit_through = null
+match_anchor = null
 ```
 
-No side is ever omitted. If no non-seed boundaries are admitted, the group simply
-remains:
-
-```text
-seed_sp + central signature set + seed_ep
-```
+This fallback is valid and expected. If the absolute worst path has no shared
+branch/resource overlap with any other failing seed path, optimizing it by
+itself is usually the cleanest group.
 
 ## Core parameters
-
-The core algorithm has two real budgets:
-
-```text
-SEARCH_WORK_BUDGET
-  Maximum RapidWright graph objects visited per discovery direction.
-  Reverse discovery gets one budget.
-  Forward discovery gets one budget.
-
-MAX_GROUP_WIDTH
-  Maximum final predicate width:
-  |launch_frontier| * |capture_frontier| <= MAX_GROUP_WIDTH
-```
 
 Recommended starting values:
 
 ```text
 N_GROUPS = 5
-SEARCH_WORK_BUDGET = 2000 graph objects per direction
+SEED_POOL_SIZE = 100
+SEED_POOL_NWORST = 100
 MAX_GROUP_WIDTH = 256 or 512
 ```
 
-Seed path discovery uses one fixed critical seed pool:
+`SEED_POOL_NWORST` should equal `SEED_POOL_SIZE` so Vivado does not diversify
+away from the absolute worst paths by limiting paths per endpoint too tightly.
+
+The main width budget is:
 
 ```text
-SEED_POOL_SIZE = 100
-SEED_POOL_NWORST = 3
+group_width = |from_set| * |to_set|
+group_width <= MAX_GROUP_WIDTH
 ```
-
-The seed pool is used to find up to `N_GROUPS` uncovered seed paths without
-mutating Vivado constraints. If fewer than `N_GROUPS` groups cover the full seed
-pool, stop early and keep those groups.
 
 Do not add separate core knobs for:
 
@@ -131,343 +141,42 @@ launch frontier count
 capture frontier count
 physical radius
 hierarchy escape
-traversal depth
+generic traversal depth
 large central window size
 ```
 
-If a future implementation needs one of those, it should be added only after a
-measured failure mode.
+This strategy replaces frontier discovery with direct seed-path clustering.
+Route-branch extraction may use implementation budgets, but those budgets should
+bound branch recovery work, not define wider path-group membership.
 
-## Definitions
+## Seed pool
 
-### Seed path
-
-A seed path is the most critical setup path from the fixed Vivado seed pool that
-is not already covered by an earlier generated path-group predicate.
-
-For a timing path `p`:
-
-```tcl
-set seed_sp    [get_property STARTPOINT_PIN $p]
-set seed_ep    [get_property ENDPOINT_PIN   $p]
-set seed_slack [get_property SLACK          $p]
-
-set seed_pins  [get_pins  -quiet -of_objects $p]
-set seed_nets  [get_nets  -quiet -of_objects $p]
-set seed_cells [get_cells -quiet -of_objects $p]
-```
-
-`seed_sp` is the legal launch boundary of the seed path.
-
-`seed_ep` is the legal capture boundary of the seed path.
-
-The seed path is not itself the final abstraction. It is the critical example
-from which the local group is derived.
-
-### Legal boundary sets
-
-Vivado should export legal timing boundary names once for the target timing
-context:
-
-```text
-LEGAL_STARTPOINT_NAMES
-LEGAL_ENDPOINT_NAMES
-```
-
-This is a cheap object inventory, not per-candidate timing validation. Do not run
-`get_timing_paths` or `report_timing` for each candidate boundary.
-
-For a single target clock, the initial implementation can use a simple inventory
-such as:
-
-```tcl
-set legal_startpoint_pins [get_pins -quiet \
-  -of_objects [all_registers -clock $target_clock] \
-  -filter {DIRECTION == OUT}]
-
-set legal_endpoint_pins [get_pins -quiet \
-  -of_objects [all_registers -clock $target_clock] \
-  -filter {DIRECTION == IN}]
-```
-
-The exact Tcl may differ for a target clock pair or path group. The important
-rule is:
-
-```text
-RapidWright discovers structural boundaries.
-Vivado boundary-name sets decide timing-context legality.
-```
-
-### Central signature set
-
-The central signature set is one or three internal data objects from the seed
-path. It must be homogeneous:
-
-```text
-all nets
-or
-all pins
-```
-
-Do not mix nets and pins in one central signature set. This keeps generated Tcl
-simple and deterministic.
-
-Default:
-
-```text
-central_signature_set = { middle internal data net_or_pin }
-```
-
-Controlled widening:
-
-```text
-if group_width == 1 after discovery/admission:
-    retry once with up to 3 adjacent internal seed-path data objects
-```
-
-The widened set uses the same object kind as the default signature. If the
-default signature is a net, the widened set uses adjacent internal data nets. If
-the default signature is a pin, the widened set uses adjacent internal data pins.
-
-The widened set is:
-
-```text
-previous internal data object
-middle internal data object
-next internal data object
-```
-
-The maximum central signature count is 3. Do not widen to large cell windows.
-
-If the retry still produces `group_width == 1`, accept the group as an isolated
-seed-path group.
-
-#### Data object filter
-
-A seed-path data net or pin is an object from `seed_nets` or `seed_pins` after
-removing:
-
-```text
-seed_sp
-seed_ep
-clock pins and clock nets
-reset pins and reset nets
-clock-enable pins and clock-enable nets
-global-control-looking objects
-known control pin roles such as C, CLK, R, RST, RESET, CE, CLR, PRE, SET
-```
-
-This filter should be conservative. It is better to choose a slightly
-endpoint-adjacent data object than to invent a broad control-like signature.
-
-#### Deterministic signature selection
-
-Build the ordered list of internal seed-path data nets.
-
-Remove:
-
-```text
-seed startpoint object
-seed endpoint object
-clock/reset/CE/global-control-looking objects
-```
-
-Choose the middle remaining net by seed-path order. If the count is even, choose
-the earlier of the two middle nets.
-
-If no valid internal data net exists, repeat the same rule for internal
-seed-path data pins.
-
-If no valid internal central signature exists, use the first resolvable
-seed-path data net. If none exists, use the first resolvable seed-path data pin,
-even if it is endpoint-adjacent.
-
-If that also fails, emit an exact seed-boundary group:
-
-```tcl
-group_path -name PG_AUTO_i \
-  -from $seed_sp \
-  -to   $seed_ep
-```
-
-and mark `no_through_fallback = true`.
-
-#### Traversal direction from a central signature
-
-For a central net:
-
-```text
-reverse discovery starts from the net driver/source side
-forward discovery starts from the net sink/load side
-```
-
-For a central output pin:
-
-```text
-reverse discovery starts upstream through the owning cell inputs
-forward discovery starts through the driven net/load side
-```
-
-For a central input pin:
-
-```text
-reverse discovery starts through the driving net/source side
-forward discovery starts downstream through the owning cell output side
-```
-
-For a central signature set, run discovery from each signature and union the
-discovered candidates before admission.
-
-The three-signature retry is a fresh discovery attempt. It receives a fresh
-reverse `SEARCH_WORK_BUDGET` and a fresh forward `SEARCH_WORK_BUDGET`.
-
-### Launch frontier
-
-The launch frontier is:
-
-```text
-launch_frontier = { seed_sp } + admitted non-seed launch candidates
-```
-
-Launch candidates are structural launch boundaries found by reverse
-RapidWright traversal from the central signature set.
-
-A non-seed launch candidate may be admitted only if:
-
-- it is a structural launch boundary
-- its object name is in `LEGAL_STARTPOINT_NAMES`
-- it resolves in Vivado
-- it has a bounded connectivity witness to at least one central signature
-- admitting it keeps `|launch_frontier| * |capture_frontier| <= MAX_GROUP_WIDTH`
-
-### Capture frontier
-
-The capture frontier is:
-
-```text
-capture_frontier = { seed_ep } + admitted non-seed capture candidates
-```
-
-Capture candidates are structural capture boundaries found by forward
-RapidWright traversal from the central signature set.
-
-A non-seed capture candidate may be admitted only if:
-
-- it is a structural capture boundary
-- its object name is in `LEGAL_ENDPOINT_NAMES`
-- it resolves in Vivado
-- it has a bounded connectivity witness from at least one central signature
-- admitting it keeps `|launch_frontier| * |capture_frontier| <= MAX_GROUP_WIDTH`
-
-## Software masking
-
-Vivado does not provide a clean exclude-path-group query for
-`get_timing_paths`, and a temporary `set_false_path` is not a reliable scoped
-undo mechanism for discovery.
-
-Therefore discovery uses software masking:
-
-```text
-Keep generated PG predicates in memory.
-Query one fixed seed pool of worst timing paths.
-Walk that seed pool in slack order.
-Skip paths already covered by earlier predicates.
-Use each first uncovered path as the next seed until N_GROUPS is reached.
-```
-
-Do not create active `group_path` objects during discovery. Write the Tcl
-commands only after the path-group predicates are finalized.
-
-### Covered-path test
-
-A candidate timing path is covered by an earlier `PG_AUTO_j` if:
-
-```text
-STARTPOINT_PIN is in PG_AUTO_j.launch_frontier
-ENDPOINT_PIN is in PG_AUTO_j.capture_frontier
-path contains any object in PG_AUTO_j.central_signature_set
-```
-
-For a `no_through_fallback` group, the central signature set is empty. In that
-case, a candidate timing path is covered if:
-
-```text
-STARTPOINT_PIN is in PG_AUTO_j.launch_frontier
-ENDPOINT_PIN is in PG_AUTO_j.capture_frontier
-```
-
-For the central signature check:
-
-```text
-net signature:
-  path_nets contains the net
-
-pin signature:
-  path_pins contains the pin
-
-cell signature, if ever used:
-  path_cells contains the cell
-```
-
-Short-circuit the check:
-
-```text
-check startpoint membership first
-check endpoint membership second
-extract/check path objects only if both sides match a previous group
-```
-
-## Discovery algorithm
-
-Input:
-
-```text
-target timing context
-desired group count N, normally 5
-legal boundary name sets
-```
-
-Output:
-
-```text
-groups_auto.xdc
-group_features.json or group_features.csv
-```
-
-Build the fixed seed pool once. Then walk it in slack order while creating
-groups.
-
-For each generated group:
-
-1. Find the next uncovered seed path from that seed pool.
-2. Choose the default one-object central signature set.
-3. Discover launch/capture candidates from that signature set.
-4. Admit candidates under `MAX_GROUP_WIDTH`.
-5. If `group_width == 1`, retry once with a three-object adjacent signature set.
-6. If the retry still gives `group_width == 1`, keep the isolated group.
-7. Store the finalized predicate in memory for software masking.
-
-### Step 0: build the fixed seed pool
-
-Run one Vivado timing query:
+Export the absolute worst failing setup paths for the target timing context:
 
 ```tcl
 set seed_pool [get_timing_paths \
   -setup \
+  -group $target_group \
   -max_paths $SEED_POOL_SIZE \
   -nworst $SEED_POOL_NWORST \
   -unique_pins \
   -sort_by slack \
+  -slack_lesser_than 0.0 \
   -no_report_unconstrained]
 ```
 
-If a target Vivado timing group is known, include:
+If the exact Vivado version or command wrapper makes `-slack_lesser_than 0.0`
+awkward, export the same sorted pool without that option and filter paths with
+`slack < 0.0` in Python.
 
-```tcl
--group $target_group
+If no target Vivado timing group is known, omit `-group`. In the contest flow,
+the target is normally the contest clock/path group such as:
+
+```text
+clk_fpl26contest
 ```
 
-AMD UG835 semantics used here:
+AMD UG835 semantics to preserve:
 
 ```text
 -max_paths with -sort_by slack limits the total returned path count.
@@ -475,230 +184,541 @@ AMD UG835 semantics used here:
 -unique_pins returns at most one path per unique pin set.
 ```
 
-With the recommended defaults:
+With:
 
 ```text
 SEED_POOL_SIZE = 100
-SEED_POOL_NWORST = 3
+SEED_POOL_NWORST = 100
 ```
 
-the query returns up to 100 setup seed candidates, sorted by slack, with up to 3
-paths per endpoint and unique-pin de-duplication.
+the query asks for up to 100 failing setup paths sorted by slack, with no
+intentional endpoint-diversity cap below the total seed-pool size.
 
-### Step 1: find the next uncovered seed path
+## Seed path evidence
 
-Walk the fixed seed pool in slack order. The first path not covered by any
-previous `PG_AUTO_j` becomes the next seed.
+For every seed path, export or preserve at least:
 
-After each group is created, continue walking the same seed pool from the
-beginning or from a stored cursor. Skip paths covered by already-created groups.
-The first uncovered path becomes the next seed.
+```text
+path_id
+path rank
+slack
+requirement
+datapath delay
+net delay
+logic delay
+logic levels
+STARTPOINT_PIN
+ENDPOINT_PIN
+ordered pins
+ordered cells
+ordered nets
+per-net source pin
+per-net sink pin
+first data source pin
+capture data pin
+```
 
-Stop when either:
+The current `VivadoCriticalPathRecord` shape already carries much of this
+evidence. The key addition for branch clustering is that each timing net segment
+must identify:
+
+```text
+net N
+timing source pin S
+timing sink pin T
+```
+
+For a segment such as:
+
+```text
+cell_a/Q -> net_x -> cell_b/D
+```
+
+the branch extractor needs:
+
+```text
+net name: net_x
+source pin: cell_a/Q
+sink pin: cell_b/D
+```
+
+The path-level startpoint and endpoint define where the whole timing path begins
+and ends. The per-net source/sink pairs define which physical branch of each
+timing net the path uses.
+
+## RapidWright branch extraction
+
+RapidWright stores the implemented design and routed net resources. It does not
+store Vivado timing paths as first-class objects.
+
+For each routed net, use this mental model:
+
+```text
+one source
+  -> routed tree/trie of wires/PIPs/nodes
+      -> many sink leaves
+```
+
+For a one-source/one-sink net, the route tree is effectively the route path. For
+a high-fanout net, the full net route is a shared tree. A timing path uses only
+the branch from the net source to the timing sink.
+
+Therefore, for each timing net segment:
+
+```text
+Vivado gives: net N, timing source pin S, timing sink pin T
+RapidWright gives: routed resources for net N
+Branch extraction derives: physical branch from S to T
+```
+
+### Preferred primitive
+
+The preferred RapidWright primitive is:
+
+```java
+DesignTools.getConnectionPIPs(SitePinInst sinkPin)
+```
+
+RapidWright documents this helper as finding the essential PIPs connecting a
+sink pin to its source. It is close to the branch signature needed for a timing
+path segment.
+
+Do not call it naively for repeated sinks on the same net if that becomes a hot
+loop. The source shape scans the net PIPs to build a reverse end-node map, then
+walks from the sink node back toward the source node:
+
+```text
+for each PIP in net.getPIPs():
+    reverse_map[pip.end_node] = pip
+
+current = sink_connected_node
+while current != source_connected_node:
+    pip = reverse_map[current]
+    branch.add(pip)
+    current = pip.start_node
+```
+
+Approximate cost without caching:
+
+```text
+O(number of PIPs in net) + O(length of sink branch)
+```
+
+This is not a whole-device graph search and it avoids source-side expansion
+through every high-fanout branch. High fanout still matters because large nets
+have many PIPs, so repeated branch extraction for the same net should be cached.
+
+### Required cache
+
+Use a per-net cache:
+
+```text
+net_name -> source connected node
+net_name -> reverse endNode -> PIP map
+net_name -> optional route-tree diagnostics
+```
+
+Then each sink branch query can be:
+
+```text
+sink node -> parent PIP -> parent node -> ... -> source node
+```
+
+Cache branch results by:
+
+```text
+(net_name, source_pin_name, sink_pin_name)
+```
+
+or by the most precise resolved RapidWright identities available.
+
+### Fallback branch recovery
+
+If `DesignTools.getConnectionPIPs` is unavailable or insufficient for a case,
+use documented routed-net data:
+
+```text
+NetTools.getNodeTrees(net)
+or
+net.getPIPs() with a manual reverse adjacency map
+```
+
+Manual route recovery must remain scoped to one routed net. It must not search
+the whole design graph.
+
+### Branch status
+
+For each timing net segment, record:
+
+```text
+branch_status = resolved | unresolved
+```
+
+If unresolved, record a specific reason:
+
+```text
+sink_pin_unresolved
+source_pin_unresolved
+net_unresolved
+no_pips
+source_unresolved
+sink_unresolved
+disconnected
+site_internal_only
+budget_limited
+unsupported_route_shape
+```
+
+Resolved branch resources should be serialized deterministically, for example:
+
+```text
+PIP names
+node names, if useful
+net name
+source pin
+sink pin
+segment index on the Vivado timing path
+```
+
+## Branch anchors
+
+A branch anchor is a physical resource on the current seed path that can be used
+to test overlap with other failing seed paths.
+
+Possible anchor identities:
+
+```text
+PIP
+node
+ordered sequence of PIPs
+net segment branch signature
+```
+
+Each anchor must be tied to an emitted Vivado object:
+
+```text
+match_anchor = physical PIP/node/branch resource
+emit_through = legal Vivado net/pin/cell associated with the anchor
+```
+
+Prefer `emit_through` objects in this order:
+
+```text
+precise timing pin, if available and meaningful
+net
+cell
+```
+
+If no legal `emit_through` can be resolved for the chosen branch anchor, do not
+emit a clustered group from that anchor. Use another anchor or exact
+seed-boundary fallback.
+
+## Branch relation between a path and an anchor
+
+Given:
+
+```text
+seed path P
+branch anchor A on P
+emit_through(A)
+other failing seed path Q
+```
+
+Classify `Q` relative to `A`:
+
+```text
+contains_anchor
+  Q has resolved branch evidence and its branch resources contain A.
+
+same_through_unknown_branch
+  Q contains emit_through(A) in its Vivado timing objects, but branch evidence
+  for the relevant segment is missing, incomplete, or unresolved.
+
+same_through_definite_different_branch
+  Q contains emit_through(A), has resolved comparable branch evidence, and that
+  branch does not contain A.
+
+missing_through_object
+  Q does not contain emit_through(A) in its ordered nets, pins, or cells.
+```
+
+This is the concrete meaning of:
+
+```text
+admit exact Vivado-through matches unless evidence proves they do not share it
+```
+
+Only failing seed paths are considered. A path is never admitted because it is
+physically nearby.
+
+Pseudo-code:
+
+```python
+def admit_path(Q, emit_through, branch_anchor):
+    if emit_through not in Q.ordered_nets_pins_or_cells:
+        return False, "missing_through_object"
+
+    relation = branch_relation(Q, branch_anchor)
+
+    if relation == "contains_anchor":
+        return True, "proven_branch_overlap"
+
+    if relation == "same_through_unknown_branch":
+        return True, "plausible_same_through_unknown_branch"
+
+    if relation == "same_through_definite_different_branch":
+        return False, "same_through_definite_different_branch"
+
+    return False, "unsupported_relation"
+```
+
+## Group creation loop
+
+Initialize:
+
+```python
+uncovered = failing_seed_paths_sorted_by_rank
+groups = []
+```
+
+Repeat:
+
+```python
+while len(groups) < N_GROUPS and uncovered:
+    P = worst ranked path in uncovered
+    group = build_group_for_seed(P, uncovered)
+    groups.append(group)
+    uncovered -= group.covered_seed_paths
+```
+
+Stop when:
 
 ```text
 N_GROUPS groups have been created
 or
-all paths in the seed pool are covered
+no failing uncovered seed paths remain
 ```
 
-If all seed-pool paths are covered before `N_GROUPS`, this is not a failure. It
-means the configured critical seed-pool horizon is already represented by fewer
-groups. Record:
+If fewer than `N_GROUPS` groups are generated, this is not a failure. It means
+the configured failing seed-pool horizon was represented by fewer groups.
+
+Record:
 
 ```text
 requested_groups
 generated_groups
 seed_pool_size
 seed_pool_nworst
-seed_pool_covered_by_generated_groups = true
+failing_seed_count
+seed_pool_covered_by_generated_groups
 ```
 
-This does not prove that no uncovered paths exist beyond the seed pool. It only
-means remaining uncovered paths, if any, are outside the configured seed-pool
-horizon.
+This does not prove no failing paths exist outside the seed pool. It only
+describes the configured seed horizon.
 
-### Step 2: choose central signature set
+## Build one group for seed path P
 
-Choose the default one-object central signature set from the seed path:
+First use branch evidence from `P`.
+
+If `P` has no usable resolved branch anchors, skip branch clustering and use the
+low-ambiguity Vivado-object fallback described below. If that also fails, emit
+exact seed-boundary fallback.
+
+For every usable branch anchor `A` on `P`:
+
+```python
+proven = []
+plausible = []
+definite_different = []
+
+for Q in uncovered:
+    relation = classify(Q, A)
+    if Q is P:
+        continue
+    if relation == "contains_anchor":
+        proven.append(Q)
+    elif relation == "same_through_unknown_branch":
+        plausible.append(Q)
+    elif relation == "same_through_definite_different_branch":
+        definite_different.append(Q)
+```
+
+Pick the anchor deterministically:
 
 ```text
-{ middle internal data net_or_pin }
+largest proven count
+tie: largest sum(-slack) over proven paths
+tie: largest plausible count
+tie: largest sum(-slack) over plausible paths
+tie: closest anchor position to the middle of P by timing-path segment order
+tie: stable anchor name
 ```
 
-If no valid internal central signature exists, use the first resolvable
-seed-path data net or data pin, even if it is endpoint-adjacent.
+Use proven overlap to choose the bottleneck. Plausible same-through paths may be
+admitted after the anchor is chosen, but they should not make a weak anchor beat
+a stronger proven branch overlap. Plausible count is considered only after
+proven-count and proven-slack ties.
 
-If that also fails, create an exact seed-boundary group with:
+If no branch anchor has any proven or plausible companion path, emit an exact
+seed-boundary group for `P`.
+
+## Admission order
+
+For a chosen branch anchor:
 
 ```text
-central_signature_set = {}
-no_through_fallback = true
-group_kind = exact_seed_boundary
+1. Always include P.
+2. Add proven same-branch paths by seed rank.
+3. Add plausible same-through unknown-branch paths by seed rank.
 ```
 
-For `no_through_fallback` groups, skip Steps 3 through 6 and emit only
-`-from seed_sp -to seed_ep`.
-
-### Step 3: discover candidates
-
-Initialize:
+Do not admit paths with:
 
 ```text
-launch_candidates = { seed_sp }
-capture_candidates = { seed_ep }
+missing_through_object
+same_through_definite_different_branch
+unsupported_relation
 ```
 
-Reverse discovery:
+Each admitted path must record an admission reason:
 
 ```text
-walk backward through combinational connectivity from each central signature
-when a structural launch boundary is reached:
-    record it as a launch candidate
-    do not traverse past it
-stop when traversal is complete or SEARCH_WORK_BUDGET is exhausted
+seed_anchor
+proven_branch_overlap
+plausible_same_through_unknown_branch
 ```
 
-Forward discovery:
+Each rejected candidate path may record a rejection reason for diagnostics:
 
 ```text
-walk forward through combinational connectivity from each central signature
-when a structural capture boundary is reached:
-    record it as a capture candidate
-    do not traverse past it
-stop when traversal is complete or SEARCH_WORK_BUDGET is exhausted
+missing_through_object
+same_through_definite_different_branch
+width_limit
+unsupported_relation
 ```
 
-Never return an arbitrary internal cutoff node as a frontier candidate.
+## Width cap
 
-### Step 4: validate candidates
-
-Keep a non-seed launch candidate only if:
+For any clustered group:
 
 ```text
-structural launch boundary
-name in LEGAL_STARTPOINT_NAMES
-Vivado object resolves
-connectivity witness to at least one central signature
+from_set = unique STARTPOINT_PIN values of admitted paths
+to_set = unique ENDPOINT_PIN values of admitted paths
+group_width = len(from_set) * len(to_set)
 ```
 
-Keep a non-seed capture candidate only if:
+If adding a path would make:
 
 ```text
-structural capture boundary
-name in LEGAL_ENDPOINT_NAMES
-Vivado object resolves
-connectivity witness from at least one central signature
+group_width > MAX_GROUP_WIDTH
 ```
 
-### Step 5: admit candidates
+skip that path and continue to the next path in the same admission tier.
 
-Initialize final frontiers:
+The group must always retain `P`.
+
+Deterministic shrinking order:
 
 ```text
-L = { seed_sp }
-C = { seed_ep }
+keep P
+add proven same-branch paths by rank while width fits
+then add plausible same-through unknown-branch paths by rank while width fits
 ```
 
-Build one merged list of proven non-seed launch and capture candidates.
+If no companion path fits, emit exact seed-boundary fallback for `P`.
 
-Order the merged list by:
+## Low-ambiguity Vivado-object fallback
 
-1. fewer graph hops to/from the central signature set
-2. side, with launch before capture as the fixed tie-break
-3. stable object-name order
-
-One graph hop is one traversed edge in the RapidWright connectivity graph used
-by the implementation. The same graph representation must be used for reverse
-and forward discovery so this ordering remains deterministic.
-
-Process the list once.
-
-Adding one launch candidate costs:
+This fallback is used only when branch evidence cannot produce a usable branch
+anchor for `P`, for example:
 
 ```text
-|C|
+P has no resolved branch anchors
+all candidate anchors fail legal emit_through resolution
+branch extraction is unsupported for the relevant path objects
 ```
 
-Adding one capture candidate costs:
+It must not be used merely because complete branch evidence found no overlap.
+When complete branch evidence on `P` finds no shared bottleneck, use exact
+seed-boundary fallback.
+
+Fallback anchors are exact Vivado timing objects from `P`:
 
 ```text
-|L|
+ordered nets
+ordered pins
+ordered cells
 ```
 
-Admit a candidate only if the resulting width satisfies:
+Coverage:
+
+```python
+covered(anchor) = [
+    Q for Q in uncovered
+    if anchor in Q.ordered_nets_pins_or_cells
+]
+```
+
+Use only anchors covering at least two failing seed paths including `P`.
+
+Reject anchors that are obviously broad control-like objects:
 
 ```text
-|L| * |C| <= MAX_GROUP_WIDTH
+clock nets/pins
+reset nets/pins
+clock-enable nets/pins
+global-control-looking objects
+global or very-high-fanout objects if fanout evidence is available
 ```
 
-If a candidate does not fit, skip it and continue to the next candidate.
-
-Final frontiers:
+Pick deterministically:
 
 ```text
-launch_frontier = L
-capture_frontier = C
-group_width = |L| * |C|
+largest covered path count
+tie: largest sum(-slack) over covered paths
+tie: closest anchor position to the middle of P by timing-path object order
+tie: stable object name
 ```
 
-### Step 6: retry if the center was too private
-
-If `group_width > 1`, keep the group.
-
-If `group_width == 1`, retry Steps 3 through 5 once with the three-object
-adjacent central signature set:
-
-```text
-previous internal data object
-middle internal data object
-next internal data object
-```
-
-If the widened retry still gives `group_width == 1`, keep the group as an
-isolated seed-path group.
-
-The retry is a new discovery attempt. It receives a fresh reverse
-`SEARCH_WORK_BUDGET` and a fresh forward `SEARCH_WORK_BUDGET`.
+If no low-ambiguity anchor covers at least two failing seed paths, emit exact
+seed-boundary fallback.
 
 ## Generated Tcl
 
-For each finalized group, write Tcl like:
+For a clustered group, resolve object sets first:
 
 ```tcl
 set PG_AUTO_0_FROM [get_pins -quiet {
-  <launch frontier pins>
+  <covered seed startpoint pins>
 }]
 
 set PG_AUTO_0_TO [get_pins -quiet {
-  <capture frontier pins>
+  <covered seed endpoint pins>
 }]
 
 set PG_AUTO_0_THROUGH [get_nets -quiet {
-  <central net signature 0>
+  <emit_through net>
 }]
+```
 
+Then emit:
+
+```tcl
 group_path -name PG_AUTO_0 \
   -from    $PG_AUTO_0_FROM \
   -through $PG_AUTO_0_THROUGH \
   -to      $PG_AUTO_0_TO
 ```
 
-For multiple central signatures:
+Use the resolver matching the `emit_through` object kind:
 
-```tcl
-foreach sig $PG_AUTO_0_THROUGH {
-  group_path -name PG_AUTO_0 \
-    -from    $PG_AUTO_0_FROM \
-    -through $sig \
-    -to      $PG_AUTO_0_TO
-}
+```text
+net  -> get_nets
+pin  -> get_pins
+cell -> get_cells
 ```
 
-Use `get_pins` instead of `get_nets` when the central signature set contains
-pins.
-
-For a `no_through_fallback` group:
+For an exact seed-boundary fallback:
 
 ```tcl
 set PG_AUTO_0_FROM [get_pins -quiet {
@@ -714,9 +734,21 @@ group_path -name PG_AUTO_0 \
   -to   $PG_AUTO_0_TO
 ```
 
-Do not emit a normal group unless `FROM`, `TO`, and every `THROUGH` object
-resolve non-empty. Do not emit a `no_through_fallback` group unless `FROM` and
-`TO` resolve non-empty.
+Do not emit a clustered group unless:
+
+```text
+FROM resolves non-empty
+TO resolves non-empty
+THROUGH resolves non-empty
+group_width <= MAX_GROUP_WIDTH
+```
+
+Do not emit a fallback group unless:
+
+```text
+FROM resolves non-empty
+TO resolves non-empty
+```
 
 ## Metadata
 
@@ -724,55 +756,101 @@ For each group, save:
 
 ```text
 group name
+group kind
+seed path id
+seed rank
 seed slack
 seed startpoint
 seed endpoint
-central signature type
-central signature object names
-central signature count
-group kind
-no_through_fallback flag
-whether the three-signature retry was used
-launch frontier count
-capture frontier count
-group width
+covered seed path ids
+covered seed count
+from_set
+to_set
+group_width
 configured MAX_GROUP_WIDTH
-configured SEARCH_WORK_BUDGET
 seed pool size
 seed pool nworst
-seed pool covered by generated groups flag
-reverse search budget exhausted flag
-forward search budget exhausted flag
-selected launch/capture object names
-raw Vivado timing properties for the seed path
+seed pool failing path count
+no_through_fallback flag
+match_anchor kind
+match_anchor physical resource names
+emit_through object kind
+emit_through object name
+emit_through resolver kind
+branch extraction source
+branch resolution status counts
+unknown branch count
+definite different branch count
+admission reason per covered path
+rejection reason samples, capped
 ```
 
-Do not store inferred cause labels as part of path group creation.
+For every covered path entry, record:
+
+```text
+path id
+rank
+slack
+startpoint
+endpoint
+admission_reason
+branch_overlap_status
+emit_through_present
+```
+
+Do not store inferred cause labels as part of path group creation. The group
+metadata should describe evidence and decisions, not claim root cause.
 
 ## Sanity checks
 
-Before writing a group:
+Before finalizing a group:
 
 ```text
-launch frontier is non-empty
-capture frontier is non-empty
-central signature set is non-empty unless no_through_fallback is true
-all non-seed launch objects are in LEGAL_STARTPOINT_NAMES
-all non-seed capture objects are in LEGAL_ENDPOINT_NAMES
-all emitted Tcl objects resolve
-|launch_frontier| * |capture_frontier| <= MAX_GROUP_WIDTH
+covered seed paths are all from the failing seed pool
+seed path P is included
+from_set is non-empty
+to_set is non-empty
+group_width == len(from_set) * len(to_set)
+group_width <= MAX_GROUP_WIDTH
+clustered groups have non-empty emit_through
+fallback groups have no_through_fallback = true
+fallback groups cover exactly one seed path
+all emitted Tcl objects resolve non-empty
 the group is not an exact duplicate of a previous group
 ```
 
 A group is an exact duplicate if it has the same:
 
 ```text
+group_kind
 seed startpoint
 seed endpoint
-central signature set
-launch frontier
-capture frontier
+covered seed path ids
+from_set
+to_set
+emit_through object kind
+emit_through object name
+no_through_fallback flag
 ```
 
 Overlap is allowed. Same-region groups are allowed. Only exact duplicates are
 rejected.
+
+## Behavior intentionally out of scope
+
+This strategy intentionally does not do these things:
+
+```text
+discover launch/capture frontiers from a central object
+admit non-seed boundaries
+group non-failing paths
+use nearby physical resources as path-group membership evidence
+use temporary set_false_path during discovery
+create active group_path objects during discovery
+run report_timing per candidate boundary
+infer semantic root-cause labels
+```
+
+Additional physical or LLM context may still be generated elsewhere in feature
+extraction, but it must not expand the membership of generated path groups
+beyond the failing seed-path clustering rules in this document.

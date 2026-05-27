@@ -99,7 +99,6 @@ def _physopt_provenance() -> RecipeProvenance:
         action_id="physopt.runtime",
         preset_ref="physopt.runtime",
         action_params={
-            "physopt_directive": "routing_opt",
             "physopt_mode": "scoped_routing_opt",
             "target_path_group_ids": ["pg_1234567890"],
             "timeout_sec": 180,
@@ -112,12 +111,8 @@ def _physopt_provenance() -> RecipeProvenance:
         scope_data={
             "preset_ref": "physopt.runtime",
             "physopt_mode": "scoped_routing_opt",
-            "physopt_directive": "routing_opt",
-            "path_group_source": "generated_candidate",
-            "path_group_names": ["pg_1234567890"],
             "target_candidate_group_ids": ["pg_1234567890"],
-            "vivado_path_groups": [],
-            "options": ["-routing_opt", "-path_groups", "pg_1234567890"],
+            "options": ["-routing_opt", "-path_groups", "{pg_1234567890}"],
             "physopt_command": "phys_opt_design -routing_opt -path_groups {pg_1234567890}",
             "timeout_sec": 180,
             "source_checkpoint_identity": {

@@ -34,14 +34,6 @@ _REROUTE_ACTIONS = {
 _PHYSOPT_ACTIONS = {
     ActionId.PHYSOPT_RUNTIME.value,
     ActionId.PHYSOPT_EXPLORE.value,
-    ActionId.PHYSOPT_ROUTING_OPT.value,
-    ActionId.PHYSOPT_CRITICAL_PIN_OPT.value,
-    ActionId.PHYSOPT_HOLD_FIX.value,
-    ActionId.PHYSOPT_AGGRESSIVE_HOLD_FIX.value,
-    ActionId.PHYSOPT_CLOCK_OPT.value,
-    ActionId.PHYSOPT_RESTRUCT_OPT.value,
-    ActionId.PHYSOPT_PLACEMENT_OPT.value,
-    ActionId.PHYSOPT_CRITICAL_CELL_OPT.value,
 }
 _PHYSICAL_ONLY_ACTIONS = _REROUTE_ACTIONS | _PHYSOPT_ACTIONS
 _REPLICATION_ACTIONS = {
@@ -102,53 +94,11 @@ _ALLOWED_REROUTE_VIVADO_REPAIR_MODES = {
 _EXPECTED_PHYSOPT = {
     ActionId.PHYSOPT_RUNTIME.value: (
         "scoped_routing_opt",
-        "routing_opt",
-        ("-routing_opt",),
+        ("-routing_opt", "-path_groups"),
     ),
     ActionId.PHYSOPT_EXPLORE.value: (
         "scoped_placement_routing_opt",
-        "placement_routing_opt",
-        ("-placement_opt", "-routing_opt"),
-    ),
-    ActionId.PHYSOPT_ROUTING_OPT.value: (
-        "routing_opt",
-        "routing_opt",
-        ("-routing_opt",),
-    ),
-    ActionId.PHYSOPT_CRITICAL_PIN_OPT.value: (
-        "critical_pin_opt",
-        "critical_pin_opt",
-        ("-critical_pin_opt",),
-    ),
-    ActionId.PHYSOPT_HOLD_FIX.value: (
-        "hold_fix",
-        "hold_fix",
-        ("-hold_fix",),
-    ),
-    ActionId.PHYSOPT_AGGRESSIVE_HOLD_FIX.value: (
-        "aggressive_hold_fix",
-        "aggressive_hold_fix",
-        ("-aggressive_hold_fix",),
-    ),
-    ActionId.PHYSOPT_CLOCK_OPT.value: (
-        "clock_opt",
-        "clock_opt",
-        ("-clock_opt",),
-    ),
-    ActionId.PHYSOPT_RESTRUCT_OPT.value: (
-        "restruct_opt",
-        "restruct_opt",
-        ("-restruct_opt",),
-    ),
-    ActionId.PHYSOPT_PLACEMENT_OPT.value: (
-        "placement_opt",
-        "placement_opt",
-        ("-placement_opt",),
-    ),
-    ActionId.PHYSOPT_CRITICAL_CELL_OPT.value: (
-        "critical_cell_opt",
-        "critical_cell_opt",
-        ("-critical_cell_opt",),
+        ("-placement_opt", "-routing_opt", "-path_groups"),
     ),
 }
 
@@ -1591,16 +1541,10 @@ def _validate_physopt_certificate(
     scope_data = payload.get("scope_data")
     if not isinstance(scope_data, Mapping):
         return ["physopt scope_data must be an object"]
-    expected_mode, expected_directive, option_prefix = _EXPECTED_PHYSOPT[action_id]
+    expected_mode, option_prefix = _EXPECTED_PHYSOPT[action_id]
     target_ids = _string_list(scope_data.get("target_candidate_group_ids"))
-    path_group_source = scope_data.get("path_group_source")
-    if path_group_source is None:
-        path_group_source = "generated_candidate" if target_ids else "none"
-    path_group_names = _string_list(scope_data.get("path_group_names"))
-    if not path_group_names and path_group_source == "generated_candidate":
-        path_group_names = target_ids
-    vivado_path_groups = _string_list(scope_data.get("vivado_path_groups"))
-    expected_options = _expected_physopt_options(option_prefix, path_group_names)
+    group_list = " ".join(target_ids)
+    expected_options = (*option_prefix, group_list)
     _expect(payload.get("recipe_name") == "physopt_portfolio", errors, "invalid physopt recipe_name")
     _expect(payload.get("scope_kind") == "physopt_design", errors, "invalid physopt scope_kind")
     _expect(
@@ -1609,57 +1553,9 @@ def _validate_physopt_certificate(
         "physopt_mode mismatch",
     )
     _expect(
-        scope_data.get("physopt_directive") == expected_directive,
+        _valid_candidate_group_ids(target_ids),
         errors,
-        "physopt_directive mismatch",
-    )
-    _expect(
-        path_group_source in {"none", "vivado_existing", "generated_candidate"},
-        errors,
-        "physopt path_group_source is invalid",
-    )
-    if path_group_source == "generated_candidate":
-        _expect(
-            _valid_candidate_group_ids(target_ids),
-            errors,
-            "physopt target_candidate_group_ids are missing or invalid",
-        )
-        _expect(
-            path_group_names == target_ids,
-            errors,
-            "physopt generated path_group_names do not match target ids",
-        )
-        _expect(
-            not vivado_path_groups,
-            errors,
-            "physopt generated candidate scope must not list vivado_path_groups",
-        )
-    elif path_group_source == "vivado_existing":
-        _expect(
-            not target_ids,
-            errors,
-            "physopt vivado path group scope must not list target_candidate_group_ids",
-        )
-        _expect(
-            _valid_vivado_path_group_names(path_group_names),
-            errors,
-            "physopt vivado path_group_names are missing or invalid",
-        )
-        _expect(
-            vivado_path_groups == path_group_names,
-            errors,
-            "physopt vivado_path_groups do not match path_group_names",
-        )
-    else:
-        _expect(
-            not target_ids and not path_group_names and not vivado_path_groups,
-            errors,
-            "physopt global scope must not list path groups",
-        )
-    _expect(
-        _valid_vivado_path_group_names(path_group_names, allow_empty=True),
-        errors,
-        "physopt path_group_names are invalid",
+        "physopt target_candidate_group_ids are missing or invalid",
     )
     _expect(
         tuple(scope_data.get("options") or ()) == expected_options,
@@ -1668,39 +1564,29 @@ def _validate_physopt_certificate(
     )
     _expect(
         scope_data.get("physopt_command") == _expected_physopt_command(
-            option_prefix,
-            path_group_names,
+            expected_mode,
+            target_ids,
         ),
         errors,
-        "physopt command is not the deterministic command",
+        "physopt command is not the deterministic selected-group command",
     )
-    group_path_commands = _string_list(scope_data.get("group_path_commands"))
-    cleanup_group_path_commands = _string_list(scope_data.get("cleanup_group_path_commands"))
-    if path_group_source == "generated_candidate":
-        _expect(
-            _valid_non_empty_string_list(scope_data.get("group_path_commands")),
-            errors,
-            "physopt group_path_commands are missing",
-        )
-        _expect(
-            _valid_non_empty_string_list(scope_data.get("cleanup_group_path_commands")),
-            errors,
-            "physopt cleanup_group_path_commands are missing",
-        )
-    else:
-        _expect(not group_path_commands, errors, "physopt group_path_commands must be empty")
-        _expect(
-            not cleanup_group_path_commands,
-            errors,
-            "physopt cleanup_group_path_commands must be empty",
-        )
     _expect(
-        len(group_path_commands) == len(target_ids),
+        _valid_non_empty_string_list(scope_data.get("group_path_commands")),
+        errors,
+        "physopt group_path_commands are missing",
+    )
+    _expect(
+        _valid_non_empty_string_list(scope_data.get("cleanup_group_path_commands")),
+        errors,
+        "physopt cleanup_group_path_commands are missing",
+    )
+    _expect(
+        len(_string_list(scope_data.get("group_path_commands"))) == len(target_ids),
         errors,
         "physopt group_path_commands do not match selected group count",
     )
     _expect(
-        len(cleanup_group_path_commands) == len(target_ids),
+        len(_string_list(scope_data.get("cleanup_group_path_commands"))) == len(target_ids),
         errors,
         "physopt cleanup_group_path_commands do not match selected group count",
     )
@@ -1714,18 +1600,11 @@ def _validate_physopt_certificate(
         errors,
         "physopt reports are missing",
     )
-    if target_ids:
-        _expect(
-            _valid_physopt_local_timing(scope_data.get("local_timing"), target_ids),
-            errors,
-            "physopt local timing before/after is incomplete",
-        )
-    else:
-        _expect(
-            scope_data.get("local_timing") == [],
-            errors,
-            "physopt local timing must be empty without generated target groups",
-        )
+    _expect(
+        _valid_physopt_local_timing(scope_data.get("local_timing"), target_ids),
+        errors,
+        "physopt local timing before/after is incomplete",
+    )
     _expect(
         _valid_physopt_global_timing(scope_data.get("global_timing")),
         errors,
@@ -1755,40 +1634,16 @@ def _valid_candidate_group_ids(value: list[str]) -> bool:
     return True
 
 
-def _valid_vivado_path_group_names(
-    value: list[str],
-    *,
-    allow_empty: bool = False,
-) -> bool:
-    if not value:
-        return allow_empty
-    if len(value) != len(set(value)):
-        return False
-    for item in value:
-        if not item or any(char.isspace() for char in item):
-            return False
-        if any(char in "{}[];$\\" for char in item):
-            return False
-    return True
-
-
-def _expected_physopt_options(
-    option_prefix: tuple[str, ...],
-    path_group_names: list[str],
-) -> tuple[str, ...]:
-    if not path_group_names:
-        return option_prefix
-    return (*option_prefix, "-path_groups", " ".join(path_group_names))
-
-
-def _expected_physopt_command(
-    option_prefix: tuple[str, ...],
-    path_group_names: list[str],
-) -> str:
-    parts = ["phys_opt_design", *option_prefix]
-    if path_group_names:
-        parts.extend(["-path_groups", "{" + " ".join(path_group_names) + "}"])
-    return " ".join(parts)
+def _expected_physopt_command(physopt_mode: str, target_ids: list[str]) -> str | None:
+    group_list = " ".join(target_ids)
+    if physopt_mode == "scoped_routing_opt":
+        return f"phys_opt_design -routing_opt -path_groups {{{group_list}}}"
+    if physopt_mode == "scoped_placement_routing_opt":
+        return (
+            "phys_opt_design -placement_opt -routing_opt "
+            f"-path_groups {{{group_list}}}"
+        )
+    return None
 
 
 def _valid_non_empty_string_list(value: object) -> bool:

@@ -27,105 +27,26 @@ from fpl26_agent.types import ActionId
 
 PHYSOPT_RECIPE_NAME = "physopt_portfolio"
 PHYSOPT_RECIPE_VERSION = "physopt-portfolio-v2"
+PHYSOPT_ACTION_IDS = {
+    ActionId.PHYSOPT_RUNTIME.value,
+    ActionId.PHYSOPT_EXPLORE.value,
+}
 PHYSOPT_SCOPED_ROUTING_OPT = "scoped_routing_opt"
 PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT = "scoped_placement_routing_opt"
-PHYSOPT_ROUTING_OPT = "routing_opt"
-PHYSOPT_PLACEMENT_ROUTING_OPT = "placement_routing_opt"
-PHYSOPT_CRITICAL_PIN_OPT = "critical_pin_opt"
-PHYSOPT_HOLD_FIX = "hold_fix"
-PHYSOPT_AGGRESSIVE_HOLD_FIX = "aggressive_hold_fix"
-PHYSOPT_CLOCK_OPT = "clock_opt"
-PHYSOPT_RESTRUCT_OPT = "restruct_opt"
-PHYSOPT_PLACEMENT_OPT = "placement_opt"
-PHYSOPT_CRITICAL_CELL_OPT = "critical_cell_opt"
-PATH_GROUP_SOURCE_NONE = "none"
-PATH_GROUP_SOURCE_VIVADO_EXISTING = "vivado_existing"
-PATH_GROUP_SOURCE_GENERATED_CANDIDATE = "generated_candidate"
-MAX_TARGET_PATH_GROUP_IDS = 4
-MAX_VIVADO_PATH_GROUPS = 8
-TARGET_GROUP_ID_RE = re.compile(r"^pg_[0-9a-f]{10}([0-9a-f]{2})?$")
-VIVADO_PATH_GROUP_RE = re.compile(r"^[A-Za-z0-9_.:/-]+$")
-
-
-@dataclass(frozen=True)
-class PhysoptDirectiveSpec:
-    action_id: str
-    directive: str
-    options: tuple[str, ...]
-    legacy_mode: str | None = None
-
-
-PHYSOPT_DIRECTIVE_SPECS_BY_ACTION: dict[str, PhysoptDirectiveSpec] = {
-    ActionId.PHYSOPT_RUNTIME.value: PhysoptDirectiveSpec(
-        action_id=ActionId.PHYSOPT_RUNTIME.value,
-        directive=PHYSOPT_ROUTING_OPT,
-        options=("-routing_opt",),
-        legacy_mode=PHYSOPT_SCOPED_ROUTING_OPT,
-    ),
-    ActionId.PHYSOPT_EXPLORE.value: PhysoptDirectiveSpec(
-        action_id=ActionId.PHYSOPT_EXPLORE.value,
-        directive=PHYSOPT_PLACEMENT_ROUTING_OPT,
-        options=("-placement_opt", "-routing_opt"),
-        legacy_mode=PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
-    ),
-    ActionId.PHYSOPT_ROUTING_OPT.value: PhysoptDirectiveSpec(
-        action_id=ActionId.PHYSOPT_ROUTING_OPT.value,
-        directive=PHYSOPT_ROUTING_OPT,
-        options=("-routing_opt",),
-    ),
-    ActionId.PHYSOPT_CRITICAL_PIN_OPT.value: PhysoptDirectiveSpec(
-        action_id=ActionId.PHYSOPT_CRITICAL_PIN_OPT.value,
-        directive=PHYSOPT_CRITICAL_PIN_OPT,
-        options=("-critical_pin_opt",),
-    ),
-    ActionId.PHYSOPT_HOLD_FIX.value: PhysoptDirectiveSpec(
-        action_id=ActionId.PHYSOPT_HOLD_FIX.value,
-        directive=PHYSOPT_HOLD_FIX,
-        options=("-hold_fix",),
-    ),
-    ActionId.PHYSOPT_AGGRESSIVE_HOLD_FIX.value: PhysoptDirectiveSpec(
-        action_id=ActionId.PHYSOPT_AGGRESSIVE_HOLD_FIX.value,
-        directive=PHYSOPT_AGGRESSIVE_HOLD_FIX,
-        options=("-aggressive_hold_fix",),
-    ),
-    ActionId.PHYSOPT_CLOCK_OPT.value: PhysoptDirectiveSpec(
-        action_id=ActionId.PHYSOPT_CLOCK_OPT.value,
-        directive=PHYSOPT_CLOCK_OPT,
-        options=("-clock_opt",),
-    ),
-    ActionId.PHYSOPT_RESTRUCT_OPT.value: PhysoptDirectiveSpec(
-        action_id=ActionId.PHYSOPT_RESTRUCT_OPT.value,
-        directive=PHYSOPT_RESTRUCT_OPT,
-        options=("-restruct_opt",),
-    ),
-    ActionId.PHYSOPT_PLACEMENT_OPT.value: PhysoptDirectiveSpec(
-        action_id=ActionId.PHYSOPT_PLACEMENT_OPT.value,
-        directive=PHYSOPT_PLACEMENT_OPT,
-        options=("-placement_opt",),
-    ),
-    ActionId.PHYSOPT_CRITICAL_CELL_OPT.value: PhysoptDirectiveSpec(
-        action_id=ActionId.PHYSOPT_CRITICAL_CELL_OPT.value,
-        directive=PHYSOPT_CRITICAL_CELL_OPT,
-        options=("-critical_cell_opt",),
-    ),
-}
-PHYSOPT_ACTION_IDS = set(PHYSOPT_DIRECTIVE_SPECS_BY_ACTION)
 PHYSOPT_MODES_BY_ACTION = {
-    action_id: spec.legacy_mode or spec.directive
-    for action_id, spec in PHYSOPT_DIRECTIVE_SPECS_BY_ACTION.items()
+    ActionId.PHYSOPT_RUNTIME.value: PHYSOPT_SCOPED_ROUTING_OPT,
+    ActionId.PHYSOPT_EXPLORE.value: PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
 }
 SUPPORTED_PHYSOPT_MODES = {
     PHYSOPT_SCOPED_ROUTING_OPT,
     PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
-    *(spec.directive for spec in PHYSOPT_DIRECTIVE_SPECS_BY_ACTION.values()),
 }
+MAX_TARGET_PATH_GROUP_IDS = 4
+TARGET_GROUP_ID_RE = re.compile(r"^pg_[0-9a-f]{10}([0-9a-f]{2})?$")
 
 UNSUPPORTED_PHYSOPT_ACTION = "unsupported_physopt_action"
 INVALID_PHYSOPT_MODE = "invalid_physopt_mode"
-INVALID_PHYSOPT_DIRECTIVE = "invalid_physopt_directive"
 INVALID_PHYSOPT_TARGET_GROUPS = "invalid_physopt_target_path_group_ids"
-INVALID_PHYSOPT_VIVADO_PATH_GROUPS = "invalid_physopt_vivado_path_groups"
-INVALID_PHYSOPT_PATH_GROUP_SCOPE = "invalid_physopt_path_group_scope"
 UNSUPPORTED_PHYSOPT_PARAM = "unsupported_physopt_param"
 INVALID_PHYSOPT_TCL = "invalid_physopt_vivado_tcl"
 INVALID_PHYSOPT_SNAPSHOT = "invalid_physopt_candidate_snapshot"
@@ -136,13 +57,8 @@ PHYSOPT_TOOL_FAILED = "physopt_tool_failed"
 
 @dataclass(frozen=True)
 class PhysoptNormalizedParams:
-    physopt_directive: str
     physopt_mode: str
-    options: tuple[str, ...]
-    path_group_source: str
-    path_group_names: tuple[str, ...]
     target_path_group_ids: tuple[str, ...]
-    vivado_path_groups: tuple[str, ...]
     timeout_sec: int
     evidence_used: tuple[str, ...] = ()
     expected_risks: tuple[str, ...] = ()
@@ -151,18 +67,14 @@ class PhysoptNormalizedParams:
 
     @property
     def physopt_command(self) -> str:
-        return _physopt_command(self.options, self.path_group_names)
+        return _physopt_command(self.physopt_mode, self.target_path_group_ids)
 
     def to_action_params(self) -> dict[str, Any]:
         params: dict[str, Any] = {
-            "physopt_directive": self.physopt_directive,
             "physopt_mode": self.physopt_mode,
+            "target_path_group_ids": list(self.target_path_group_ids),
             "timeout_sec": self.timeout_sec,
         }
-        if self.target_path_group_ids:
-            params["target_path_group_ids"] = list(self.target_path_group_ids)
-        if self.vivado_path_groups:
-            params["vivado_path_groups"] = list(self.vivado_path_groups)
         if self.vivado_tcl is not None:
             params["vivado_tcl"] = self.vivado_tcl
         if self.evidence_used:
@@ -192,11 +104,7 @@ class PhysoptNormalizedParams:
         return {
             "preset_ref": preset_ref,
             "physopt_mode": self.physopt_mode,
-            "physopt_directive": self.physopt_directive,
-            "path_group_source": self.path_group_source,
-            "path_group_names": list(self.path_group_names),
             "target_candidate_group_ids": list(self.target_path_group_ids),
-            "vivado_path_groups": list(self.vivado_path_groups),
             "options": _physopt_options(self),
             "physopt_command": self.physopt_command,
             "timeout_sec": self.timeout_sec,
@@ -259,11 +167,10 @@ class PhysoptPortfolioRecipe:
                 params=request.action_params,
                 estimated_runtime_sec=request.catalog_entry.estimated_runtime_sec,
             )
-            if normalized.target_path_group_ids:
-                selected_groups = resolve_selected_candidate_groups(
-                    request.snapshot,
-                    target_path_group_ids=normalized.target_path_group_ids,
-                )
+            selected_groups = resolve_selected_candidate_groups(
+                request.snapshot,
+                target_path_group_ids=normalized.target_path_group_ids,
+            )
         except ValueError as exc:
             return _failed_result(
                 request=request,
@@ -282,12 +189,9 @@ class PhysoptPortfolioRecipe:
         try:
             if request.open_checkpoint_before_execution:
                 request.vivado_session.open_checkpoint(request.scratch_checkpoint_path)
-            physopt_run = request.vivado_session.run_physopt_design(
+            physopt_run = request.vivado_session.run_candidate_group_physopt(
                 preset_name=request.action_id,
-                physopt_directive=normalized.physopt_directive,
                 physopt_mode=normalized.physopt_mode,
-                physopt_options=normalized.options,
-                path_group_names=normalized.path_group_names,
                 target_candidate_group_ids=normalized.target_path_group_ids,
                 group_path_commands=[
                     group.group_path_command for group in selected_groups
@@ -335,9 +239,7 @@ def normalize_physopt_params(
         raise ValueError(UNSUPPORTED_PHYSOPT_ACTION)
     unexpected = set(params) - {
         "physopt_mode",
-        "physopt_directive",
         "target_path_group_ids",
-        "vivado_path_groups",
         "timeout_sec",
         "vivado_tcl",
         "evidence_used",
@@ -346,43 +248,28 @@ def normalize_physopt_params(
     }
     if unexpected:
         raise ValueError(UNSUPPORTED_PHYSOPT_PARAM)
-    spec = PHYSOPT_DIRECTIVE_SPECS_BY_ACTION[action_id]
-    physopt_mode, physopt_directive = _normalize_physopt_mode_and_directive(
-        spec,
-        physopt_mode=params.get("physopt_mode"),
-        physopt_directive=params.get("physopt_directive"),
+    physopt_mode = params.get("physopt_mode")
+    if physopt_mode not in SUPPORTED_PHYSOPT_MODES:
+        raise ValueError(INVALID_PHYSOPT_MODE)
+    expected_mode = PHYSOPT_MODES_BY_ACTION[action_id]
+    if physopt_mode != expected_mode:
+        raise ValueError(INVALID_PHYSOPT_MODE)
+    target_ids = _normalize_target_path_group_ids(
+        params.get("target_path_group_ids")
     )
-    target_ids = _normalize_target_path_group_ids(params.get("target_path_group_ids"))
-    vivado_path_groups = _normalize_vivado_path_groups(params.get("vivado_path_groups"))
-    if target_ids and vivado_path_groups:
-        raise ValueError(INVALID_PHYSOPT_PATH_GROUP_SCOPE)
-    if target_ids:
-        path_group_source = PATH_GROUP_SOURCE_GENERATED_CANDIDATE
-        path_group_names = target_ids
-    elif vivado_path_groups:
-        path_group_source = PATH_GROUP_SOURCE_VIVADO_EXISTING
-        path_group_names = vivado_path_groups
-    else:
-        path_group_source = PATH_GROUP_SOURCE_NONE
-        path_group_names = ()
     if not isinstance(estimated_runtime_sec, int) or estimated_runtime_sec <= 0:
         raise ValueError("invalid_physopt_timeout")
     vivado_tcl = params.get("vivado_tcl")
     if vivado_tcl is not None:
         if not isinstance(vivado_tcl, str) or not vivado_tcl.strip():
             raise ValueError(INVALID_PHYSOPT_TCL)
-        expected_tcl = _physopt_command(spec.options, path_group_names)
+        expected_tcl = _physopt_command(str(physopt_mode), target_ids)
         if vivado_tcl.strip() != expected_tcl:
             raise ValueError(INVALID_PHYSOPT_TCL)
         vivado_tcl = vivado_tcl.strip()
     return PhysoptNormalizedParams(
-        physopt_directive=physopt_directive,
-        physopt_mode=physopt_mode,
-        options=spec.options,
-        path_group_source=path_group_source,
-        path_group_names=path_group_names,
+        physopt_mode=str(physopt_mode),
         target_path_group_ids=target_ids,
-        vivado_path_groups=vivado_path_groups,
         timeout_sec=estimated_runtime_sec,
         evidence_used=_string_tuple(params.get("evidence_used"), "evidence_used"),
         expected_risks=_string_tuple(params.get("expected_risks"), "expected_risks"),
@@ -497,11 +384,7 @@ def physopt_attempt_scope_digest(
             scope_data={
                 "preset_ref": preset_ref,
                 "physopt_mode": params.get("physopt_mode"),
-                "physopt_directive": params.get("physopt_directive"),
-                "path_group_source": None,
-                "path_group_names": [],
                 "target_candidate_group_ids": params.get("target_path_group_ids", []),
-                "vivado_path_groups": params.get("vivado_path_groups", []),
                 "options": [],
                 "physopt_command": None,
                 "timeout_sec": estimated_runtime_sec,
@@ -530,33 +413,7 @@ def is_physopt_action(action_id: str) -> bool:
     return action_id in PHYSOPT_ACTION_IDS
 
 
-def _normalize_physopt_mode_and_directive(
-    spec: PhysoptDirectiveSpec,
-    *,
-    physopt_mode: Any,
-    physopt_directive: Any,
-) -> tuple[str, str]:
-    if physopt_directive is not None:
-        if physopt_directive != spec.directive:
-            raise ValueError(INVALID_PHYSOPT_DIRECTIVE)
-        directive = str(physopt_directive)
-    elif physopt_mode == spec.legacy_mode or physopt_mode == spec.directive:
-        directive = spec.directive
-    else:
-        raise ValueError(INVALID_PHYSOPT_DIRECTIVE if physopt_mode is None else INVALID_PHYSOPT_MODE)
-
-    if physopt_mode is None:
-        mode = spec.legacy_mode or directive
-    elif physopt_mode == spec.legacy_mode or physopt_mode == directive:
-        mode = str(physopt_mode)
-    else:
-        raise ValueError(INVALID_PHYSOPT_MODE)
-    return mode, directive
-
-
 def _normalize_target_path_group_ids(value: Any) -> tuple[str, ...]:
-    if value is None:
-        return ()
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
         raise ValueError(INVALID_PHYSOPT_TARGET_GROUPS)
     if not 1 <= len(value) <= MAX_TARGET_PATH_GROUP_IDS:
@@ -568,26 +425,6 @@ def _normalize_target_path_group_ids(value: Any) -> tuple[str, ...]:
         if item in result:
             raise ValueError(INVALID_PHYSOPT_TARGET_GROUPS)
         result.append(item)
-    return tuple(result)
-
-
-def _normalize_vivado_path_groups(value: Any) -> tuple[str, ...]:
-    if value is None:
-        return ()
-    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
-        raise ValueError(INVALID_PHYSOPT_VIVADO_PATH_GROUPS)
-    if not 1 <= len(value) <= MAX_VIVADO_PATH_GROUPS:
-        raise ValueError(INVALID_PHYSOPT_VIVADO_PATH_GROUPS)
-    result: list[str] = []
-    for item in value:
-        if not isinstance(item, str):
-            raise ValueError(INVALID_PHYSOPT_VIVADO_PATH_GROUPS)
-        name = item.strip()
-        if not name or VIVADO_PATH_GROUP_RE.fullmatch(name) is None:
-            raise ValueError(INVALID_PHYSOPT_VIVADO_PATH_GROUPS)
-        if name in result:
-            raise ValueError(INVALID_PHYSOPT_VIVADO_PATH_GROUPS)
-        result.append(name)
     return tuple(result)
 
 
@@ -787,21 +624,30 @@ def _safe_report_segment(value: str) -> str:
     return cleaned or "physopt_candidate"
 
 
-def _physopt_command(
-    options: Sequence[str],
-    path_group_names: Sequence[str],
-) -> str:
-    parts = ["phys_opt_design", *options]
-    if path_group_names:
-        parts.extend(["-path_groups", "{" + " ".join(path_group_names) + "}"])
-    return " ".join(parts)
+def _physopt_command(physopt_mode: str, target_ids: Sequence[str]) -> str:
+    group_list = " ".join(target_ids)
+    if physopt_mode == PHYSOPT_SCOPED_ROUTING_OPT:
+        return f"phys_opt_design -routing_opt -path_groups {{{group_list}}}"
+    if physopt_mode == PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT:
+        return (
+            "phys_opt_design -placement_opt -routing_opt "
+            f"-path_groups {{{group_list}}}"
+        )
+    raise ValueError(INVALID_PHYSOPT_MODE)
 
 
 def _physopt_options(normalized: PhysoptNormalizedParams) -> list[str]:
-    options = list(normalized.options)
-    if normalized.path_group_names:
-        options.extend(["-path_groups", " ".join(normalized.path_group_names)])
-    return options
+    group_list = " ".join(normalized.target_path_group_ids)
+    if normalized.physopt_mode == PHYSOPT_SCOPED_ROUTING_OPT:
+        return ["-routing_opt", "-path_groups", group_list]
+    if normalized.physopt_mode == PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT:
+        return [
+            "-placement_opt",
+            "-routing_opt",
+            "-path_groups",
+            group_list,
+        ]
+    return []
 
 
 def _local_timing_summary(run: CandidateGroupPhysOptRun) -> list[dict[str, Any]]:
@@ -890,15 +736,8 @@ def _provenance(
         scope_data: dict[str, Any] = {
             "preset_ref": request.catalog_entry.preset_ref,
             "physopt_mode": request.action_params.get("physopt_mode"),
-            "physopt_directive": request.action_params.get("physopt_directive"),
-            "path_group_source": None,
-            "path_group_names": [],
             "target_candidate_group_ids": request.action_params.get(
                 "target_path_group_ids",
-                [],
-            ),
-            "vivado_path_groups": request.action_params.get(
-                "vivado_path_groups",
                 [],
             ),
             "options": [],
