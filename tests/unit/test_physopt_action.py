@@ -25,6 +25,7 @@ class PhysOptActionTests(unittest.TestCase):
         repeated = action.prepare(params=params, rationale="smoke", source="scripted")
 
         self.assertEqual(prepared.action_id, ActionId.PHYSOPT_RUNTIME.value)
+        self.assertEqual(prepared.params["physopt_directive"], "routing_opt")
         self.assertEqual(prepared.params["physopt_mode"], "scoped_routing_opt")
         self.assertEqual(prepared.params["target_path_group_ids"], ["pg_1234567890"])
         self.assertEqual(prepared.metadata["planner_params"], params)
@@ -85,6 +86,7 @@ class PhysOptActionTests(unittest.TestCase):
         self.assertEqual(result.action_id, ActionId.PHYSOPT_RUNTIME.value)
         self.assertEqual(result.candidate_path, Path("scratch_1.dcp"))
         self.assertEqual(result.candidate_source, "vivado")
+        self.assertEqual(result.action_params["physopt_directive"], "routing_opt")
         self.assertEqual(result.action_params["physopt_mode"], "scoped_routing_opt")
         self.assertEqual(result.action_params["target_path_group_ids"], ["pg_1234567890"])
         self.assertEqual(result.provenance.recipe_name, "fake_physopt")

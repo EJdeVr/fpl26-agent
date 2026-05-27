@@ -66,6 +66,9 @@ class CandidateGroupPhysOptGlobalTiming:
 @dataclass(frozen=True)
 class CandidateGroupPhysOptRun:
     stdout: str
+    physopt_directive: str
+    physopt_options: tuple[str, ...]
+    path_group_names: tuple[str, ...]
     target_candidate_group_ids: tuple[str, ...]
     group_path_commands: tuple[str, ...]
     cleanup_group_path_commands: tuple[str, ...]
@@ -77,6 +80,9 @@ class CandidateGroupPhysOptRun:
 
     def to_dict(self) -> dict[str, object]:
         return {
+            "physopt_directive": self.physopt_directive,
+            "physopt_options": list(self.physopt_options),
+            "path_group_names": list(self.path_group_names),
             "target_candidate_group_ids": list(self.target_candidate_group_ids),
             "group_path_commands": list(self.group_path_commands),
             "cleanup_group_path_commands": list(self.cleanup_group_path_commands),
@@ -596,11 +602,50 @@ class VivadoSession:
         report_dir: str | Path,
         timeout_sec: int | float,
     ) -> CandidateGroupPhysOptRun:
+        physopt_options = _legacy_candidate_physopt_options(physopt_mode)
+        group_ids = tuple(str(group_id) for group_id in target_candidate_group_ids)
+        return self.run_physopt_design(
+            preset_name=preset_name,
+            physopt_directive=physopt_mode,
+            physopt_mode=physopt_mode,
+            physopt_options=physopt_options,
+            path_group_names=group_ids,
+            target_candidate_group_ids=group_ids,
+            group_path_commands=group_path_commands,
+            cleanup_group_path_commands=cleanup_group_path_commands,
+            report_dir=report_dir,
+            timeout_sec=timeout_sec,
+        )
+
+    def run_physopt_design(
+        self,
+        *,
+        preset_name: str,
+        physopt_directive: str,
+        physopt_mode: str,
+        physopt_options: Sequence[str],
+        path_group_names: Sequence[str],
+        target_candidate_group_ids: Sequence[str],
+        group_path_commands: Sequence[str],
+        cleanup_group_path_commands: Sequence[str],
+        report_dir: str | Path,
+        timeout_sec: int | float,
+    ) -> CandidateGroupPhysOptRun:
+        options = tuple(str(option) for option in physopt_options)
+        path_groups = tuple(str(group_id) for group_id in path_group_names)
         group_ids = tuple(str(group_id) for group_id in target_candidate_group_ids)
         create_commands = tuple(str(command) for command in group_path_commands)
         cleanup_commands = tuple(str(command) for command in cleanup_group_path_commands)
-        if not group_ids:
-            raise ValueError("target_candidate_group_ids must not be empty")
+        _validate_physopt_options(options)
+        _validate_path_group_names(path_groups)
+        if group_ids and path_groups != group_ids:
+            raise ValueError(
+                "path_group_names must match target_candidate_group_ids for generated groups"
+            )
+        if not group_ids and create_commands:
+            raise ValueError("group_path_commands require target group ids")
+        if not group_ids and cleanup_commands:
+            raise ValueError("cleanup_group_path_commands require target group ids")
         if len(create_commands) != len(group_ids):
             raise ValueError("group_path_commands must align with target group ids")
         if len(cleanup_commands) != len(group_ids):
@@ -611,14 +656,17 @@ class VivadoSession:
         report_root.mkdir(parents=True, exist_ok=True)
         reports = _candidate_physopt_report_paths(report_root, group_ids)
         physopt_command = _candidate_physopt_command(
-            physopt_mode=physopt_mode,
-            target_candidate_group_ids=group_ids,
+            physopt_options=options,
+            path_group_names=path_groups,
         )
         script = _candidate_physopt_script(
             project_root=self.project_root,
             preset_name=preset_name,
+            physopt_directive=physopt_directive,
             physopt_mode=physopt_mode,
-            group_ids=group_ids,
+            physopt_options=options,
+            path_group_names=path_groups,
+            target_candidate_group_ids=group_ids,
             group_path_commands=create_commands,
             cleanup_group_path_commands=cleanup_commands,
             reports=reports,
@@ -626,7 +674,7 @@ class VivadoSession:
         result = self.run_tcl(
             script,
             timeout_sec=timeout_sec,
-            operation="candidate_group_physopt",
+            operation="physopt_design",
         )
         output_lines = result.stdout.splitlines()
         error_line = next(
@@ -679,6 +727,9 @@ class VivadoSession:
             )
         return CandidateGroupPhysOptRun(
             stdout=result.stdout,
+            physopt_directive=physopt_directive,
+            physopt_options=options,
+            path_group_names=path_groups,
             target_candidate_group_ids=group_ids,
             group_path_commands=create_commands,
             cleanup_group_path_commands=cleanup_commands,
@@ -1124,41 +1175,90 @@ def _candidate_physopt_report_paths(
 
 def _candidate_physopt_command(
     *,
-    physopt_mode: str,
-    target_candidate_group_ids: Sequence[str],
+    physopt_options: Sequence[str],
+    path_group_names: Sequence[str],
 ) -> str:
-    group_list = " ".join(target_candidate_group_ids)
+    parts = ["phys_opt_design", *physopt_options]
+    if path_group_names:
+        parts.extend(["-path_groups", "{" + " ".join(path_group_names) + "}"])
+    return " ".join(parts)
+
+
+def _legacy_candidate_physopt_options(physopt_mode: str) -> tuple[str, ...]:
     if physopt_mode == "scoped_routing_opt":
-        return f"phys_opt_design -routing_opt -path_groups {{{group_list}}}"
+        return ("-routing_opt",)
     if physopt_mode == "scoped_placement_routing_opt":
-        return (
-            "phys_opt_design -placement_opt -routing_opt "
-            f"-path_groups {{{group_list}}}"
-        )
+        return ("-placement_opt", "-routing_opt")
     raise ValueError(f"Unsupported physopt_mode: {physopt_mode!r}")
+
+
+def _validate_physopt_options(options: Sequence[str]) -> None:
+    if not options:
+        raise ValueError("physopt_options must not be empty")
+    for option in options:
+        if not isinstance(option, str) or not option.startswith("-"):
+            raise ValueError(f"Invalid physopt option: {option!r}")
+        if any(char.isspace() for char in option):
+            raise ValueError(f"Invalid physopt option: {option!r}")
+        if option in {"-path_groups"}:
+            raise ValueError("physopt_options must not include -path_groups")
+        if not option[1:].replace("_", "").isalnum():
+            raise ValueError(f"Invalid physopt option: {option!r}")
+
+
+def _validate_path_group_names(path_group_names: Sequence[str]) -> None:
+    seen: set[str] = set()
+    for name in path_group_names:
+        if not isinstance(name, str) or not name:
+            raise ValueError("path_group_names must contain non-empty strings")
+        if any(char.isspace() for char in name):
+            raise ValueError(f"Invalid path group name: {name!r}")
+        if any(char in "{}[];$\\" for char in name):
+            raise ValueError(f"Invalid path group name: {name!r}")
+        if name in seen:
+            raise ValueError(f"Duplicate path group name: {name!r}")
+        seen.add(name)
+
+
+def _generic_physopt_command_display_script(
+    *,
+    command_prefix: str,
+    has_path_groups: bool,
+) -> str:
+    if "{" in command_prefix or "}" in command_prefix:
+        raise ValueError(f"Cannot safely display physopt command: {command_prefix!r}")
+    if has_path_groups:
+        return (
+            "set fpl26_candidate_physopt_command "
+            f"[format {{{command_prefix} -path_groups {{%s}}}} "
+            "[join $fpl26_candidate_physopt_path_groups { }]]"
+        )
+    return f"set fpl26_candidate_physopt_command {tcl_word(command_prefix)}"
 
 
 def _candidate_physopt_options_script(
     *,
-    physopt_mode: str,
-    group_ids_var: str,
+    physopt_options: Sequence[str],
+    path_group_names_var: str,
 ) -> list[str]:
-    if physopt_mode == "scoped_routing_opt":
-        return [f"set fpl26_physopt_options [list -routing_opt -path_groups ${group_ids_var}]"]
-    if physopt_mode == "scoped_placement_routing_opt":
+    option_words = " ".join(tcl_word(option) for option in physopt_options)
+    if path_group_names_var:
         return [
             "set fpl26_physopt_options "
-            f"[list -placement_opt -routing_opt -path_groups ${group_ids_var}]"
+            f"[list {option_words} -path_groups ${path_group_names_var}]"
         ]
-    raise ValueError(f"Unsupported physopt_mode: {physopt_mode!r}")
+    return [f"set fpl26_physopt_options [list {option_words}]"]
 
 
 def _candidate_physopt_script(
     *,
     project_root: Path,
     preset_name: str,
+    physopt_directive: str,
     physopt_mode: str,
-    group_ids: Sequence[str],
+    physopt_options: Sequence[str],
+    path_group_names: Sequence[str],
+    target_candidate_group_ids: Sequence[str],
     group_path_commands: Sequence[str],
     cleanup_group_path_commands: Sequence[str],
     reports: Mapping[str, object],
@@ -1167,12 +1267,9 @@ def _candidate_physopt_script(
     local_reports = reports.get("local_timing")
     if not isinstance(local_reports, Mapping):
         raise ValueError("local_timing report map is required")
-    command_display = _candidate_physopt_command(
-        physopt_mode=physopt_mode,
-        target_candidate_group_ids=group_ids,
-    )
+    command_prefix = " ".join(("phys_opt_design", *physopt_options))
     create_lines: list[str] = []
-    for group_id, command in zip(group_ids, group_path_commands, strict=True):
+    for group_id, command in zip(target_candidate_group_ids, group_path_commands, strict=True):
         _validate_tcl_snippet(command, field_name=f"{group_id}.group_path_command")
         create_lines.extend(
             [
@@ -1190,7 +1287,7 @@ def _candidate_physopt_script(
             ]
         )
     cleanup_lines: list[str] = []
-    for group_id, command in zip(group_ids, cleanup_group_path_commands, strict=True):
+    for group_id, command in zip(target_candidate_group_ids, cleanup_group_path_commands, strict=True):
         _validate_tcl_snippet(command, field_name=f"{group_id}.cleanup_group_path_command")
         cleanup_lines.extend(
             [
@@ -1206,7 +1303,7 @@ def _candidate_physopt_script(
         )
     before_local_lines: list[str] = []
     after_local_lines: list[str] = []
-    for group_id in group_ids:
+    for group_id in target_candidate_group_ids:
         report_payload = local_reports.get(group_id)
         if not isinstance(report_payload, Mapping):
             raise ValueError(f"Missing local timing report paths for {group_id}")
@@ -1288,6 +1385,7 @@ proc fpl26_candidate_physopt_emit_local_timing {label group_id report_file} {
 """.strip(),
             f"file mkdir {tcl_word(report_dir)}",
             f"set fpl26_candidate_physopt_preset {tcl_word(preset_name)}",
+            f"set fpl26_candidate_physopt_directive {tcl_word(physopt_directive)}",
             f"set fpl26_candidate_physopt_mode {tcl_word(physopt_mode)}",
             "set fpl26_candidate_physopt_status ok",
             "set fpl26_candidate_physopt_step complete",
@@ -1305,12 +1403,23 @@ proc fpl26_candidate_physopt_emit_local_timing {label group_id report_file} {
             "  }",
             "  set fpl26_candidate_physopt_step local_timing_before",
             *[f"  {line}" for line in before_local_lines],
-            f"  set fpl26_candidate_physopt_group_ids {tcl_list_word(group_ids)}",
-            "  " + _candidate_physopt_command_display_script(physopt_mode),
-            *_candidate_physopt_options_script(
-                physopt_mode=physopt_mode,
-                group_ids_var="fpl26_candidate_physopt_group_ids",
+            f"  set fpl26_candidate_physopt_group_ids {tcl_list_word(target_candidate_group_ids)}",
+            f"  set fpl26_candidate_physopt_path_groups {tcl_list_word(path_group_names)}",
+            "  " + _generic_physopt_command_display_script(
+                command_prefix=command_prefix,
+                has_path_groups=bool(path_group_names),
             ),
+            *[
+                f"  {line}"
+                for line in _candidate_physopt_options_script(
+                    physopt_options=physopt_options,
+                    path_group_names_var=(
+                        "fpl26_candidate_physopt_path_groups"
+                        if path_group_names
+                        else ""
+                    ),
+                )
+            ],
             "  set fpl26_candidate_physopt_step phys_opt_design",
             "  if {[catch {phys_opt_design {*}$fpl26_physopt_options} "
             "fpl26_candidate_physopt_message]} {",
@@ -1344,6 +1453,7 @@ proc fpl26_candidate_physopt_emit_local_timing {label group_id report_file} {
             "  }",
             "  fpl26_put_record FPL26_CANDIDATE_PHYSOPT_ERROR [list "
             "schema_version 1 status error preset $fpl26_candidate_physopt_preset "
+            "physopt_directive $fpl26_candidate_physopt_directive "
             "physopt_mode $fpl26_candidate_physopt_mode "
             "step $fpl26_candidate_physopt_step "
             "reason $fpl26_candidate_physopt_reason "
@@ -1352,8 +1462,10 @@ proc fpl26_candidate_physopt_emit_local_timing {label group_id report_file} {
             "} else {",
             "  fpl26_put_record FPL26_CANDIDATE_PHYSOPT [list "
             "schema_version 1 status ok preset $fpl26_candidate_physopt_preset "
+            "physopt_directive $fpl26_candidate_physopt_directive "
             "physopt_mode $fpl26_candidate_physopt_mode "
             "target_candidate_group_ids [join $fpl26_candidate_physopt_group_ids {|}] "
+            "path_group_names [join $fpl26_candidate_physopt_path_groups {|}] "
             "physopt_command $fpl26_candidate_physopt_command "
             "cleanup_succeeded $fpl26_candidate_physopt_cleanup_succeeded]",
             "}",
@@ -1366,22 +1478,6 @@ def _validate_tcl_snippet(command: str, *, field_name: str) -> None:
         raise ValueError(f"{field_name} contains unsafe Tcl separators")
     if "{" in command and "}" not in command:
         raise ValueError(f"{field_name} contains malformed Tcl braces")
-
-
-def _candidate_physopt_command_display_script(physopt_mode: str) -> str:
-    if physopt_mode == "scoped_routing_opt":
-        return (
-            "set fpl26_candidate_physopt_command "
-            "[format {phys_opt_design -routing_opt -path_groups {%s}} "
-            "[join $fpl26_candidate_physopt_group_ids { }]]"
-        )
-    if physopt_mode == "scoped_placement_routing_opt":
-        return (
-            "set fpl26_candidate_physopt_command "
-            "[format {phys_opt_design -placement_opt -routing_opt "
-            "-path_groups {%s}} [join $fpl26_candidate_physopt_group_ids { }]]"
-        )
-    raise ValueError(f"Unsupported physopt_mode: {physopt_mode!r}")
 
 
 def _parse_candidate_physopt_local_timing(

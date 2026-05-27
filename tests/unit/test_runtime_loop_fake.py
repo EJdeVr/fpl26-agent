@@ -49,6 +49,7 @@ class FakeVivado:
         self.physopt_calls.append(dict(kwargs))
         return SimpleNamespace(
             target_candidate_group_ids=tuple(kwargs.get("target_candidate_group_ids", ())),
+            path_group_names=tuple(kwargs.get("target_candidate_group_ids", ())),
             group_path_commands=tuple(kwargs.get("group_path_commands", ())),
             cleanup_group_path_commands=tuple(kwargs.get("cleanup_group_path_commands", ())),
             physopt_command="phys_opt_design -routing_opt -path_groups {"
@@ -57,6 +58,43 @@ class FakeVivado:
             reports={},
             local_timing=(),
             global_timing=(),
+            cleanup_succeeded=True,
+        )
+
+    def run_physopt_design(self, **kwargs):
+        self.physopt_calls.append(dict(kwargs))
+        path_group_names = tuple(kwargs.get("path_group_names", ()))
+        command = "phys_opt_design " + " ".join(kwargs.get("physopt_options", ()))
+        if path_group_names:
+            command += " -path_groups {" + " ".join(path_group_names) + "}"
+        return SimpleNamespace(
+            target_candidate_group_ids=tuple(kwargs.get("target_candidate_group_ids", ())),
+            path_group_names=path_group_names,
+            group_path_commands=tuple(kwargs.get("group_path_commands", ())),
+            cleanup_group_path_commands=tuple(kwargs.get("cleanup_group_path_commands", ())),
+            physopt_command=command,
+            reports={
+                "report_dir": "reports",
+                "global_timing_before": "reports/before.rpt",
+                "global_timing_after": "reports/after.rpt",
+                "report_phys_opt": "reports/physopt.rpt",
+                "local_timing": {},
+            },
+            local_timing=(),
+            global_timing=(
+                SimpleNamespace(
+                    label="before",
+                    setup_wns_ns=-0.2,
+                    setup_tns_ns=-2.0,
+                    report_file=Path("reports/before.rpt"),
+                ),
+                SimpleNamespace(
+                    label="after",
+                    setup_wns_ns=-0.1,
+                    setup_tns_ns=-1.0,
+                    report_file=Path("reports/after.rpt"),
+                ),
+            ),
             cleanup_succeeded=True,
         )
 

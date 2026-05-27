@@ -378,6 +378,89 @@ class VivadoSessionTests(unittest.TestCase):
                     timeout_sec=180,
                 )
 
+    def test_run_physopt_design_supports_global_directive_without_path_groups(self) -> None:
+        session = VivadoSession()
+        sample = "\n".join(
+            [
+                "FPL26_CANDIDATE_PHYSOPT_GLOBAL_TIMING schema_version=1 status=ok "
+                "label=before setup_wns_ns=-0.200000 setup_tns_ns=-2.000000 "
+                "report_file=before.rpt",
+                "FPL26_CANDIDATE_PHYSOPT_GLOBAL_TIMING schema_version=1 status=ok "
+                "label=after setup_wns_ns=-0.100000 setup_tns_ns=-1.000000 "
+                "report_file=after.rpt",
+                "FPL26_CANDIDATE_PHYSOPT schema_version=1 status=ok "
+                "preset=physopt.routing_opt physopt_directive=routing_opt "
+                "physopt_mode=routing_opt target_candidate_group_ids= "
+                "path_group_names= physopt_command={phys_opt_design -routing_opt} "
+                "cleanup_succeeded=true",
+            ]
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
+            result = session.run_physopt_design(
+                preset_name="physopt.routing_opt",
+                physopt_directive="routing_opt",
+                physopt_mode="routing_opt",
+                physopt_options=("-routing_opt",),
+                path_group_names=(),
+                target_candidate_group_ids=(),
+                group_path_commands=(),
+                cleanup_group_path_commands=(),
+                report_dir="reports",
+                timeout_sec=180,
+            )
+
+        script = run.call_args.args[0]
+        self.assertIn("set fpl26_physopt_options [list {-routing_opt}]", script)
+        self.assertNotIn("-path_groups $fpl26_candidate_physopt_path_groups", script)
+        self.assertEqual(result.physopt_command, "phys_opt_design -routing_opt")
+        self.assertEqual(result.path_group_names, ())
+        self.assertEqual(result.local_timing, ())
+
+    def test_run_physopt_design_supports_existing_vivado_path_groups(self) -> None:
+        session = VivadoSession()
+        sample = "\n".join(
+            [
+                "FPL26_CANDIDATE_PHYSOPT_GLOBAL_TIMING schema_version=1 status=ok "
+                "label=before setup_wns_ns=-0.200000 setup_tns_ns=-2.000000 "
+                "report_file=before.rpt",
+                "FPL26_CANDIDATE_PHYSOPT_GLOBAL_TIMING schema_version=1 status=ok "
+                "label=after setup_wns_ns=-0.100000 setup_tns_ns=-1.000000 "
+                "report_file=after.rpt",
+                "FPL26_CANDIDATE_PHYSOPT schema_version=1 status=ok "
+                "preset=physopt.hold_fix physopt_directive=hold_fix "
+                "physopt_mode=hold_fix target_candidate_group_ids= "
+                "path_group_names=pg_a|pg_b "
+                "physopt_command={phys_opt_design -hold_fix -path_groups {pg_a pg_b}} "
+                "cleanup_succeeded=true",
+            ]
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
+            result = session.run_physopt_design(
+                preset_name="physopt.hold_fix",
+                physopt_directive="hold_fix",
+                physopt_mode="hold_fix",
+                physopt_options=("-hold_fix",),
+                path_group_names=("pg_a", "pg_b"),
+                target_candidate_group_ids=(),
+                group_path_commands=(),
+                cleanup_group_path_commands=(),
+                report_dir="reports",
+                timeout_sec=180,
+            )
+
+        script = run.call_args.args[0]
+        self.assertIn(
+            "set fpl26_physopt_options [list {-hold_fix} -path_groups $fpl26_candidate_physopt_path_groups]",
+            script,
+        )
+        self.assertIn("format {phys_opt_design -hold_fix -path_groups {%s}}", script)
+        self.assertEqual(
+            result.physopt_command,
+            "phys_opt_design -hold_fix -path_groups {pg_a pg_b}",
+        )
+        self.assertEqual(result.path_group_names, ("pg_a", "pg_b"))
+        self.assertEqual(result.local_timing, ())
+
     def test_route_repair_sources_helper_and_uses_explicit_timeout(self) -> None:
         session = VivadoSession()
         sample = (

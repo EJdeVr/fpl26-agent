@@ -14,9 +14,11 @@ class ActionRegistryTests(unittest.TestCase):
 
         runtime = registry.get_spec(ActionId.PHYSOPT_RUNTIME.value)
         explore = registry.get_spec(ActionId.PHYSOPT_EXPLORE.value)
+        hold_fix = registry.get_spec(ActionId.PHYSOPT_HOLD_FIX.value)
 
         self.assertEqual(runtime.action_id, "physopt.runtime")
         self.assertEqual(explore.action_id, "physopt.explore")
+        self.assertEqual(hold_fix.action_id, "physopt.hold_fix")
         self.assertTrue(runtime.tool_contract.requires_vivado)
         self.assertFalse(runtime.tool_contract.requires_rapidwright)
         self.assertEqual(runtime.tool_contract.candidate_source, "vivado")
@@ -33,6 +35,7 @@ class ActionRegistryTests(unittest.TestCase):
         )
 
         self.assertEqual(action.spec.action_id, ActionId.PHYSOPT_RUNTIME.value)
+        self.assertEqual(prepared.params["physopt_directive"], "routing_opt")
         self.assertEqual(prepared.params["physopt_mode"], "scoped_routing_opt")
         self.assertTrue(action.tool_contract.mutates_vivado)
 
@@ -74,6 +77,14 @@ class ActionRegistryTests(unittest.TestCase):
                 "target_path_group_ids": ["pg_1234567890"],
             },
         )
+        registry.validate_params(ActionId.PHYSOPT_HOLD_FIX.value, {})
+        registry.validate_params(
+            ActionId.PHYSOPT_HOLD_FIX.value,
+            {
+                "physopt_directive": "hold_fix",
+                "vivado_path_groups": ["pg_a", "pg_b"],
+            },
+        )
 
     def test_physopt_params_validation_rejects_unknown_or_wrong_shapes(self) -> None:
         registry = build_default_action_registry()
@@ -105,7 +116,7 @@ class ActionRegistryTests(unittest.TestCase):
 
         payload = request.to_json_dict()
 
-        self.assertEqual(len(payload["action_specs"]), 2)
+        self.assertEqual(len(payload["action_specs"]), 10)
         self.assertEqual(payload["action_specs"][0]["action_id"], ActionId.PHYSOPT_RUNTIME.value)
 
     def test_registry_rejects_duplicate_specs(self) -> None:
