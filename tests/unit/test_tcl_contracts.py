@@ -265,6 +265,22 @@ class TclContractTests(unittest.TestCase):
         self.assertIn("segment_fallback_skipped_by_budget", helper)
         self.assertIn("get_nets -segments -quiet -of_objects $pin", helper)
 
+    def test_emit_through_resolver_is_exact_and_read_only(self) -> None:
+        helper = self._feature_extraction_helper()
+        start = helper.index("proc fpl26_resolve_path_group_emit_through_objects")
+        end = helper.index("\nproc ", start + 1)
+        body = helper[start:end]
+
+        self.assertIn("get_pins", body)
+        self.assertIn("get_nets", body)
+        self.assertIn("get_cells", body)
+        self.assertIn("FPL26_FEATURE_EMIT_THROUGH_RESOLUTION_EXPORT", body)
+        self.assertIn("FPL26_FEATURE_EMIT_THROUGH_RESOLUTION", body)
+        self.assertNotIn("group_path", body)
+        self.assertNotIn("report_timing -group", body)
+        self.assertNotIn("get_timing_paths", body)
+        self.assertNotIn("set_false_path", body)
+
     def test_feature_selector_validation_uses_timing_startpoint_as_from(self) -> None:
         helper = self._feature_extraction_helper()
 

@@ -1,0 +1,377 @@
+from __future__ import annotations
+
+import re
+
+import pytest
+
+from fpl26_agent.features.path_group_anchor_resolution import (
+    ANCHOR_KIND_BRANCH_SIGNATURE,
+    ANCHOR_KIND_NET_SEGMENT,
+    ANCHOR_KIND_NODE,
+    ANCHOR_KIND_PIP,
+    EMIT_THROUGH_STATUS_AMBIGUOUS,
+    EMIT_THROUGH_STATUS_RESOLVED,
+    EMIT_THROUGH_STATUS_UNRESOLVED,
+    PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA,
+    PathGroupAnchorResolutionError,
+    build_branch_anchor_candidates,
+    build_path_group_anchor_resolution,
+    parse_emit_through_resolution_output,
+)
+
+
+def test_resolved_branch_segment_creates_deterministic_anchor_kinds() -> None:
+    anchors = build_branch_anchor_candidates(
+        seed_pool_export=_seed_pool(),
+        branch_extraction_report=_branch_report(),
+    )
+
+    assert [anchor.anchor_kind for anchor in anchors] == [
+        ANCHOR_KIND_PIP,
+        ANCHOR_KIND_PIP,
+        ANCHOR_KIND_NODE,
+        ANCHOR_KIND_NODE,
+        ANCHOR_KIND_NODE,
+        ANCHOR_KIND_BRANCH_SIGNATURE,
+        ANCHOR_KIND_NET_SEGMENT,
+    ]
+    assert all(re.fullmatch(r"pga_[0-9a-f]{10}", anchor.anchor_instance_id) for anchor in anchors)
+    assert [anchor.resource_name for anchor in anchors[:2]] == [
+        "INT_X1Y2:3->4",
+        "INT_X1Y2:4->5",
+    ]
+    assert anchors[0].anchor_key == "pip:INT_X1Y2:3->4"
+    assert anchors[-1].anchor_key == "net_segment:top/net_a|top/src1/Q|top/mid1/D"
+
+
+def test_unresolved_branch_segments_do_not_create_anchors() -> None:
+    report = _branch_report()
+    report["segments"][0]["branch_status"] = "unresolved"
+    report["segments"][0]["unresolved_reason"] = "net_unresolved"
+    report["segments"][0].pop("pip_names")
+    report["segments"][0].pop("node_names")
+    report["segments"][0]["branch_pip_count"] = 0
+    report["segments"][0]["branch_node_count"] = 0
+    report["resolved_segment_count"] = 0
+    report["unresolved_segment_count"] = 1
+
+    anchors = build_branch_anchor_candidates(
+        seed_pool_export=_seed_pool(),
+        branch_extraction_report=report,
+    )
+
+    assert anchors == ()
+
+
+def test_emit_through_candidates_are_same_segment_and_preference_ordered() -> None:
+    anchors = build_branch_anchor_candidates(
+        seed_pool_export=_seed_pool(),
+        branch_extraction_report=_branch_report(),
+    )
+
+    candidates = anchors[0].emit_through_candidates
+
+    assert [
+        (candidate.object_kind, candidate.object_name, candidate.candidate_source)
+        for candidate in candidates
+    ] == [
+        ("pin", "top/mid1/D", "timing_sink_pin"),
+        ("pin", "top/src1/Q", "timing_source_pin"),
+        ("net", "top/net_a", "segment_net"),
+        ("cell", "top/mid1", "sink_pin_cell"),
+        ("cell", "top/src1", "source_pin_cell"),
+    ]
+
+
+def test_anchor_ids_and_ordering_are_stable() -> None:
+    first = build_branch_anchor_candidates(
+        seed_pool_export=_seed_pool(),
+        branch_extraction_report=_branch_report(),
+    )
+    shuffled_report = _branch_report()
+    shuffled_report["segments"] = list(reversed(shuffled_report["segments"]))
+    second = build_branch_anchor_candidates(
+        seed_pool_export=_seed_pool(),
+        branch_extraction_report=shuffled_report,
+    )
+
+    assert [anchor.anchor_instance_id for anchor in first] == [
+        anchor.anchor_instance_id for anchor in second
+    ]
+    assert [anchor.anchor_key for anchor in first] == [anchor.anchor_key for anchor in second]
+
+
+def test_resolver_selects_first_resolved_non_ambiguous_candidate() -> None:
+    anchors = build_branch_anchor_candidates(
+        seed_pool_export=_seed_pool(),
+        branch_extraction_report=_branch_report(),
+    )[:2]
+    resolution = parse_emit_through_resolution_output(
+        _resolution_output(
+            anchors,
+            per_anchor_status={
+                anchors[0].anchor_instance_id: {
+                    ("pin", "top/mid1/D"): EMIT_THROUGH_STATUS_UNRESOLVED,
+                    ("pin", "top/src1/Q"): EMIT_THROUGH_STATUS_RESOLVED,
+                },
+                anchors[1].anchor_instance_id: {
+                    ("pin", "top/mid1/D"): EMIT_THROUGH_STATUS_AMBIGUOUS,
+                },
+            },
+        )
+    )
+
+    artifact = build_path_group_anchor_resolution(
+        seed_pool_export=_seed_pool(),
+        branch_extraction_report=_branch_report(),
+        anchors=anchors,
+        emit_through_resolution=resolution,
+    ).to_dict()
+
+    assert artifact["schema_version"] == PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA
+    assert artifact["anchor_count"] == 2
+    assert artifact["usable_anchor_count"] == 1
+    assert artifact["unusable_anchor_count"] == 1
+    assert artifact["anchors"][0]["emit_through"]["object_kind"] == "pin"
+    assert artifact["anchors"][0]["emit_through"]["object_name"] == "top/src1/Q"
+    assert artifact["anchors"][0]["emit_through"]["getter"] == "get_pins"
+    assert artifact["anchors"][1]["unusable_reason"] == "emit_through_ambiguous"
+
+
+def test_object_level_resolution_records_apply_to_repeated_anchor_candidates() -> None:
+    anchors = build_branch_anchor_candidates(
+        seed_pool_export=_seed_pool(),
+        branch_extraction_report=_branch_report(),
+    )[:2]
+    first_anchor = anchors[0]
+    resolution = parse_emit_through_resolution_output(
+        _resolution_output(
+            (first_anchor,),
+            per_anchor_status={
+                first_anchor.anchor_instance_id: {
+                    ("pin", "top/mid1/D"): EMIT_THROUGH_STATUS_RESOLVED,
+                },
+            },
+        )
+    )
+
+    artifact = build_path_group_anchor_resolution(
+        seed_pool_export=_seed_pool(),
+        branch_extraction_report=_branch_report(),
+        anchors=anchors,
+        emit_through_resolution=resolution,
+    ).to_dict()
+
+    assert artifact["usable_anchor_count"] == 2
+    assert [anchor["emit_through"]["object_name"] for anchor in artifact["anchors"]] == [
+        "top/mid1/D",
+        "top/mid1/D",
+    ]
+
+
+def test_parser_accepts_resolution_output_for_pin_net_cell_and_failures() -> None:
+    output = "\n".join(
+        [
+            "FPL26_FEATURE_EMIT_THROUGH_RESOLUTION_EXPORT "
+            "schema_version=1 status=ok source=Vivado%20get_pins/get_nets/get_cells "
+            "requested_object_count=5 unique_lookup_count=5 resolved_object_count=3 "
+            "unresolved_object_count=1 ambiguous_object_count=1",
+            _resolution_record("a1", "pin", "top/a/D", "get_pins", "resolved", "top/a/D", "top/a/D", 1),
+            _resolution_record("a2", "net", "top/net", "get_nets", "resolved", "top/net", "top/net", 1),
+            _resolution_record("a3", "cell", "top/cell", "get_cells", "resolved", "top/cell", "top/cell", 1),
+            _resolution_record("a4", "pin", "top/missing/D", "get_pins", "unresolved", "", "-", 0),
+            _resolution_record("a5", "pin", "top/amb/D", "get_pins", "ambiguous", "", "top/amb/D|top/amb_dup/D", 2),
+        ]
+    )
+
+    export = parse_emit_through_resolution_output(output)
+
+    assert export.requested_object_count == 5
+    assert export.resolved_object_count == 3
+    assert export.unresolved_object_count == 1
+    assert export.ambiguous_object_count == 1
+
+
+@pytest.mark.parametrize(
+    ("mutate", "match"),
+    (
+        (lambda lines: lines.pop(0), "Missing"),
+        (lambda lines: lines.insert(1, lines[0]), "Duplicate"),
+        (
+            lambda lines: lines.__setitem__(1, lines[1].replace("object_kind=pin", "object_kind=port")),
+            "object_kind",
+        ),
+        (
+            lambda lines: lines.__setitem__(1, lines[1].replace("getter=get_pins", "getter=get_cells")),
+            "getter",
+        ),
+        (
+            lambda lines: lines.__setitem__(1, lines[1].replace("status=resolved", "status=maybe")),
+            "status",
+        ),
+        (
+            lambda lines: lines.__setitem__(0, lines[0].replace("resolved_object_count=1", "resolved_object_count=2")),
+            "counts",
+        ),
+        (lambda lines: lines.append(lines[1]), "duplicate"),
+    ),
+)
+def test_parser_rejects_malformed_resolution_output(mutate, match: str) -> None:
+    lines = [
+        "FPL26_FEATURE_EMIT_THROUGH_RESOLUTION_EXPORT "
+        "schema_version=1 status=ok source=Vivado%20get_pins/get_nets/get_cells "
+        "requested_object_count=1 unique_lookup_count=1 resolved_object_count=1 "
+        "unresolved_object_count=0 ambiguous_object_count=0",
+        _resolution_record("a1", "pin", "top/a/D", "get_pins", "resolved", "top/a/D", "top/a/D", 1),
+    ]
+    mutate(lines)
+
+    with pytest.raises(PathGroupAnchorResolutionError, match=match):
+        parse_emit_through_resolution_output("\n".join(lines))
+
+
+def _seed_pool() -> dict[str, object]:
+    return {
+        "path_group_seed_pool_export_schema": "path_group_seed_pool_v1",
+        "source": "Vivado get_timing_paths",
+        "target_clock": "clk_fpl26contest",
+        "query": {
+            "mode": "path_group_seed_pool",
+            "setup": True,
+            "max_paths_requested": 100,
+            "nworst_requested": 100,
+            "failing_path_count": 1,
+        },
+        "paths": [
+            {
+                "path_rank": 1,
+                "slack_ns": -0.2,
+                "timing_startpoint_pin": "top/src1/C",
+                "timing_endpoint_pin": "top/dst1/D",
+                "ordered_pins": ["top/src1/C", "top/src1/Q", "top/mid1/D", "top/dst1/D"],
+                "ordered_cells": ["top/src1", "top/mid1", "top/dst1"],
+                "ordered_nets": ["top/net_a"],
+                "net_source_pins": ["top/src1/Q"],
+                "net_sink_pins": ["top/mid1/D"],
+            }
+        ],
+    }
+
+
+def _branch_report() -> dict[str, object]:
+    return {
+        "schema_version": "rapidwright_path_group_branch_extraction_v1",
+        "status": "ok",
+        "source": "RapidWright routed DCP",
+        "checkpoint_identity": {
+            "path": "C:/work/design.dcp",
+            "byte_count": 1234,
+            "sha256": "a" * 64,
+        },
+        "requested_seed_path_count": 1,
+        "requested_segment_count": 1,
+        "resolved_segment_count": 1,
+        "unresolved_segment_count": 0,
+        "segments": [
+            {
+                "path_id": "seed_path_0001",
+                "path_rank": 1,
+                "segment_index": 0,
+                "net_name": "top/net_a",
+                "source_pin": "top/src1/Q",
+                "sink_pin": "top/mid1/D",
+                "branch_status": "resolved",
+                "pip_names": ["INT_X1Y2:3->4", "INT_X1Y2:4->5"],
+                "node_names": ["INT_X1Y2:n0", "INT_X1Y2:n1", "INT_X1Y2:n2"],
+                "branch_pip_count": 2,
+                "branch_node_count": 3,
+                "net_pip_count": 7,
+            }
+        ],
+        "cache_metrics": {
+            "route_map_cache_hits": 0,
+            "route_map_cache_misses": 1,
+            "branch_cache_hits": 0,
+            "branch_cache_misses": 1,
+            "pips_inspected": 7,
+            "max_branch_length": 2,
+        },
+        "limits": {
+            "max_net_pips_for_branch_extraction": 4096,
+            "max_branch_walk_pips": 1024,
+        },
+    }
+
+
+def _resolution_output(
+    anchors,
+    *,
+    per_anchor_status: dict[str, dict[tuple[str, str], str]],
+) -> str:
+    lines: list[str] = []
+    records: list[str] = []
+    counts = {
+        EMIT_THROUGH_STATUS_RESOLVED: 0,
+        EMIT_THROUGH_STATUS_UNRESOLVED: 0,
+        EMIT_THROUGH_STATUS_AMBIGUOUS: 0,
+    }
+    for anchor in anchors:
+        overrides = per_anchor_status.get(anchor.anchor_instance_id, {})
+        for candidate in anchor.emit_through_candidates:
+            status = overrides.get(
+                (candidate.object_kind, candidate.object_name),
+                EMIT_THROUGH_STATUS_UNRESOLVED,
+            )
+            counts[status] += 1
+            if status == EMIT_THROUGH_STATUS_RESOLVED:
+                resolved_name = candidate.object_name
+                resolved_names = candidate.object_name
+                resolved_count = 1
+            elif status == EMIT_THROUGH_STATUS_AMBIGUOUS:
+                resolved_name = ""
+                resolved_names = f"{candidate.object_name}|{candidate.object_name}_dup"
+                resolved_count = 2
+            else:
+                resolved_name = ""
+                resolved_names = "-"
+                resolved_count = 0
+            records.append(
+                _resolution_record(
+                    candidate.anchor_instance_id,
+                    candidate.object_kind,
+                    candidate.object_name,
+                    candidate.getter,
+                    status,
+                    resolved_name,
+                    resolved_names,
+                    resolved_count,
+                )
+            )
+    lines.append(
+        "FPL26_FEATURE_EMIT_THROUGH_RESOLUTION_EXPORT "
+        "schema_version=1 status=ok source=Vivado%20get_pins/get_nets/get_cells "
+        f"requested_object_count={len(records)} unique_lookup_count={len(records)} "
+        f"resolved_object_count={counts[EMIT_THROUGH_STATUS_RESOLVED]} "
+        f"unresolved_object_count={counts[EMIT_THROUGH_STATUS_UNRESOLVED]} "
+        f"ambiguous_object_count={counts[EMIT_THROUGH_STATUS_AMBIGUOUS]}"
+    )
+    return "\n".join([*lines, *records])
+
+
+def _resolution_record(
+    anchor_id: str,
+    kind: str,
+    name: str,
+    getter: str,
+    status: str,
+    resolved_name: str,
+    resolved_names: str,
+    resolved_count: int,
+) -> str:
+    return (
+        "FPL26_FEATURE_EMIT_THROUGH_RESOLUTION "
+        f"schema_version=1 anchor_instance_id={anchor_id} "
+        f"object_kind={kind} object_name={name} getter={getter} "
+        f"status={status} resolved_name={resolved_name} "
+        f"resolved_names={resolved_names} resolved_count={resolved_count}"
+    )

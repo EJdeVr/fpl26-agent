@@ -1075,6 +1075,137 @@ proc fpl26_feature_resolve_exact_pin_list {role pin_names require_non_empty} {
     return $resolved
 }
 
+proc fpl26_feature_emit_through_getter {object_kind} {
+    if {$object_kind eq "pin"} {
+        return get_pins
+    }
+    if {$object_kind eq "net"} {
+        return get_nets
+    }
+    if {$object_kind eq "cell"} {
+        return get_cells
+    }
+    error "unsupported emit-through object kind '$object_kind'"
+}
+
+proc fpl26_feature_resolve_exact_emit_through_object {object_kind object_name} {
+    if {$object_name eq ""} {
+        error "emit-through object name must be non-empty"
+    }
+    set exact_filter [fpl26_feature_exact_name_filter $object_name]
+    set lookup_name [fpl26_feature_glob_escape $object_name]
+    if {$object_kind eq "pin"} {
+        set matches [get_pins -quiet $lookup_name]
+        if {[llength $matches] == 0} {
+            set matches [get_pins -quiet -hierarchical -filter $exact_filter]
+        }
+    } elseif {$object_kind eq "net"} {
+        set matches [get_nets -quiet $lookup_name]
+        if {[llength $matches] == 0} {
+            set matches [get_nets -quiet -hierarchical -filter $exact_filter]
+        }
+    } elseif {$object_kind eq "cell"} {
+        set matches [get_cells -quiet $lookup_name]
+        if {[llength $matches] == 0} {
+            set matches [get_cells -quiet -hierarchical -filter $exact_filter]
+        }
+    } else {
+        error "unsupported emit-through object kind '$object_kind'"
+    }
+    set exact_matches {}
+    foreach object $matches {
+        set resolved_name [get_property NAME $object]
+        if {$resolved_name eq $object_name} {
+            lappend exact_matches $object
+        }
+    }
+    return $exact_matches
+}
+
+proc fpl26_resolve_path_group_emit_through_objects {requests} {
+    set step validate_inputs
+    if {[catch {
+        set record_fields {}
+        set seen_records {}
+        array set lookup_cache {}
+        set resolved_count 0
+        set unresolved_count 0
+        set ambiguous_count 0
+
+        foreach request $requests {
+            if {[llength $request] != 3} {
+                error "emit-through resolution request must contain anchor_instance_id object_kind object_name"
+            }
+            lassign $request anchor_instance_id object_kind object_name
+            if {$anchor_instance_id eq ""} {
+                error "anchor_instance_id must be non-empty"
+            }
+            if {$object_name eq ""} {
+                error "object_name must be non-empty"
+            }
+            set getter [fpl26_feature_emit_through_getter $object_kind]
+            set record_key [list $anchor_instance_id $object_kind $object_name]
+            if {[lsearch -exact $seen_records $record_key] >= 0} {
+                continue
+            }
+            lappend seen_records $record_key
+            set lookup_key [list $object_kind $object_name]
+            if {[info exists lookup_cache($lookup_key)]} {
+                lassign $lookup_cache($lookup_key) resolved_names
+            } else {
+                set exact_objects [fpl26_feature_resolve_exact_emit_through_object $object_kind $object_name]
+                set resolved_names {}
+                foreach object $exact_objects {
+                    set resolved_name [get_property NAME $object]
+                    if {$resolved_name ne ""} {
+                        lappend resolved_names $resolved_name
+                    }
+                }
+                set lookup_cache($lookup_key) [list $resolved_names]
+            }
+            set resolved_object_count [llength $resolved_names]
+            set status unresolved
+            set resolved_name {}
+            if {$resolved_object_count == 1} {
+                set status resolved
+                set resolved_name [lindex $resolved_names 0]
+                incr resolved_count
+            } elseif {$resolved_object_count > 1} {
+                set status ambiguous
+                incr ambiguous_count
+            } else {
+                incr unresolved_count
+            }
+            lappend record_fields [list \
+                schema_version 1 \
+                anchor_instance_id $anchor_instance_id \
+                object_kind $object_kind \
+                object_name $object_name \
+                getter $getter \
+                status $status \
+                resolved_name $resolved_name \
+                resolved_names [fpl26_feature_join_names $resolved_names] \
+                resolved_count $resolved_object_count]
+        }
+
+        fpl26_feature_put_record FPL26_FEATURE_EMIT_THROUGH_RESOLUTION_EXPORT [list \
+            schema_version 1 \
+            status ok \
+            source {Vivado get_pins/get_nets/get_cells} \
+            requested_object_count [llength $record_fields] \
+            unique_lookup_count [array size lookup_cache] \
+            resolved_object_count $resolved_count \
+            unresolved_object_count $unresolved_count \
+            ambiguous_object_count $ambiguous_count]
+        foreach fields $record_fields {
+            fpl26_feature_put_record FPL26_FEATURE_EMIT_THROUGH_RESOLUTION $fields
+        }
+    } message]} {
+        fpl26_feature_error $step emit_through_resolution_failed $message
+        error $message
+    }
+}
+
 proc fpl26_feature_selector_timing_paths {analysis from_pin endpoint_pins max_paths nworst} {
     set command [list get_timing_paths -$analysis -from $from_pin]
     lappend command -to $endpoint_pins -max_paths $max_paths -nworst $nworst
