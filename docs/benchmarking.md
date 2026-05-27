@@ -64,6 +64,14 @@ python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planne
 python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter amd_mini-isp_2025.1 --scenarios physopt.runtime --max-dcps 1 --max-iterations 1
 ```
 
+The directive-specific physopt scenarios are also valid CLI scenarios, for example:
+
+```powershell
+python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter vexriscv_re-place_2025.1 --scenarios physopt.routing_opt,physopt.hold_fix --max-dcps 1 --max-iterations 1
+```
+
+For explicit path groups, use a manifest action with either `target_path_group_ids` for generated candidate groups or `vivado_path_groups` for existing Vivado path group names. Omitting both runs the directive globally.
+
 These runs require Vivado, Java/RapidWright, and local benchmark DCPs. Run them outside restrictive sandboxes so external tools can start.
 
 ## Manifest
@@ -84,7 +92,7 @@ Important fields:
 - `scenarios[].action_id`
 - `scenarios[].actions`
 
-The light convention is `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1`, one iteration, scripted `physopt.runtime`.
+The light convention is `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1`, one iteration, scripted `physopt.runtime` or one directive-specific physopt scenario.
 
 ## Outputs
 
