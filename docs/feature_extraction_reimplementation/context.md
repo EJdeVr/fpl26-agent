@@ -121,7 +121,7 @@ Recommended starting values:
 N_GROUPS = 5
 SEED_POOL_SIZE = 100
 SEED_POOL_NWORST = 100
-MAX_GROUP_WIDTH = 256 or 512
+MAX_GROUP_WIDTH = 512
 ```
 
 `SEED_POOL_NWORST` should equal `SEED_POOL_SIZE` so Vivado does not diversify
@@ -331,6 +331,12 @@ Cache branch results by:
 ```
 
 or by the most precise resolved RapidWright identities available.
+
+Cache lifetime is one path-group discovery pass, not one emitted path group.
+Build the cache once for the fixed failing seed pool and reuse it while creating
+all groups from that pool. Discard it before any optimization step that can
+mutate placement or routing, before loading a different DCP, or before reusing a
+different RapidWright `Design` instance.
 
 ### Fallback branch recovery
 
