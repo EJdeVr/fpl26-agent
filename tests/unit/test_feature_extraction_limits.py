@@ -17,6 +17,7 @@ from fpl26_agent.features.vivado_path_groups import (
 from fpl26_agent.features.vivado_timing import (
     SelectorValidationError,
     VivadoTimingExportError,
+    export_path_group_seed_pool,
     export_vivado_critical_paths,
     validate_candidate_selectors,
 )
@@ -55,6 +56,10 @@ class FeatureExtractionLimitTests(unittest.TestCase):
         self.assertEqual(
             limits["timing_path_segment_fallback_limit"]["requested"],
             512,
+        )
+        self.assertEqual(
+            limits["path_group_seed_pool_nworst"]["hard_max"],
+            feature_extraction_limit_hard_max("path_group_seed_pool_nworst"),
         )
         self.assertEqual(
             limits["rw_route_branch_candidate_evaluation_limit"]["requested"],
@@ -227,6 +232,18 @@ class FeatureExtractionLimitTests(unittest.TestCase):
                 )
                 + 1,
             )
+        with self.assertRaisesRegex(
+            VivadoTimingExportError,
+            "path_group_seed_pool_nworst requested value",
+        ):
+            export_path_group_seed_pool(
+                session,
+                "clk_fpl26contest",
+                seed_pool_nworst=feature_extraction_limit_hard_max(
+                    "path_group_seed_pool_nworst"
+                )
+                + 1,
+            )
 
     def test_benchmark_cli_rejects_oversized_limits_before_tool_startup(self) -> None:
         hard_max = feature_extraction_limit_hard_max("max_paths")
@@ -237,6 +254,18 @@ class FeatureExtractionLimitTests(unittest.TestCase):
             f"--max-paths requested value {hard_max + 1} exceeds production hard maximum {hard_max}",
         ):
             run_benchmark(args)
+
+        seed_hard_max = feature_extraction_limit_hard_max(
+            "path_group_seed_pool_size"
+        )
+        seed_args = build_arg_parser().parse_args(
+            ["--path-group-seed-pool-size", str(seed_hard_max + 1)]
+        )
+        with self.assertRaisesRegex(
+            ValueError,
+            f"--path-group-seed-pool-size requested value {seed_hard_max + 1} exceeds",
+        ):
+            run_benchmark(seed_args)
 
 
 class _FailIfRunTclSession:

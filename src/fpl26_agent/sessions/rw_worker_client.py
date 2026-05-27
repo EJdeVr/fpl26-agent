@@ -40,6 +40,10 @@ from fpl26_agent.features.rapidwright_mapping import (
     validate_rapidwright_enrichment_report,
     validate_rapidwright_mapping_report,
 )
+from fpl26_agent.features.path_group_branch_extraction import (
+    PathGroupBranchExtractionError,
+    validate_path_group_branch_extraction_report,
+)
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
 from fpl26_agent.types import CheckpointIdentity
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
@@ -494,6 +498,25 @@ class RwWorkerClient:
                 checkpoint=checkpoint,
                 candidate_path_group_snapshot=candidate_path_group_snapshot,
             )
+        return response
+
+    def extract_path_group_seed_branches(
+        self,
+        *,
+        request_payload: Mapping[str, Any],
+    ) -> RwWorkerResponse:
+        response = self._request(
+            "extract_path_group_seed_branches",
+            params=request_payload,
+            timeout_sec=self.feature_timeout_sec,
+        )
+        try:
+            validate_path_group_branch_extraction_report(
+                response.result,
+                expected_payload=request_payload,
+            )
+        except PathGroupBranchExtractionError as exc:
+            raise RwWorkerClientError(str(exc)) from exc
         return response
 
     def localize_and_unroute_selective_reroute(

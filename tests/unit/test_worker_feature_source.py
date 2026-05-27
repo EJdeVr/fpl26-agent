@@ -43,6 +43,36 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("through_data_pins must be empty", source)
         self.assertNotIn("through_branch_split", source)
 
+    def test_path_group_branch_extraction_rpc_uses_seed_segments_and_net_scoped_routes(self) -> None:
+        server_source = java_source("RwWorkerServer.java")
+        service_source = java_source("PathGroupBranchExtractionService.java")
+
+        self.assertIn("new PathGroupBranchExtractionService(dcpStore)", server_source)
+        self.assertIn('case "extract_path_group_seed_branches"', server_source)
+        self.assertIn("store.requireCurrentForIdentity", service_source)
+        self.assertIn("JsonSupport.requiredArrayField(paramsJson, \"seed_paths\")", service_source)
+        self.assertIn("JsonSupport.requiredArrayField(seedJson, \"segments\")", service_source)
+        self.assertIn("net.getPIPs()", service_source)
+        self.assertIn("routeMapCache", service_source)
+        self.assertIn("branchCache", service_source)
+        self.assertIn("route_map_cache_hits", service_source)
+        self.assertIn("branch_cache_hits", service_source)
+        self.assertIn("pips_inspected", service_source)
+        for reason in (
+            "net_unresolved",
+            "sink_pin_unresolved",
+            "source_pin_unresolved",
+            "no_pips",
+            "budget_limited",
+            "disconnected",
+            "site_internal_only",
+            "unsupported_route_shape",
+        ):
+            with self.subTest(reason=reason):
+                self.assertIn(reason, service_source)
+        self.assertNotIn("getAllNodes()", service_source)
+        self.assertNotIn("getAllPIPs()", service_source)
+
     def test_worker_feature_sources_do_not_reintroduce_old_proxy_formulas(self) -> None:
         java_sources = "\n".join(
             path.read_text(encoding="utf-8")

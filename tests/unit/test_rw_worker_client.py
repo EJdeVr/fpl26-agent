@@ -10,6 +10,10 @@ from pathlib import Path
 from unittest import mock
 
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
+from fpl26_agent.features.path_group_branch_extraction import (
+    PATH_GROUP_BRANCH_EXTRACTION_SCHEMA,
+    PATH_GROUP_BRANCH_EXTRACTION_SOURCE,
+)
 from fpl26_agent.sessions.rw_worker_client import (
     PROTOCOL_VERSION,
     RwWorkerClient,
@@ -105,6 +109,38 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         )
         first_params = request.call_args_list[0].kwargs["params"]
         self.assertTrue(first_params["dcp_path"].endswith("input.dcp"))
+
+    def test_path_group_branch_extraction_sends_method_and_validates_response(self) -> None:
+        client = RwWorkerClient(feature_timeout_sec=66)
+        request_payload = path_group_branch_request_payload()
+        with mock.patch.object(client, "_request") as request:
+            request.return_value = type(
+                "Response",
+                (),
+                {"result": complete_path_group_branch_report(request_payload)},
+            )()
+            response = client.extract_path_group_seed_branches(
+                request_payload=request_payload,
+            )
+
+        self.assertEqual(response.result["status"], "ok")
+        self.assertEqual(request.call_args.args[0], "extract_path_group_seed_branches")
+        self.assertEqual(request.call_args.kwargs["timeout_sec"], 66)
+        params = request.call_args.kwargs["params"]
+        self.assertEqual(params["requested_segment_count"], 1)
+        self.assertEqual(params["seed_paths"][0]["segments"][0]["net_name"], "net_a")
+
+    def test_path_group_branch_extraction_rejects_bad_worker_response(self) -> None:
+        client = RwWorkerClient(feature_timeout_sec=66)
+        request_payload = path_group_branch_request_payload()
+        bad_report = complete_path_group_branch_report(request_payload)
+        bad_report["segments"][0]["branch_status"] = "partial"
+        with mock.patch.object(client, "_request") as request:
+            request.return_value = type("Response", (), {"result": bad_report})()
+            with self.assertRaisesRegex(RwWorkerClientError, "branch_status"):
+                client.extract_path_group_seed_branches(
+                    request_payload=request_payload,
+                )
 
     def test_selective_reroute_request_uses_structured_rw_boundary(self) -> None:
         client = RwWorkerClient(checkpoint_timeout_sec=88)
@@ -1566,6 +1602,80 @@ def contest_paths():
             net_sink_pins=("b/D",),
         ),
     )
+
+
+def path_group_branch_request_payload():
+    return {
+        "schema_version": "path_group_branch_extraction_request_v1",
+        "checkpoint": {
+            "path": "C:/work/design.dcp",
+            "byte_count": 12,
+            "sha256": "a" * 64,
+        },
+        "requested_seed_path_count": 1,
+        "requested_segment_count": 1,
+        "seed_paths": [
+            {
+                "path_id": "seed_path_0001",
+                "path_rank": 1,
+                "slack_ns": -0.25,
+                "timing_startpoint_pin": "top/src/C",
+                "timing_endpoint_pin": "top/dst/D",
+                "segments": [
+                    {
+                        "path_id": "seed_path_0001",
+                        "path_rank": 1,
+                        "segment_index": 0,
+                        "net_name": "net_a",
+                        "source_pin": "top/src/Q",
+                        "sink_pin": "top/dst/D",
+                    }
+                ],
+            }
+        ],
+        "limits": {
+            "max_net_pips_for_branch_extraction": 4096,
+            "max_branch_walk_pips": 1024,
+        },
+    }
+
+
+def complete_path_group_branch_report(request_payload):
+    return {
+        "schema_version": PATH_GROUP_BRANCH_EXTRACTION_SCHEMA,
+        "status": "ok",
+        "source": PATH_GROUP_BRANCH_EXTRACTION_SOURCE,
+        "checkpoint_identity": dict(request_payload["checkpoint"]),
+        "requested_seed_path_count": request_payload["requested_seed_path_count"],
+        "requested_segment_count": request_payload["requested_segment_count"],
+        "resolved_segment_count": 1,
+        "unresolved_segment_count": 0,
+        "segments": [
+            {
+                "path_id": "seed_path_0001",
+                "path_rank": 1,
+                "segment_index": 0,
+                "net_name": "net_a",
+                "source_pin": "top/src/Q",
+                "sink_pin": "top/dst/D",
+                "branch_status": "resolved",
+                "pip_names": ["INT_X1Y2:3->4"],
+                "node_names": ["INT_X1Y2:sink", "INT_X1Y2:source"],
+                "branch_pip_count": 1,
+                "branch_node_count": 2,
+                "net_pip_count": 4,
+            }
+        ],
+        "cache_metrics": {
+            "route_map_cache_hits": 0,
+            "route_map_cache_misses": 1,
+            "branch_cache_hits": 0,
+            "branch_cache_misses": 1,
+            "pips_inspected": 4,
+            "max_branch_length": 1,
+        },
+        "limits": dict(request_payload["limits"]),
+    }
 
 
 @contextmanager

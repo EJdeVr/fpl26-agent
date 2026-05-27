@@ -966,6 +966,79 @@ proc fpl26_export_vivado_critical_paths {
     }
 }
 
+proc fpl26_export_path_group_seed_pool {
+    target_clock
+    seed_pool_size
+    seed_pool_nworst
+    {max_ordered_pins 1024}
+    {max_ordered_cells 1024}
+    {max_branch_records 1024}
+    {branch_pair_scan_limit 128}
+    {segment_fallback_limit 16}
+} {
+    set step validate_inputs
+    if {[catch {
+        if {$target_clock eq ""} {
+            error "target_clock must be non-empty"
+        }
+        set seed_pool_size [fpl26_feature_validate_positive_integer seed_pool_size $seed_pool_size]
+        set seed_pool_nworst [fpl26_feature_validate_positive_integer seed_pool_nworst $seed_pool_nworst]
+        set max_ordered_pins [fpl26_feature_validate_positive_integer max_ordered_pins $max_ordered_pins]
+        set max_ordered_cells [fpl26_feature_validate_positive_integer max_ordered_cells $max_ordered_cells]
+        set max_branch_records [fpl26_feature_validate_positive_integer max_branch_records $max_branch_records]
+        set branch_pair_scan_limit [fpl26_feature_validate_positive_integer branch_pair_scan_limit $branch_pair_scan_limit]
+        set segment_fallback_limit [fpl26_feature_validate_nonnegative_integer segment_fallback_limit $segment_fallback_limit]
+
+        set step get_timing_paths
+        set seed_pool [get_timing_paths \
+            -setup \
+            -group $target_clock \
+            -max_paths $seed_pool_size \
+            -nworst $seed_pool_nworst \
+            -unique_pins \
+            -sort_by slack \
+            -slack_lesser_than 0.0 \
+            -no_report_unconstrained]
+        set queried_path_count [llength $seed_pool]
+
+        fpl26_feature_reset_net_name_cache
+        fpl26_feature_put_record FPL26_PATH_GROUP_SEED_POOL_EXPORT [list \
+            schema_version 1 \
+            status ok \
+            target_clock $target_clock \
+            source {Vivado get_timing_paths} \
+            mode path_group_seed_pool \
+            setup true \
+            max_paths_requested $seed_pool_size \
+            nworst_requested $seed_pool_nworst \
+            unique_pins true \
+            sort_by slack \
+            slack_lesser_than 0.0 \
+            slack_filter_applied_in vivado \
+            no_report_unconstrained true \
+            timing_path_max_ordered_pins $max_ordered_pins \
+            timing_path_max_ordered_cells $max_ordered_cells \
+            timing_path_max_branch_records $max_branch_records \
+            timing_path_branch_pair_scan_limit $branch_pair_scan_limit \
+            timing_path_segment_fallback_limit $segment_fallback_limit \
+            queried_path_count $queried_path_count \
+            failing_path_count $queried_path_count \
+            filtered_non_failing_path_count 0]
+
+        set step emit_timing_paths
+        set path_rank 0
+        foreach path $seed_pool {
+            incr path_rank
+            fpl26_feature_emit_timing_path \
+                $path_rank $path $max_ordered_pins $max_ordered_cells $max_branch_records \
+                $branch_pair_scan_limit $segment_fallback_limit
+        }
+    } message]} {
+        fpl26_feature_error $step export_failed $message
+        error $message
+    }
+}
+
 proc fpl26_feature_resolve_exact_pin {role pin_name} {
     if {$pin_name eq ""} {
         error "$role must be non-empty"

@@ -30,6 +30,8 @@ public final class RwWorkerServer {
         CheckpointService checkpointService = new CheckpointService(dcpStore);
         CandidateGroupFeatureService candidateGroupFeatureService =
             new CandidateGroupFeatureService(dcpStore);
+        PathGroupBranchExtractionService pathGroupBranchExtractionService =
+            new PathGroupBranchExtractionService(dcpStore);
         EditService editService = new EditService(dcpStore);
 
         String line;
@@ -41,6 +43,7 @@ public final class RwWorkerServer {
                     request,
                     checkpointService,
                     candidateGroupFeatureService,
+                    pathGroupBranchExtractionService,
                     editService,
                     writer
                 );
@@ -58,6 +61,7 @@ public final class RwWorkerServer {
         WorkerRequest request,
         CheckpointService checkpointService,
         CandidateGroupFeatureService candidateGroupFeatureService,
+        PathGroupBranchExtractionService pathGroupBranchExtractionService,
         EditService editService,
         BufferedWriter writer
     ) throws IOException {
@@ -102,6 +106,15 @@ public final class RwWorkerServer {
                         writer,
                         request.id,
                         candidateGroupFeatureService.enrichCandidatePathGroups(request.paramsJson)
+                    );
+                    return false;
+                case "extract_path_group_seed_branches":
+                    writeOk(
+                        writer,
+                        request.id,
+                        pathGroupBranchExtractionService.extractPathGroupSeedBranches(
+                            request.paramsJson
+                        )
                     );
                     return false;
                 case "selective_reroute_localize_unroute":

@@ -87,10 +87,20 @@ from fpl26_agent.features.rapidwright_mapping import (
     RW_FANOUT_DIAGNOSTIC_EMIT_LIMIT_DEFAULT,
     RW_CLB_HEADROOM_EXPANSION_TILES_DEFAULT,
 )
+from fpl26_agent.features.path_group_branch_extraction import (
+    PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT,
+    PATH_GROUP_BRANCH_EXTRACTION_SCHEMA,
+    PathGroupBranchExtractionReport,
+    extract_path_group_seed_branches,
+)
 from fpl26_agent.features.vivado_congestion import (
     VIVADO_CONGESTION_MAX_AREAS_DEFAULT,
 )
 from fpl26_agent.features.vivado_timing import (
+    PATH_GROUP_SEED_POOL_ARTIFACT,
+    PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
+    PATH_GROUP_SEED_POOL_NWORST_DEFAULT,
+    PATH_GROUP_SEED_POOL_SIZE_DEFAULT,
     TIMING_PATH_BRANCH_PAIR_SCAN_LIMIT_DEFAULT,
     TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT,
     TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT,
@@ -100,6 +110,8 @@ from fpl26_agent.features.vivado_timing import (
     VIVADO_SELECTOR_VALIDATION_SCHEMA,
     SelectorValidationExport,
     VivadoCriticalPathExport,
+    VivadoPathGroupSeedPoolExport,
+    export_path_group_seed_pool,
 )
 from fpl26_agent.features.vivado_path_groups import (
     VIVADO_PATH_GROUP_VALIDATION_SCHEMA,
@@ -611,6 +623,32 @@ def _rw_enrichment_result_details(response: Any) -> dict[str, Any]:
     return details
 
 
+def _path_group_branch_extraction_result_details(result: Any) -> dict[str, Any]:
+    payload = result.to_dict() if hasattr(result, "to_dict") else result
+    if not isinstance(payload, Mapping):
+        return {}
+    details = {
+        "status": payload.get("status"),
+        "requested_segment_count": payload.get("requested_segment_count"),
+        "resolved_segment_count": payload.get("resolved_segment_count"),
+        "unresolved_segment_count": payload.get("unresolved_segment_count"),
+    }
+    metrics = payload.get("cache_metrics")
+    if isinstance(metrics, Mapping):
+        details["cache_metrics"] = {
+            key: metrics.get(key)
+            for key in (
+                "route_map_cache_hits",
+                "route_map_cache_misses",
+                "branch_cache_hits",
+                "branch_cache_misses",
+                "pips_inspected",
+                "max_branch_length",
+            )
+        }
+    return details
+
+
 def _checkpoint_sha256_prefix(checkpoint: Any) -> str | None:
     payload: Mapping[str, Any] | None = None
     if hasattr(checkpoint, "to_dict"):
@@ -1011,6 +1049,35 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Number of worst paths per endpoint for generated Vivado path-group validation.",
     )
     parser.add_argument(
+        "--exercise-path-group-seed-pool-export",
+        action="store_true",
+        help=(
+            "Export the fixed failing timing-path seed pool used by the new "
+            "path-group creation flow and write path_group_seed_pool_export.json."
+        ),
+    )
+    parser.add_argument(
+        "--exercise-path-group-branch-extraction",
+        action="store_true",
+        help=(
+            "After seed-pool export, ask RapidWright to recover routed "
+            "branches for the seed timing segments and write "
+            "path_group_branch_extraction.json."
+        ),
+    )
+    parser.add_argument(
+        "--path-group-seed-pool-size",
+        type=int,
+        default=PATH_GROUP_SEED_POOL_SIZE_DEFAULT,
+        help="Maximum failing setup seed paths to request for path-group creation.",
+    )
+    parser.add_argument(
+        "--path-group-seed-pool-nworst",
+        type=int,
+        default=PATH_GROUP_SEED_POOL_NWORST_DEFAULT,
+        help="Number of worst setup seed paths per endpoint to request.",
+    )
+    parser.add_argument(
         "--save-output-dcp",
         action="store_true",
         help="Retain the case-local official_output.dcp for debugging.",
@@ -1252,6 +1319,16 @@ def _benchmark_limit_metadata(args: argparse.Namespace) -> dict[str, Any]:
             "--path-group-validation-nworst",
             policy_name="path_group_validation_nworst",
         ),
+        "path_group_seed_pool_size": validate_feature_extraction_limit(
+            args.path_group_seed_pool_size,
+            "--path-group-seed-pool-size",
+            policy_name="path_group_seed_pool_size",
+        ),
+        "path_group_seed_pool_nworst": validate_feature_extraction_limit(
+            args.path_group_seed_pool_nworst,
+            "--path-group-seed-pool-nworst",
+            policy_name="path_group_seed_pool_nworst",
+        ),
         "runtime_critical_path_count": validate_feature_extraction_limit(
             args.max_paths,
             "--max-paths runtime critical path count",
@@ -1277,6 +1354,10 @@ def run_benchmark(args: argparse.Namespace) -> int:
     if args.high_fanout_min is not None and args.high_fanout_min < 0:
         raise ValueError("--high-fanout-min must be non-negative when provided")
     extraction_limit_metadata = _benchmark_limit_metadata(args)
+    seed_pool_export_enabled = bool(
+        args.exercise_path_group_seed_pool_export
+        or args.exercise_path_group_branch_extraction
+    )
     run_id = datetime.now(timezone.utc).strftime("%Y%m%dT%H%M%S%fZ")
     output_dir = (
         args.output_dir.expanduser().resolve()
@@ -1320,6 +1401,10 @@ def run_benchmark(args: argparse.Namespace) -> int:
         "exercise_runtime_measurement": bool(args.exercise_runtime_measurement),
         "exercise_physopt_integration": bool(args.exercise_physopt_integration),
         "exercise_route_pressure_cache": bool(args.exercise_route_pressure_cache),
+        "exercise_path_group_seed_pool_export": seed_pool_export_enabled,
+        "exercise_path_group_branch_extraction": bool(
+            args.exercise_path_group_branch_extraction
+        ),
         "physopt_action": args.physopt_action,
         "feature_extraction_limits": extraction_limit_metadata,
         "timing_export": {
@@ -1341,6 +1426,17 @@ def run_benchmark(args: argparse.Namespace) -> int:
         "path_group_validation": {
             "max_paths": args.path_group_validation_max_paths,
             "nworst": args.path_group_validation_nworst,
+        },
+        "path_group_seed_pool_export": {
+            "enabled": seed_pool_export_enabled,
+            "artifact": PATH_GROUP_SEED_POOL_ARTIFACT,
+            "seed_pool_size": args.path_group_seed_pool_size,
+            "seed_pool_nworst": args.path_group_seed_pool_nworst,
+        },
+        "path_group_branch_extraction": {
+            "enabled": bool(args.exercise_path_group_branch_extraction),
+            "artifact": PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT,
+            "schema_or_contract_version": PATH_GROUP_BRANCH_EXTRACTION_SCHEMA,
         },
         "derived_evidence_flags": {
             "diagnostics_artifact": contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT,
@@ -1508,6 +1604,10 @@ def run_one_case(
     timeline_md = logs_dir / "timeline.md"
     scratch_root = case_work_dir / "scratch"
     official_output = case_output_dir / "official_output.dcp"
+    seed_pool_export_enabled = bool(
+        args.exercise_path_group_seed_pool_export
+        or args.exercise_path_group_branch_extraction
+    )
     case_output_dir.mkdir(parents=True, exist_ok=True)
     case_work_dir.mkdir(parents=True, exist_ok=True)
     artifacts_dir.mkdir(parents=True, exist_ok=True)
@@ -1559,6 +1659,14 @@ def run_one_case(
     if args.exercise_route_pressure_cache:
         extra_artifact_paths["route_pressure_cache_smoke.json"] = (
             artifacts_dir / "route_pressure_cache_smoke.json"
+        )
+    if seed_pool_export_enabled:
+        extra_artifact_paths[PATH_GROUP_SEED_POOL_ARTIFACT] = (
+            artifacts_dir / PATH_GROUP_SEED_POOL_ARTIFACT
+        )
+    if args.exercise_path_group_branch_extraction:
+        extra_artifact_paths[PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT] = (
+            artifacts_dir / PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT
         )
     producer_statuses = _producer_statuses()
     _timed_callable(
@@ -1637,6 +1745,8 @@ def run_one_case(
     candidate_snapshot: dict[str, Any] | None = None
     physopt_integration_smoke: dict[str, Any] | None = None
     route_pressure_cache_smoke: dict[str, Any] | None = None
+    path_group_seed_pool_export: VivadoPathGroupSeedPoolExport | None = None
+    path_group_branch_extraction_report: PathGroupBranchExtractionReport | None = None
 
     try:
         operation = "initialize_official_checkpoint"
@@ -1712,6 +1822,89 @@ def run_one_case(
         _verify_identity_consistency(reload_provenance)
         tools["vivado"]["status"] = "opened_checkpoint"
         tools["rapidwright"]["status"] = "reloaded_checkpoint"
+
+        if seed_pool_export_enabled:
+            operation = "export_path_group_seed_pool"
+            path_group_seed_pool_export = _timed_callable(
+                timeline,
+                "export_path_group_seed_pool",
+                lambda: export_path_group_seed_pool(
+                    vivado,
+                    config.contest_clock,
+                    seed_pool_size=args.path_group_seed_pool_size,
+                    seed_pool_nworst=args.path_group_seed_pool_nworst,
+                    timing_path_max_ordered_pins=args.timing_path_max_ordered_pins,
+                    timing_path_max_ordered_cells=args.timing_path_max_ordered_cells,
+                    timing_path_max_branch_records=args.timing_path_max_branch_records,
+                    timing_path_branch_pair_scan_limit=(
+                        args.timing_path_branch_pair_scan_limit
+                    ),
+                    timing_path_segment_fallback_limit=(
+                        args.timing_path_segment_fallback_limit
+                    ),
+                ),
+                details={
+                    "target_clock": config.contest_clock,
+                    "seed_pool_size": args.path_group_seed_pool_size,
+                    "seed_pool_nworst": args.path_group_seed_pool_nworst,
+                },
+            )
+            _timed_callable(
+                timeline,
+                "artifact.write",
+                lambda: write_json_atomic(
+                    extra_artifact_paths[PATH_GROUP_SEED_POOL_ARTIFACT],
+                    path_group_seed_pool_export.to_dict(),
+                ),
+                details={
+                    "artifact_name": PATH_GROUP_SEED_POOL_ARTIFACT,
+                    "path": str(extra_artifact_paths[PATH_GROUP_SEED_POOL_ARTIFACT]),
+                },
+                emit_start=False,
+            )
+
+        if args.exercise_path_group_branch_extraction:
+            if path_group_seed_pool_export is None:
+                raise FeatureExtractionBenchmarkError(
+                    "Path-group branch extraction requires a seed-pool export"
+                )
+            operation = "extract_path_group_seed_branches"
+            path_group_branch_extraction_report = _timed_callable(
+                timeline,
+                "extract_path_group_seed_branches",
+                lambda: extract_path_group_seed_branches(
+                    rw_worker,
+                    checkpoint=reload_provenance.rw_checkpoint,
+                    seed_pool_export=path_group_seed_pool_export,
+                    rw_max_net_pips_for_branch_extraction=(
+                        args.rw_max_net_pips_for_branch_geometry
+                    ),
+                    rw_max_branch_walk_pips=args.rw_max_branch_walk_pips,
+                ),
+                details={
+                    "seed_path_count": len(path_group_seed_pool_export.paths),
+                    "max_net_pips_for_branch_extraction": (
+                        args.rw_max_net_pips_for_branch_geometry
+                    ),
+                    "max_branch_walk_pips": args.rw_max_branch_walk_pips,
+                },
+                result_details=_path_group_branch_extraction_result_details,
+            )
+            _timed_callable(
+                timeline,
+                "artifact.write",
+                lambda: write_json_atomic(
+                    extra_artifact_paths[PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT],
+                    path_group_branch_extraction_report.to_dict(),
+                ),
+                details={
+                    "artifact_name": PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT,
+                    "path": str(
+                        extra_artifact_paths[PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT]
+                    ),
+                },
+                emit_start=False,
+            )
 
         operation = "extract_feature_evidence"
         extraction_config = _timed_callable(
@@ -1892,6 +2085,42 @@ def run_one_case(
             "operation": operation,
             "error": _exception_summary(exc),
         }
+        if operation == "export_path_group_seed_pool":
+            failed_artifact = _failed_artifact(
+                artifact_name=PATH_GROUP_SEED_POOL_ARTIFACT,
+                schema_or_contract_version=PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
+                producer="fpl26_agent.features.vivado_timing.seed_pool",
+                reason=(
+                    "Vivado path-group seed-pool export failed; no synthetic "
+                    "seed paths emitted."
+                ),
+                error=_exception_summary(exc),
+            )
+            try:
+                write_json_atomic(
+                    extra_artifact_paths[PATH_GROUP_SEED_POOL_ARTIFACT],
+                    failed_artifact,
+                )
+            except Exception as artifact_exc:
+                failure["artifact_write_error"] = _exception_summary(artifact_exc)
+        if operation == "extract_path_group_seed_branches":
+            failed_artifact = _failed_artifact(
+                artifact_name=PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT,
+                schema_or_contract_version=PATH_GROUP_BRANCH_EXTRACTION_SCHEMA,
+                producer="fpl26_agent.features.path_group_branch_extraction",
+                reason=(
+                    "RapidWright path-group seed branch extraction failed; no "
+                    "synthetic branch evidence emitted."
+                ),
+                error=_exception_summary(exc),
+            )
+            try:
+                write_json_atomic(
+                    extra_artifact_paths[PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT],
+                    failed_artifact,
+                )
+            except Exception as artifact_exc:
+                failure["artifact_write_error"] = _exception_summary(artifact_exc)
         if operation == "export_vivado_critical_paths":
             failed_artifact = _failed_artifact(
                 artifact_name=contracts.VIVADO_CRITICAL_PATHS_ARTIFACT,
@@ -2269,6 +2498,14 @@ def run_one_case(
     if derived_evidence_flags_diagnostics is not None:
         record["derived_evidence_flags_diagnostics"] = (
             derived_evidence_flags_diagnostics
+        )
+    if path_group_seed_pool_export is not None:
+        record["path_group_seed_pool_export"] = _path_group_seed_pool_status(
+            path_group_seed_pool_export
+        )
+    if path_group_branch_extraction_report is not None:
+        record["path_group_branch_extraction"] = (
+            _path_group_branch_extraction_status(path_group_branch_extraction_report)
         )
     if physopt_integration_smoke is not None:
         record["physopt_integration_smoke"] = physopt_integration_smoke
@@ -3660,6 +3897,64 @@ def _vivado_critical_paths_status(
     }
 
 
+def _path_group_seed_pool_status(
+    seed_pool_export: VivadoPathGroupSeedPoolExport,
+) -> dict[str, Any]:
+    worst_slack_ns = (
+        seed_pool_export.paths[0].slack_ns if seed_pool_export.paths else None
+    )
+    source_limits = _timing_path_source_limit_summary(
+        [path.to_dict() for path in seed_pool_export.paths]
+    )
+    return {
+        "artifact_name": PATH_GROUP_SEED_POOL_ARTIFACT,
+        "schema_or_contract_version": PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
+        "producer": "fpl26_agent.features.vivado_timing.seed_pool",
+        "status": "ok",
+        "source": "Vivado get_timing_paths",
+        "target_clock": seed_pool_export.target_clock,
+        "query": {
+            "mode": seed_pool_export.query_mode,
+            "setup": seed_pool_export.setup,
+            "max_paths_requested": seed_pool_export.max_paths_requested,
+            "nworst_requested": seed_pool_export.nworst_requested,
+            "unique_pins": seed_pool_export.unique_pins,
+            "sort_by": seed_pool_export.sort_by,
+            "slack_lesser_than": seed_pool_export.slack_lesser_than,
+            "slack_filter_applied_in": seed_pool_export.slack_filter_applied_in,
+            "no_report_unconstrained": seed_pool_export.no_report_unconstrained,
+        },
+        "queried_path_count": seed_pool_export.queried_path_count,
+        "failing_path_count": seed_pool_export.failing_path_count,
+        "filtered_non_failing_path_count": (
+            seed_pool_export.filtered_non_failing_path_count
+        ),
+        "seed_path_count": len(seed_pool_export.paths),
+        "worst_slack_ns": worst_slack_ns,
+        "source_limit_summary": source_limits,
+        "branch_extraction_summary": source_limits["branch_extraction"],
+    }
+
+
+def _path_group_branch_extraction_status(
+    report: PathGroupBranchExtractionReport,
+) -> dict[str, Any]:
+    payload = report.to_dict()
+    return {
+        "artifact_name": PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT,
+        "schema_or_contract_version": PATH_GROUP_BRANCH_EXTRACTION_SCHEMA,
+        "producer": "fpl26_agent.features.path_group_branch_extraction",
+        "status": payload.get("status"),
+        "source": payload.get("source"),
+        "requested_seed_path_count": payload.get("requested_seed_path_count"),
+        "requested_segment_count": payload.get("requested_segment_count"),
+        "resolved_segment_count": payload.get("resolved_segment_count"),
+        "unresolved_segment_count": payload.get("unresolved_segment_count"),
+        "cache_metrics": payload.get("cache_metrics", {}),
+        "limits": payload.get("limits", {}),
+    }
+
+
 def _global_context_status(global_context: dict[str, Any]) -> dict[str, Any]:
     analysis_scope = global_context.get("analysis_scope", {})
     baseline_timing = global_context.get("baseline_timing", {})
@@ -4551,6 +4846,23 @@ def _print_case_record(record: dict[str, Any]) -> None:
                 f"{first.get('duration_sec')}s"
             )
     producer_statuses = record.get("producer_statuses", {})
+    seed_pool_status = record.get("path_group_seed_pool_export")
+    if isinstance(seed_pool_status, dict):
+        print(
+            "Path-group seed pool: "
+            f"paths={seed_pool_status.get('seed_path_count')}, "
+            f"worst_slack_ns={seed_pool_status.get('worst_slack_ns')}, "
+            "filtered_non_failing="
+            f"{seed_pool_status.get('filtered_non_failing_path_count')}"
+        )
+    branch_status = record.get("path_group_branch_extraction")
+    if isinstance(branch_status, dict):
+        print(
+            "Path-group branch extraction: "
+            f"segments={branch_status.get('requested_segment_count')}, "
+            f"resolved={branch_status.get('resolved_segment_count')}, "
+            f"unresolved={branch_status.get('unresolved_segment_count')}"
+        )
     if isinstance(producer_statuses, dict):
         vivado_status = producer_statuses.get(contracts.VIVADO_CRITICAL_PATHS_ARTIFACT)
         if isinstance(vivado_status, dict):
