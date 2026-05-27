@@ -25,22 +25,22 @@ def java_source(*relative_parts: str) -> str:
 
 
 class WorkerFeatureSourceTests(unittest.TestCase):
-    def test_candidate_group_feature_service_accepts_only_simple_selector_kind(self) -> None:
+    def test_candidate_group_feature_service_accepts_new_predicate_group_kinds(self) -> None:
         source = java_source("CandidateGroupFeatureService.java")
 
-        self.assertIn(
-            'SUPPORTED_GROUP_KIND = "exact_startpoint_to_endpoint"',
-            source,
-        )
-        self.assertIn(
-            'JsonSupport.requiredObjectField(groupJson, "selector")',
-            source,
-        )
+        self.assertIn('"exact_startpoint_to_endpoint"', source)
+        self.assertIn('"critical_path_branch_cluster"', source)
+        self.assertIn('"exact_seed_boundary"', source)
+        self.assertIn("isSupportedGroupKind", source)
+        self.assertIn('JsonSupport.optionalObjectField(groupJson, "selector")', source)
+        self.assertIn('optionalStringArrayField(groupJson, "from_set")', source)
+        self.assertIn('optionalStringArrayField(groupJson, "to_set")', source)
         self.assertIn(
             'JsonSupport.stringArrayField(selectorJson, "through_data_pins")',
             source,
         )
         self.assertIn("through_data_pins must be empty", source)
+        self.assertIn("Unsupported candidate group_kind", source)
         self.assertNotIn("through_branch_split", source)
 
     def test_path_group_branch_extraction_rpc_uses_seed_segments_and_net_scoped_routes(self) -> None:

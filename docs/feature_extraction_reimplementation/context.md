@@ -119,8 +119,8 @@ Recommended starting values:
 
 ```text
 N_GROUPS = 5
-SEED_POOL_SIZE = 100
-SEED_POOL_NWORST = 100
+SEED_POOL_SIZE = 500
+SEED_POOL_NWORST = 500
 MAX_GROUP_WIDTH = 512
 ```
 
@@ -187,11 +187,11 @@ AMD UG835 semantics to preserve:
 With:
 
 ```text
-SEED_POOL_SIZE = 100
-SEED_POOL_NWORST = 100
+SEED_POOL_SIZE = 500
+SEED_POOL_NWORST = 500
 ```
 
-the query asks for up to 100 failing setup paths sorted by slack, with no
+the query asks for up to 500 failing setup paths sorted by slack, with no
 intentional endpoint-diversity cap below the total seed-pool size.
 
 ## Seed path evidence

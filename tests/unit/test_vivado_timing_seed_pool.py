@@ -20,8 +20,8 @@ class VivadoTimingSeedPoolTests(unittest.TestCase):
         self.assertEqual(export.target_clock, "clk_fpl26contest")
         self.assertEqual(export.query_mode, "path_group_seed_pool")
         self.assertTrue(export.setup)
-        self.assertEqual(export.max_paths_requested, 100)
-        self.assertEqual(export.nworst_requested, 100)
+        self.assertEqual(export.max_paths_requested, 500)
+        self.assertEqual(export.nworst_requested, 500)
         self.assertTrue(export.unique_pins)
         self.assertEqual(export.sort_by, "slack")
         self.assertEqual(export.slack_lesser_than, 0.0)
@@ -223,7 +223,7 @@ def _seed_pool_header(
         "FPL26_PATH_GROUP_SEED_POOL_EXPORT "
         "schema_version=1 status=ok target_clock=clk_fpl26contest "
         "source=Vivado%20get_timing_paths mode=path_group_seed_pool "
-        "setup=true max_paths_requested=100 nworst_requested=100 "
+        "setup=true max_paths_requested=500 nworst_requested=500 "
         "unique_pins=true sort_by=slack "
         f"slack_lesser_than={slack_lesser_than} "
         f"slack_filter_applied_in={slack_filter_applied_in} "

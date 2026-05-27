@@ -147,8 +147,8 @@ get_timing_paths -setup
 Recommended initial values:
 
 ```text
-SEED_POOL_SIZE = 100
-SEED_POOL_NWORST = 100
+SEED_POOL_SIZE = 500
+SEED_POOL_NWORST = 500
 ```
 
 If local Vivado behavior makes `-slack_lesser_than 0.0` awkward, export sorted

@@ -46,6 +46,7 @@ from fpl26_agent.features.cross_group import (
     CROSS_GROUP_MAX_DIAGNOSTIC_NET_SAMPLES_DEFAULT,
     CROSS_GROUP_MAX_SHARED_NETS_DEFAULT,
     CrossGroupContextConfig,
+    build_cross_group_context,
 )
 from fpl26_agent.features.evidence_flags import (
     DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_SCHEMA_VERSION,
@@ -86,8 +87,20 @@ from fpl26_agent.features.rapidwright_mapping import (
     RW_ROUTE_PRESSURE_WINDOW_WIDTH_TILES_DEFAULT,
     RW_FANOUT_DIAGNOSTIC_EMIT_LIMIT_DEFAULT,
     RW_CLB_HEADROOM_EXPANSION_TILES_DEFAULT,
+    PATH_GROUP_PREDICATE_CROSS_GROUP_CONTEXT_ARTIFACT,
+    PATH_GROUP_PREDICATE_CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT,
+    PATH_GROUP_PREDICATE_ENRICHMENT_ARTIFACT,
+    PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_ARTIFACT,
+    PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_SCHEMA,
+    PATH_GROUP_PREDICATE_MAPPING_REPORT_ARTIFACT,
+    build_path_group_predicate_cross_group_snapshot,
+    build_path_group_predicate_mapping_payload,
+    validate_path_group_predicate_enrichment_report,
 )
 from fpl26_agent.features.path_group_branch_extraction import (
+    ALLOWED_UNRESOLVED_REASONS,
+    BRANCH_STATUS_RESOLVED,
+    BRANCH_STATUS_UNRESOLVED,
     PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT,
     PATH_GROUP_BRANCH_EXTRACTION_SCHEMA,
     PathGroupBranchExtractionReport,
@@ -100,10 +113,18 @@ from fpl26_agent.features.path_group_anchor_resolution import (
     resolve_branch_anchor_emit_throughs,
 )
 from fpl26_agent.features.path_group_creation import (
+    ADMISSION_REASON_LOW_AMBIGUITY_VIVADO_OBJECT_OVERLAP,
+    BRANCH_OVERLAP_STATUS_LOW_AMBIGUITY_VIVADO_OBJECT,
+    GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER,
+    GROUP_KIND_EXACT_SEED_BOUNDARY,
+    LOW_AMBIGUITY_VIVADO_OBJECT_FALLBACK_SOURCE,
+    MAX_GROUP_WIDTH,
+    N_GROUPS,
     PATH_GROUP_BRANCH_CLUSTERING_SCHEMA,
     PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT,
     PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA,
     PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT,
+    RAPIDWRIGHT_BRANCH_ANCHOR_SOURCE,
     PathGroupBranchClustering,
     build_branch_based_path_groups,
     build_path_groups_with_object_fallback,
@@ -129,8 +150,16 @@ from fpl26_agent.features.vivado_timing import (
     export_path_group_seed_pool,
 )
 from fpl26_agent.features.vivado_path_groups import (
+    GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT,
+    GENERATED_PATH_GROUP_RESOLUTION_SCHEMA,
+    GENERATED_PATH_GROUP_TCL_ARTIFACT,
+    GENERATED_PATH_GROUP_TCL_SCHEMA,
     VIVADO_PATH_GROUP_VALIDATION_SCHEMA,
+    GeneratedPathGroupResolutionExport,
+    GeneratedPathGroupTclExport,
     VivadoPathGroupValidationExport,
+    cheap_resolve_generated_path_groups,
+    render_generated_path_groups_tcl,
 )
 from fpl26_agent.resources import resolve_resource_plan
 from fpl26_agent.recipes.base import validate_recipe_provenance
@@ -154,6 +183,15 @@ from fpl26_agent.validation.promotion_gate import (
 DEFAULT_OUTPUT_ROOT = TOOL_DIR / "outputs"
 DEFAULT_WORK_ROOT = TOOL_DIR / "_work"
 SUMMARY_FILENAME = "feature_extraction_benchmark_summary.json"
+PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_SCHEMA = (
+    "path_group_seed_clustering_checkpoint_v1"
+)
+PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT = (
+    "path_group_seed_clustering_checkpoint.json"
+)
+PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_SOURCE = (
+    "Prompt 8 seed-path clustering benchmark checkpoint"
+)
 
 
 class FeatureExtractionBenchmarkError(RuntimeError):
@@ -527,6 +565,34 @@ class _TimelineRwWorker:
             result_details=_rw_enrichment_result_details,
         )
 
+    def enrich_path_group_predicates(self, **kwargs: Any) -> Any:
+        path_group_clustering = kwargs.get("path_group_clustering")
+        group_count = None
+        if hasattr(path_group_clustering, "groups"):
+            group_count = len(getattr(path_group_clustering, "groups"))
+        elif isinstance(path_group_clustering, Mapping):
+            groups = path_group_clustering.get("groups")
+            group_count = len(groups) if isinstance(groups, list) else None
+        details = {
+            "mapping_only": kwargs.get("mapping_only", True),
+            "high_fanout_min": kwargs.get("high_fanout_min"),
+            "predicate_group_count": group_count,
+            "vivado_congestion_summary_present": isinstance(
+                kwargs.get("vivado_congestion_summary"),
+                Mapping,
+            ),
+            "checkpoint_sha256_prefix": _checkpoint_sha256_prefix(
+                kwargs.get("checkpoint")
+            ),
+        }
+        return _timed_callable(
+            self._timeline,
+            "rapidwright.enrich_path_group_predicates",
+            lambda: self._inner.enrich_path_group_predicates(**kwargs),
+            details=details,
+            result_details=_rw_enrichment_result_details,
+        )
+
 
 def _timed_callable(
     timeline: _FeatureExtractionTimelineLogger,
@@ -705,6 +771,58 @@ def _path_group_branch_clustering_result_details(result: Any) -> dict[str, Any]:
         "object_fallback_clustered_group_count": fallback.get(
             "clustered_group_count"
         ),
+    }
+
+
+def _generated_path_group_tcl_result_details(result: Any) -> dict[str, Any]:
+    payload = result.to_dict() if hasattr(result, "to_dict") else result
+    if not isinstance(payload, Mapping):
+        return {}
+    return {
+        "status": payload.get("status"),
+        "group_count": payload.get("group_count"),
+        "source_group_schema": payload.get("source_group_schema"),
+    }
+
+
+def _generated_path_group_resolution_result_details(result: Any) -> dict[str, Any]:
+    payload = result.to_dict() if hasattr(result, "to_dict") else result
+    if not isinstance(payload, Mapping):
+        return {}
+    groups = payload.get("groups", [])
+    ok_count = 0
+    failed_count = 0
+    if isinstance(groups, list):
+        ok_count = sum(1 for group in groups if group.get("status") == "ok")
+        failed_count = sum(1 for group in groups if group.get("status") != "ok")
+    return {
+        "status": payload.get("status"),
+        "group_count": payload.get("group_count"),
+        "ok_group_count": ok_count,
+        "failed_group_count": failed_count,
+        "max_group_width": payload.get("max_group_width"),
+    }
+
+
+def _path_group_seed_clustering_checkpoint_result_details(
+    result: Any,
+) -> dict[str, Any]:
+    payload = result.to_dict() if hasattr(result, "to_dict") else result
+    if not isinstance(payload, Mapping):
+        return {}
+    branch_counts = payload.get("branch_status_counts", {})
+    if not isinstance(branch_counts, Mapping):
+        branch_counts = {}
+    return {
+        "status": payload.get("status"),
+        "failing_seed_count": payload.get("failing_seed_count"),
+        "generated_group_count": payload.get("generated_group_count"),
+        "pg_auto_0_contains_absolute_worst": payload.get(
+            "pg_auto_0_contains_absolute_worst"
+        ),
+        "branch_resolved_count": branch_counts.get(BRANCH_STATUS_RESOLVED),
+        "branch_unresolved_count": branch_counts.get(BRANCH_STATUS_UNRESOLVED),
+        "tcl_resolution_status": payload.get("tcl_resolution_status"),
     }
 
 
@@ -1151,6 +1269,33 @@ def build_arg_parser() -> argparse.ArgumentParser:
         ),
     )
     parser.add_argument(
+        "--exercise-path-group-tcl-resolution",
+        action="store_true",
+        help=(
+            "Render generated Tcl for the new path-group predicates, cheap-resolve "
+            "the referenced Vivado objects, and write path_group_generated_tcl.json "
+            "plus path_group_tcl_resolution.json."
+        ),
+    )
+    parser.add_argument(
+        "--exercise-path-group-seed-clustering-checkpoint",
+        action="store_true",
+        help=(
+            "Run the full new failing-seed path-group creation pipeline once, "
+            "validate aggregate invariants, and write "
+            "path_group_seed_clustering_checkpoint.json."
+        ),
+    )
+    parser.add_argument(
+        "--exercise-path-group-predicate-enrichment",
+        action="store_true",
+        help=(
+            "Run the new path-group predicate RapidWright mapping/enrichment "
+            "smoke and write predicate mapping, enrichment, and cross-group "
+            "context artifacts."
+        ),
+    )
+    parser.add_argument(
         "--path-group-seed-pool-size",
         type=int,
         default=PATH_GROUP_SEED_POOL_SIZE_DEFAULT,
@@ -1439,10 +1584,26 @@ def run_benchmark(args: argparse.Namespace) -> int:
     if args.high_fanout_min is not None and args.high_fanout_min < 0:
         raise ValueError("--high-fanout-min must be non-negative when provided")
     extraction_limit_metadata = _benchmark_limit_metadata(args)
+    predicate_enrichment_enabled = bool(
+        args.exercise_path_group_predicate_enrichment
+    )
+    seed_clustering_checkpoint_enabled = bool(
+        args.exercise_path_group_seed_clustering_checkpoint
+        or predicate_enrichment_enabled
+    )
+    tcl_resolution_enabled = bool(
+        args.exercise_path_group_tcl_resolution
+        or seed_clustering_checkpoint_enabled
+    )
+    object_fallback_enabled = bool(
+        args.exercise_path_group_object_fallback or tcl_resolution_enabled
+    )
+    branch_clustering_enabled = bool(
+        args.exercise_path_group_branch_clustering or object_fallback_enabled
+    )
     anchor_resolution_enabled = bool(
         args.exercise_path_group_anchor_resolution
-        or args.exercise_path_group_branch_clustering
-        or args.exercise_path_group_object_fallback
+        or branch_clustering_enabled
     )
     branch_extraction_enabled = bool(
         args.exercise_path_group_branch_extraction
@@ -1498,12 +1659,13 @@ def run_benchmark(args: argparse.Namespace) -> int:
         "exercise_path_group_seed_pool_export": seed_pool_export_enabled,
         "exercise_path_group_branch_extraction": branch_extraction_enabled,
         "exercise_path_group_anchor_resolution": anchor_resolution_enabled,
-        "exercise_path_group_branch_clustering": bool(
-            args.exercise_path_group_branch_clustering
+        "exercise_path_group_branch_clustering": branch_clustering_enabled,
+        "exercise_path_group_object_fallback": object_fallback_enabled,
+        "exercise_path_group_tcl_resolution": tcl_resolution_enabled,
+        "exercise_path_group_seed_clustering_checkpoint": (
+            seed_clustering_checkpoint_enabled
         ),
-        "exercise_path_group_object_fallback": bool(
-            args.exercise_path_group_object_fallback
-        ),
+        "exercise_path_group_predicate_enrichment": predicate_enrichment_enabled,
         "physopt_action": args.physopt_action,
         "feature_extraction_limits": extraction_limit_metadata,
         "timing_export": {
@@ -1543,15 +1705,41 @@ def run_benchmark(args: argparse.Namespace) -> int:
             "schema_or_contract_version": PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA,
         },
         "path_group_branch_clustering": {
-            "enabled": bool(args.exercise_path_group_branch_clustering),
+            "enabled": branch_clustering_enabled,
             "artifact": PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT,
             "schema_or_contract_version": PATH_GROUP_BRANCH_CLUSTERING_SCHEMA,
         },
         "path_group_object_fallback": {
-            "enabled": bool(args.exercise_path_group_object_fallback),
+            "enabled": object_fallback_enabled,
             "artifact": PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT,
             "schema_or_contract_version": (
                 PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA
+            ),
+        },
+        "path_group_tcl_resolution": {
+            "enabled": tcl_resolution_enabled,
+            "generated_tcl_artifact": GENERATED_PATH_GROUP_TCL_ARTIFACT,
+            "generated_tcl_schema": GENERATED_PATH_GROUP_TCL_SCHEMA,
+            "resolution_artifact": GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT,
+            "resolution_schema": GENERATED_PATH_GROUP_RESOLUTION_SCHEMA,
+        },
+        "path_group_seed_clustering_checkpoint": {
+            "enabled": seed_clustering_checkpoint_enabled,
+            "artifact": PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT,
+            "schema_or_contract_version": (
+                PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_SCHEMA
+            ),
+        },
+        "path_group_predicate_enrichment": {
+            "enabled": predicate_enrichment_enabled,
+            "mapping_payload_artifact": PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_ARTIFACT,
+            "mapping_report_artifact": PATH_GROUP_PREDICATE_MAPPING_REPORT_ARTIFACT,
+            "enrichment_artifact": PATH_GROUP_PREDICATE_ENRICHMENT_ARTIFACT,
+            "cross_group_context_artifact": (
+                PATH_GROUP_PREDICATE_CROSS_GROUP_CONTEXT_ARTIFACT
+            ),
+            "cross_group_context_diagnostics_artifact": (
+                PATH_GROUP_PREDICATE_CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT
             ),
         },
         "derived_evidence_flags": {
@@ -1720,11 +1908,27 @@ def run_one_case(
     timeline_md = logs_dir / "timeline.md"
     scratch_root = case_work_dir / "scratch"
     official_output = case_output_dir / "official_output.dcp"
+    predicate_enrichment_enabled = bool(
+        args.exercise_path_group_predicate_enrichment
+    )
+    seed_clustering_checkpoint_enabled = bool(
+        args.exercise_path_group_seed_clustering_checkpoint
+        or predicate_enrichment_enabled
+    )
+    tcl_resolution_enabled = bool(
+        args.exercise_path_group_tcl_resolution
+        or seed_clustering_checkpoint_enabled
+    )
+    object_fallback_enabled = bool(
+        args.exercise_path_group_object_fallback or tcl_resolution_enabled
+    )
+    branch_clustering_enabled = bool(
+        args.exercise_path_group_branch_clustering or object_fallback_enabled
+    )
     branch_extraction_enabled = bool(
         args.exercise_path_group_branch_extraction
         or args.exercise_path_group_anchor_resolution
-        or args.exercise_path_group_branch_clustering
-        or args.exercise_path_group_object_fallback
+        or branch_clustering_enabled
     )
     seed_pool_export_enabled = bool(
         args.exercise_path_group_seed_pool_export
@@ -1792,20 +1996,39 @@ def run_one_case(
         )
     if (
         args.exercise_path_group_anchor_resolution
-        or args.exercise_path_group_branch_clustering
-        or args.exercise_path_group_object_fallback
+        or branch_clustering_enabled
     ):
         extra_artifact_paths[PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT] = (
             artifacts_dir / PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT
         )
-    if args.exercise_path_group_branch_clustering:
+    if branch_clustering_enabled:
         extra_artifact_paths[PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT] = (
             artifacts_dir / PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT
         )
-    if args.exercise_path_group_object_fallback:
+    if object_fallback_enabled:
         extra_artifact_paths[PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT] = (
             artifacts_dir / PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT
         )
+    if tcl_resolution_enabled:
+        extra_artifact_paths[GENERATED_PATH_GROUP_TCL_ARTIFACT] = (
+            artifacts_dir / GENERATED_PATH_GROUP_TCL_ARTIFACT
+        )
+        extra_artifact_paths[GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT] = (
+            artifacts_dir / GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT
+        )
+    if seed_clustering_checkpoint_enabled:
+        extra_artifact_paths[PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT] = (
+            artifacts_dir / PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT
+        )
+    if predicate_enrichment_enabled:
+        for artifact_name in (
+            PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_ARTIFACT,
+            PATH_GROUP_PREDICATE_MAPPING_REPORT_ARTIFACT,
+            PATH_GROUP_PREDICATE_ENRICHMENT_ARTIFACT,
+            PATH_GROUP_PREDICATE_CROSS_GROUP_CONTEXT_ARTIFACT,
+            PATH_GROUP_PREDICATE_CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT,
+        ):
+            extra_artifact_paths[artifact_name] = artifacts_dir / artifact_name
     producer_statuses = _producer_statuses()
     _timed_callable(
         timeline,
@@ -1888,6 +2111,13 @@ def run_one_case(
     path_group_anchor_resolution: PathGroupBranchAnchorResolution | None = None
     path_group_branch_clustering: PathGroupBranchClustering | None = None
     path_group_object_fallback_clustering: PathGroupBranchClustering | None = None
+    path_group_generated_tcl: GeneratedPathGroupTclExport | None = None
+    path_group_tcl_resolution: GeneratedPathGroupResolutionExport | None = None
+    path_group_seed_clustering_checkpoint: dict[str, Any] | None = None
+    path_group_predicate_mapping_payload: dict[str, Any] | None = None
+    path_group_predicate_enrichment_report: dict[str, Any] | None = None
+    path_group_predicate_cross_group_context: dict[str, Any] | None = None
+    path_group_predicate_cross_group_diagnostics: dict[str, Any] | None = None
 
     try:
         operation = "initialize_official_checkpoint"
@@ -2004,7 +2234,15 @@ def run_one_case(
                 emit_start=False,
             )
 
-        if branch_extraction_enabled:
+        seed_pool_has_failing_paths = (
+            path_group_seed_pool_export is not None
+            and len(path_group_seed_pool_export.paths) > 0
+        )
+        skip_checkpoint_downstream_for_empty_seed_pool = (
+            seed_clustering_checkpoint_enabled and not seed_pool_has_failing_paths
+        )
+
+        if branch_extraction_enabled and not skip_checkpoint_downstream_for_empty_seed_pool:
             if path_group_seed_pool_export is None:
                 raise FeatureExtractionBenchmarkError(
                     "Path-group branch extraction requires a seed-pool export"
@@ -2049,9 +2287,8 @@ def run_one_case(
 
         if (
             args.exercise_path_group_anchor_resolution
-            or args.exercise_path_group_branch_clustering
-            or args.exercise_path_group_object_fallback
-        ):
+            or branch_clustering_enabled
+        ) and not skip_checkpoint_downstream_for_empty_seed_pool:
             if path_group_seed_pool_export is None:
                 raise FeatureExtractionBenchmarkError(
                     "Path-group anchor resolution requires a seed-pool export"
@@ -2093,7 +2330,7 @@ def run_one_case(
                 emit_start=False,
             )
 
-        if args.exercise_path_group_branch_clustering:
+        if branch_clustering_enabled and not skip_checkpoint_downstream_for_empty_seed_pool:
             if path_group_seed_pool_export is None:
                 raise FeatureExtractionBenchmarkError(
                     "Path-group branch clustering requires a seed-pool export"
@@ -2134,7 +2371,7 @@ def run_one_case(
                 emit_start=False,
             )
 
-        if args.exercise_path_group_object_fallback:
+        if object_fallback_enabled and not skip_checkpoint_downstream_for_empty_seed_pool:
             if path_group_seed_pool_export is None:
                 raise FeatureExtractionBenchmarkError(
                     "Path-group object fallback requires a seed-pool export"
@@ -2173,6 +2410,74 @@ def run_one_case(
                     "path": str(
                         extra_artifact_paths[
                             PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT
+                        ]
+                    ),
+                },
+                emit_start=False,
+            )
+
+        if tcl_resolution_enabled and not skip_checkpoint_downstream_for_empty_seed_pool:
+            if path_group_object_fallback_clustering is None:
+                raise FeatureExtractionBenchmarkError(
+                    "Path-group Tcl resolution requires object-fallback groups"
+                )
+            operation = "render_generated_path_group_tcl"
+            path_group_generated_tcl = _timed_callable(
+                timeline,
+                "render_generated_path_group_tcl",
+                lambda: render_generated_path_groups_tcl(
+                    path_group_object_fallback_clustering,
+                ),
+                details={
+                    "source_group_schema": (
+                        path_group_object_fallback_clustering.to_dict().get(
+                            "schema_version"
+                        )
+                    ),
+                },
+                result_details=_generated_path_group_tcl_result_details,
+            )
+            _timed_callable(
+                timeline,
+                "artifact.write",
+                lambda: write_json_atomic(
+                    extra_artifact_paths[GENERATED_PATH_GROUP_TCL_ARTIFACT],
+                    path_group_generated_tcl.to_dict(),
+                ),
+                details={
+                    "artifact_name": GENERATED_PATH_GROUP_TCL_ARTIFACT,
+                    "path": str(
+                        extra_artifact_paths[GENERATED_PATH_GROUP_TCL_ARTIFACT]
+                    ),
+                },
+                emit_start=False,
+            )
+
+            operation = "resolve_generated_path_group_tcl"
+            path_group_tcl_resolution = _timed_callable(
+                timeline,
+                "resolve_generated_path_group_tcl",
+                lambda: cheap_resolve_generated_path_groups(
+                    vivado,
+                    path_group_generated_tcl,
+                ),
+                details={
+                    "group_count": path_group_generated_tcl.group_count,
+                },
+                result_details=_generated_path_group_resolution_result_details,
+            )
+            _timed_callable(
+                timeline,
+                "artifact.write",
+                lambda: write_json_atomic(
+                    extra_artifact_paths[GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT],
+                    path_group_tcl_resolution.to_dict(),
+                ),
+                details={
+                    "artifact_name": GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT,
+                    "path": str(
+                        extra_artifact_paths[
+                            GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT
                         ]
                     ),
                 },
@@ -2300,6 +2605,431 @@ def run_one_case(
             derived_evidence_flags_diagnostics=derived_evidence_flags_diagnostics,
             top_k=args.top_k_candidate_groups,
         )
+        if seed_clustering_checkpoint_enabled:
+            operation = "path_group_seed_clustering_checkpoint"
+            checkpoint_artifact_paths = {
+                PATH_GROUP_SEED_POOL_ARTIFACT: extra_artifact_paths.get(
+                    PATH_GROUP_SEED_POOL_ARTIFACT
+                ),
+                PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT: extra_artifact_paths.get(
+                    PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT
+                ),
+                PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT: extra_artifact_paths.get(
+                    PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT
+                ),
+                PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT: extra_artifact_paths.get(
+                    PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT
+                ),
+                PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT: (
+                    extra_artifact_paths.get(PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT)
+                ),
+                GENERATED_PATH_GROUP_TCL_ARTIFACT: extra_artifact_paths.get(
+                    GENERATED_PATH_GROUP_TCL_ARTIFACT
+                ),
+                GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT: extra_artifact_paths.get(
+                    GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT
+                ),
+                PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT: (
+                    extra_artifact_paths.get(
+                        PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT
+                    )
+                ),
+            }
+            old_production_artifact_paths = {
+                contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT: artifact_paths[
+                    contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT
+                ],
+                contracts.VIVADO_CRITICAL_PATHS_ARTIFACT: artifact_paths[
+                    contracts.VIVADO_CRITICAL_PATHS_ARTIFACT
+                ],
+                contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT: artifact_paths[
+                    contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT
+                ],
+                contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT: artifact_paths[
+                    contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT
+                ],
+                contracts.FINAL_FEATURE_MATRIX_ARTIFACT: artifact_paths[
+                    contracts.FINAL_FEATURE_MATRIX_ARTIFACT
+                ],
+            }
+            path_group_seed_clustering_checkpoint = _timed_callable(
+                timeline,
+                "path_group_seed_clustering_checkpoint",
+                lambda: build_path_group_seed_clustering_checkpoint(
+                    target_clock=config.contest_clock,
+                    seed_pool_export=path_group_seed_pool_export,
+                    branch_extraction_report=path_group_branch_extraction_report,
+                    anchor_resolution=path_group_anchor_resolution,
+                    branch_clustering=path_group_branch_clustering,
+                    object_fallback_clustering=path_group_object_fallback_clustering,
+                    generated_tcl=path_group_generated_tcl,
+                    tcl_resolution=path_group_tcl_resolution,
+                    requested_group_count=N_GROUPS,
+                    max_group_width=MAX_GROUP_WIDTH,
+                    artifact_paths=checkpoint_artifact_paths,
+                    old_production_artifact_paths=old_production_artifact_paths,
+                    timeline_operation_names=[
+                        event.get("event_type")
+                        for event in timeline.events
+                        if isinstance(event.get("event_type"), str)
+                    ],
+                ),
+                details={
+                    "seed_pool_present": path_group_seed_pool_export is not None,
+                    "generated_tcl_present": path_group_generated_tcl is not None,
+                    "tcl_resolution_present": path_group_tcl_resolution is not None,
+                },
+                result_details=_path_group_seed_clustering_checkpoint_result_details,
+            )
+            _timed_callable(
+                timeline,
+                "artifact.write",
+                lambda: write_json_atomic(
+                    extra_artifact_paths[
+                        PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT
+                    ],
+                    path_group_seed_clustering_checkpoint,
+                ),
+                details={
+                    "artifact_name": PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT,
+                    "path": str(
+                        extra_artifact_paths[
+                            PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT
+                        ]
+                    ),
+                },
+                emit_start=False,
+            )
+            if path_group_seed_clustering_checkpoint.get("status") == "failed":
+                raise FeatureExtractionBenchmarkError(
+                    "Path-group seed clustering checkpoint invariant validation failed"
+                )
+        if predicate_enrichment_enabled:
+            if skip_checkpoint_downstream_for_empty_seed_pool:
+                path_group_predicate_mapping_payload = {
+                    "schema_version": PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_SCHEMA,
+                    "status": "no_failing_seed_paths",
+                    "target_clock": config.contest_clock,
+                    "candidate_group_count": 0,
+                    "candidate_groups": [],
+                }
+                path_group_predicate_enrichment_report = {
+                    "schema_version": RAPIDWRIGHT_ENRICHMENT_SCHEMA,
+                    "status": "skipped_no_failing_seed_paths",
+                    "candidate_group_count": 0,
+                    "candidate_groups": [],
+                }
+                path_group_predicate_cross_group_context = {
+                    "reference_group_id": None,
+                    "relationships": [],
+                    "status": "skipped_no_failing_seed_paths",
+                }
+                path_group_predicate_cross_group_diagnostics = {
+                    "schema_version": CROSS_GROUP_CONTEXT_DIAGNOSTICS_SCHEMA_VERSION,
+                    "status": "skipped_no_failing_seed_paths",
+                    "groups": [],
+                    "relationships": [],
+                }
+            else:
+                if path_group_seed_pool_export is None:
+                    raise FeatureExtractionBenchmarkError(
+                        "Predicate enrichment requires a path-group seed-pool export"
+                    )
+                if path_group_object_fallback_clustering is None:
+                    raise FeatureExtractionBenchmarkError(
+                        "Predicate enrichment requires generated path-group predicates"
+                    )
+                if path_group_generated_tcl is None:
+                    raise FeatureExtractionBenchmarkError(
+                        "Predicate enrichment requires generated Tcl metadata"
+                    )
+                operation = "enrich_path_group_predicates"
+                path_group_predicate_mapping_payload = _timed_callable(
+                    timeline,
+                    "build_path_group_predicate_mapping_payload",
+                    lambda: build_path_group_predicate_mapping_payload(
+                        checkpoint=reload_provenance.checkpoint,
+                        seed_pool_export=path_group_seed_pool_export,
+                        path_group_clustering=path_group_object_fallback_clustering,
+                        generated_tcl=path_group_generated_tcl,
+                        mapping_only=False,
+                        high_fanout_min=extraction_config.high_fanout_min,
+                        vivado_congestion_summary=global_context_payload.get(
+                            "vivado_congestion_summary"
+                        ),
+                        rw_mapping_max_representative_paths_per_group=(
+                            extraction_config.rw_mapping_max_representative_paths_per_group
+                        ),
+                        rw_mapping_max_ordered_pins_per_group=(
+                            extraction_config.rw_mapping_max_ordered_pins_per_group
+                        ),
+                        rw_mapping_max_ordered_cells_per_group=(
+                            extraction_config.rw_mapping_max_ordered_cells_per_group
+                        ),
+                        rw_mapping_max_ordered_nets_per_group=(
+                            extraction_config.rw_mapping_max_ordered_nets_per_group
+                        ),
+                        rw_mapping_max_route_branch_observations_per_group=(
+                            extraction_config.rw_mapping_max_route_branch_observations_per_group
+                        ),
+                        rw_route_branch_candidate_evaluation_limit=(
+                            extraction_config.rw_route_branch_candidate_evaluation_limit
+                        ),
+                        rw_max_emitted_route_branches_per_group=(
+                            extraction_config.rw_max_emitted_route_branches_per_group
+                        ),
+                        rw_route_branch_diagnostic_emit_limit=(
+                            extraction_config.rw_route_branch_diagnostic_emit_limit
+                        ),
+                        rw_max_net_pips_for_branch_geometry=(
+                            extraction_config.rw_max_net_pips_for_branch_geometry
+                        ),
+                        rw_max_branch_walk_pips=(
+                            extraction_config.rw_max_branch_walk_pips
+                        ),
+                        rw_hot_net_evaluation_limit=(
+                            extraction_config.rw_hot_net_evaluation_limit
+                        ),
+                        rw_max_emitted_hot_nets_per_group=(
+                            extraction_config.rw_max_emitted_hot_nets_per_group
+                        ),
+                        rw_max_hot_net_sink_pins=(
+                            extraction_config.rw_max_hot_net_sink_pins
+                        ),
+                        rw_fanout_diagnostic_emit_limit=(
+                            extraction_config.rw_fanout_diagnostic_emit_limit
+                        ),
+                        rw_route_pressure_window_width_tiles=(
+                            extraction_config.rw_route_pressure_window_width_tiles
+                        ),
+                        rw_route_pressure_window_height_tiles=(
+                            extraction_config.rw_route_pressure_window_height_tiles
+                        ),
+                        rw_max_route_pressure_regions=(
+                            extraction_config.rw_max_route_pressure_regions
+                        ),
+                        rw_max_overlap_regions_per_group=(
+                            extraction_config.rw_max_overlap_regions_per_group
+                        ),
+                        rw_clb_headroom_expansion_tiles=(
+                            extraction_config.rw_clb_headroom_expansion_tiles
+                        ),
+                    ),
+                    details={
+                        "predicate_group_count": (
+                            path_group_object_fallback_clustering.generated_groups
+                        )
+                    },
+                    result_details=lambda payload: {
+                        "candidate_group_count": payload.get("candidate_group_count"),
+                        "mapping_only": payload.get("mapping_only"),
+                    },
+                )
+                _timed_callable(
+                    timeline,
+                    "artifact.write",
+                    lambda: write_json_atomic(
+                        extra_artifact_paths[
+                            PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_ARTIFACT
+                        ],
+                        path_group_predicate_mapping_payload,
+                    ),
+                    details={
+                        "artifact_name": PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_ARTIFACT,
+                        "path": str(
+                            extra_artifact_paths[
+                                PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_ARTIFACT
+                            ]
+                        ),
+                    },
+                    emit_start=False,
+                )
+                response = _timed_callable(
+                    timeline,
+                    "enrich_path_group_predicates",
+                    lambda: rw_worker.enrich_path_group_predicates(
+                        checkpoint=reload_provenance.checkpoint,
+                        seed_pool_export=path_group_seed_pool_export,
+                        path_group_clustering=path_group_object_fallback_clustering,
+                        generated_tcl=path_group_generated_tcl,
+                        mapping_only=False,
+                        high_fanout_min=extraction_config.high_fanout_min,
+                        vivado_congestion_summary=global_context_payload.get(
+                            "vivado_congestion_summary"
+                        ),
+                        rw_mapping_max_representative_paths_per_group=(
+                            extraction_config.rw_mapping_max_representative_paths_per_group
+                        ),
+                        rw_mapping_max_ordered_pins_per_group=(
+                            extraction_config.rw_mapping_max_ordered_pins_per_group
+                        ),
+                        rw_mapping_max_ordered_cells_per_group=(
+                            extraction_config.rw_mapping_max_ordered_cells_per_group
+                        ),
+                        rw_mapping_max_ordered_nets_per_group=(
+                            extraction_config.rw_mapping_max_ordered_nets_per_group
+                        ),
+                        rw_mapping_max_route_branch_observations_per_group=(
+                            extraction_config.rw_mapping_max_route_branch_observations_per_group
+                        ),
+                        rw_route_branch_candidate_evaluation_limit=(
+                            extraction_config.rw_route_branch_candidate_evaluation_limit
+                        ),
+                        rw_max_emitted_route_branches_per_group=(
+                            extraction_config.rw_max_emitted_route_branches_per_group
+                        ),
+                        rw_route_branch_diagnostic_emit_limit=(
+                            extraction_config.rw_route_branch_diagnostic_emit_limit
+                        ),
+                        rw_max_net_pips_for_branch_geometry=(
+                            extraction_config.rw_max_net_pips_for_branch_geometry
+                        ),
+                        rw_max_branch_walk_pips=(
+                            extraction_config.rw_max_branch_walk_pips
+                        ),
+                        rw_hot_net_evaluation_limit=(
+                            extraction_config.rw_hot_net_evaluation_limit
+                        ),
+                        rw_max_emitted_hot_nets_per_group=(
+                            extraction_config.rw_max_emitted_hot_nets_per_group
+                        ),
+                        rw_max_hot_net_sink_pins=(
+                            extraction_config.rw_max_hot_net_sink_pins
+                        ),
+                        rw_fanout_diagnostic_emit_limit=(
+                            extraction_config.rw_fanout_diagnostic_emit_limit
+                        ),
+                        rw_route_pressure_window_width_tiles=(
+                            extraction_config.rw_route_pressure_window_width_tiles
+                        ),
+                        rw_route_pressure_window_height_tiles=(
+                            extraction_config.rw_route_pressure_window_height_tiles
+                        ),
+                        rw_max_route_pressure_regions=(
+                            extraction_config.rw_max_route_pressure_regions
+                        ),
+                        rw_max_overlap_regions_per_group=(
+                            extraction_config.rw_max_overlap_regions_per_group
+                        ),
+                        rw_clb_headroom_expansion_tiles=(
+                            extraction_config.rw_clb_headroom_expansion_tiles
+                        ),
+                    ),
+                    details={
+                        "predicate_group_count": (
+                            path_group_predicate_mapping_payload.get(
+                                "candidate_group_count"
+                            )
+                        )
+                    },
+                    result_details=_rw_enrichment_result_details,
+                )
+                path_group_predicate_enrichment_report = dict(response.result)
+                validate_path_group_predicate_enrichment_report(
+                    path_group_predicate_enrichment_report,
+                    checkpoint=reload_provenance.checkpoint,
+                    predicate_mapping_payload=path_group_predicate_mapping_payload,
+                )
+                _timed_callable(
+                    timeline,
+                    "artifact.write",
+                    lambda: write_json_atomic(
+                        extra_artifact_paths[
+                            PATH_GROUP_PREDICATE_MAPPING_REPORT_ARTIFACT
+                        ],
+                        path_group_predicate_enrichment_report.get("mapping_report", {}),
+                    ),
+                    details={
+                        "artifact_name": PATH_GROUP_PREDICATE_MAPPING_REPORT_ARTIFACT,
+                        "path": str(
+                            extra_artifact_paths[
+                                PATH_GROUP_PREDICATE_MAPPING_REPORT_ARTIFACT
+                            ]
+                        ),
+                    },
+                    emit_start=False,
+                )
+                _timed_callable(
+                    timeline,
+                    "artifact.write",
+                    lambda: write_json_atomic(
+                        extra_artifact_paths[PATH_GROUP_PREDICATE_ENRICHMENT_ARTIFACT],
+                        path_group_predicate_enrichment_report,
+                    ),
+                    details={
+                        "artifact_name": PATH_GROUP_PREDICATE_ENRICHMENT_ARTIFACT,
+                        "path": str(
+                            extra_artifact_paths[
+                                PATH_GROUP_PREDICATE_ENRICHMENT_ARTIFACT
+                            ]
+                        ),
+                    },
+                    emit_start=False,
+                )
+                predicate_snapshot = build_path_group_predicate_cross_group_snapshot(
+                    path_group_predicate_mapping_payload,
+                    path_group_predicate_enrichment_report,
+                )
+                cross_group_result = _timed_callable(
+                    timeline,
+                    "path_group_predicate_cross_group_context",
+                    lambda: build_cross_group_context(
+                        snapshot=predicate_snapshot,
+                        rapidwright_enrichment=path_group_predicate_enrichment_report,
+                        global_context=global_context_payload,
+                        config=CrossGroupContextConfig(
+                            max_shared_nets=CROSS_GROUP_MAX_SHARED_NETS_DEFAULT,
+                            max_diagnostic_net_samples=(
+                                CROSS_GROUP_MAX_DIAGNOSTIC_NET_SAMPLES_DEFAULT
+                            ),
+                        ),
+                    ),
+                    details={
+                        "predicate_group_count": len(
+                            predicate_snapshot.get("candidate_path_groups", [])
+                        )
+                    },
+                )
+                path_group_predicate_cross_group_context = dict(
+                    cross_group_result.cross_group_context
+                )
+                path_group_predicate_cross_group_diagnostics = dict(
+                    cross_group_result.diagnostics
+                )
+            predicate_mapping_report = (
+                path_group_predicate_enrichment_report.get("mapping_report", {})
+                if isinstance(path_group_predicate_enrichment_report, Mapping)
+                else {}
+            )
+            predicate_artifacts = {
+                PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_ARTIFACT: (
+                    path_group_predicate_mapping_payload
+                ),
+                PATH_GROUP_PREDICATE_MAPPING_REPORT_ARTIFACT: predicate_mapping_report,
+                PATH_GROUP_PREDICATE_ENRICHMENT_ARTIFACT: (
+                    path_group_predicate_enrichment_report
+                ),
+                PATH_GROUP_PREDICATE_CROSS_GROUP_CONTEXT_ARTIFACT: (
+                    path_group_predicate_cross_group_context
+                ),
+                PATH_GROUP_PREDICATE_CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT: (
+                    path_group_predicate_cross_group_diagnostics
+                ),
+            }
+            for artifact_name, artifact_payload in predicate_artifacts.items():
+                _timed_callable(
+                    timeline,
+                    "artifact.write",
+                    lambda path=extra_artifact_paths[artifact_name], payload=artifact_payload: write_json_atomic(
+                        path,
+                        payload,
+                    ),
+                    details={
+                        "artifact_name": artifact_name,
+                        "path": str(extra_artifact_paths[artifact_name]),
+                    },
+                    emit_start=False,
+                )
         if args.exercise_route_pressure_cache:
             operation = "exercise_route_pressure_cache"
             route_pressure_cache_smoke = _timed_callable(
@@ -2452,6 +3182,63 @@ def run_one_case(
                 )
             except Exception as artifact_exc:
                 failure["artifact_write_error"] = _exception_summary(artifact_exc)
+        if operation == "render_generated_path_group_tcl":
+            failed_artifact = _failed_artifact(
+                artifact_name=GENERATED_PATH_GROUP_TCL_ARTIFACT,
+                schema_or_contract_version=GENERATED_PATH_GROUP_TCL_SCHEMA,
+                producer="fpl26_agent.features.vivado_path_groups",
+                reason=(
+                    "Generated path-group Tcl rendering failed; no synthetic "
+                    "Tcl predicates emitted."
+                ),
+                error=_exception_summary(exc),
+            )
+            try:
+                write_json_atomic(
+                    extra_artifact_paths[GENERATED_PATH_GROUP_TCL_ARTIFACT],
+                    failed_artifact,
+                )
+            except Exception as artifact_exc:
+                failure["artifact_write_error"] = _exception_summary(artifact_exc)
+        if operation == "resolve_generated_path_group_tcl":
+            failed_artifact = _failed_artifact(
+                artifact_name=GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT,
+                schema_or_contract_version=GENERATED_PATH_GROUP_RESOLUTION_SCHEMA,
+                producer="fpl26_agent.features.vivado_path_groups",
+                reason=(
+                    "Generated path-group Tcl cheap resolution failed; no "
+                    "synthetic resolution proof emitted."
+                ),
+                error=_exception_summary(exc),
+            )
+            try:
+                write_json_atomic(
+                    extra_artifact_paths[GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT],
+                    failed_artifact,
+                )
+            except Exception as artifact_exc:
+                failure["artifact_write_error"] = _exception_summary(artifact_exc)
+        if operation == "path_group_seed_clustering_checkpoint":
+            checkpoint_path = extra_artifact_paths.get(
+                PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT
+            )
+            if checkpoint_path is not None and not checkpoint_path.exists():
+                failed_artifact = _failed_artifact(
+                    artifact_name=PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT,
+                    schema_or_contract_version=(
+                        PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_SCHEMA
+                    ),
+                    producer="tools.feature_extraction.feature_extraction_benchmark",
+                    reason=(
+                        "Path-group seed clustering checkpoint validation failed; "
+                        "aggregate invariants were not proven."
+                    ),
+                    error=_exception_summary(exc),
+                )
+                try:
+                    write_json_atomic(checkpoint_path, failed_artifact)
+                except Exception as artifact_exc:
+                    failure["artifact_write_error"] = _exception_summary(artifact_exc)
         if operation == "export_vivado_critical_paths":
             failed_artifact = _failed_artifact(
                 artifact_name=contracts.VIVADO_CRITICAL_PATHS_ARTIFACT,
@@ -2850,6 +3637,29 @@ def run_one_case(
         record["path_group_object_fallback"] = (
             _path_group_object_fallback_status(path_group_object_fallback_clustering)
         )
+    if path_group_generated_tcl is not None:
+        record["path_group_generated_tcl"] = _generated_path_group_tcl_status(
+            path_group_generated_tcl
+        )
+    if path_group_tcl_resolution is not None:
+        record["path_group_tcl_resolution"] = (
+            _generated_path_group_resolution_status(path_group_tcl_resolution)
+        )
+    if path_group_seed_clustering_checkpoint is not None:
+        record["path_group_seed_clustering_checkpoint"] = (
+            _path_group_seed_clustering_checkpoint_status(
+                path_group_seed_clustering_checkpoint
+            )
+        )
+    if path_group_predicate_mapping_payload is not None:
+        record["path_group_predicate_enrichment"] = (
+            _path_group_predicate_enrichment_status(
+                mapping_payload=path_group_predicate_mapping_payload,
+                enrichment_report=path_group_predicate_enrichment_report,
+                cross_group_context=path_group_predicate_cross_group_context,
+                artifact_paths=extra_artifact_paths,
+            )
+        )
     if physopt_integration_smoke is not None:
         record["physopt_integration_smoke"] = physopt_integration_smoke
     if route_pressure_cache_smoke is not None:
@@ -3234,6 +4044,829 @@ def _llm_feature_matrix_payload(feature_snapshot: Any) -> dict[str, Any]:
             feature_snapshot
         ),
     }
+
+
+def build_path_group_seed_clustering_checkpoint(
+    *,
+    target_clock: str | None,
+    seed_pool_export: Any,
+    branch_extraction_report: Any | None = None,
+    anchor_resolution: Any | None = None,
+    branch_clustering: Any | None = None,
+    object_fallback_clustering: Any | None = None,
+    generated_tcl: Any | None = None,
+    tcl_resolution: Any | None = None,
+    requested_group_count: int = N_GROUPS,
+    max_group_width: int = MAX_GROUP_WIDTH,
+    artifact_paths: Mapping[str, Any] | None = None,
+    old_production_artifact_paths: Mapping[str, Any] | None = None,
+    timeline_operation_names: list[str] | tuple[str, ...] = (),
+) -> dict[str, Any]:
+    checks: list[dict[str, str]] = []
+
+    def check(name: str, status: str, message: str) -> None:
+        if status not in {"pass", "fail", "warning", "skipped"}:
+            raise FeatureExtractionBenchmarkError(
+                f"invalid checkpoint status for {name}: {status}"
+            )
+        checks.append({"name": name, "status": status, "message": message})
+
+    seed_payload = _checkpoint_payload(seed_pool_export)
+    branch_payload = _checkpoint_optional_payload(branch_extraction_report)
+    anchor_payload = _checkpoint_optional_payload(anchor_resolution)
+    branch_cluster_payload = _checkpoint_optional_payload(branch_clustering)
+    group_payload = _checkpoint_optional_payload(object_fallback_clustering)
+    generated_tcl_payload = _checkpoint_optional_payload(generated_tcl)
+    tcl_resolution_payload = _checkpoint_optional_payload(tcl_resolution)
+
+    artifact_path_payload = _checkpoint_artifact_path_payload(artifact_paths)
+    if PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT in artifact_path_payload:
+        artifact_path_payload[PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT][
+            "exists"
+        ] = True
+    old_artifact_payload = _checkpoint_artifact_path_payload(
+        old_production_artifact_paths
+    )
+    old_production_artifacts_present = (
+        bool(old_artifact_payload)
+        and all(item["exists"] for item in old_artifact_payload.values())
+    )
+    if old_artifact_payload:
+        check(
+            "old_production_artifacts_present",
+            "pass" if old_production_artifacts_present else "fail",
+            "all old production exact-selector artifacts are present"
+            if old_production_artifacts_present
+            else "one or more old production artifacts are missing",
+        )
+    else:
+        check(
+            "old_production_artifacts_present",
+            "skipped",
+            "old production artifact paths were not supplied",
+        )
+
+    if seed_payload is None:
+        check("seed_pool_present", "fail", "seed-pool export is missing")
+        seed_paths: list[Mapping[str, Any]] = []
+        seed_query: Mapping[str, Any] = {}
+    else:
+        check("seed_pool_present", "pass", "seed-pool export is present")
+        seed_paths = _checkpoint_sequence(seed_payload.get("paths"), "paths")
+        seed_query = _checkpoint_mapping(seed_payload.get("query"), "query")
+
+    seed_ids: list[str] = []
+    seed_slack_by_id: dict[str, float] = {}
+    seed_rank_by_id: dict[str, int] = {}
+    seed_path_ids_are_unique = True
+    seed_paths_are_failing = True
+    for index, seed_path in enumerate(seed_paths):
+        rank = _checkpoint_int(seed_path.get("path_rank"), f"paths[{index}].path_rank")
+        slack = _checkpoint_float(
+            seed_path.get("slack_ns"),
+            f"paths[{index}].slack_ns",
+        )
+        path_id = f"seed_path_{rank:04d}"
+        if path_id in seed_slack_by_id:
+            seed_path_ids_are_unique = False
+        seed_ids.append(path_id)
+        seed_slack_by_id[path_id] = slack
+        seed_rank_by_id[path_id] = rank
+        if slack >= 0.0:
+            seed_paths_are_failing = False
+
+    check(
+        "seed_path_ids_unique",
+        "pass" if seed_path_ids_are_unique else "fail",
+        "seed path IDs are unique"
+        if seed_path_ids_are_unique
+        else "duplicate seed path IDs were derived from path ranks",
+    )
+    seed_pool_slack_order_preserved = _seed_pool_slack_order_preserved(seed_paths)
+    check(
+        "seed_pool_slack_order_preserved",
+        "pass" if seed_pool_slack_order_preserved else "fail",
+        "seed paths preserve rank and slack order"
+        if seed_pool_slack_order_preserved
+        else "seed paths are not sorted by rank/slack order",
+    )
+    check(
+        "seed_pool_contains_only_failing_paths",
+        "pass" if seed_paths_are_failing else "fail",
+        "all seed paths have negative slack"
+        if seed_paths_are_failing
+        else "seed pool includes non-failing paths",
+    )
+
+    failing_seed_count = len(seed_paths)
+    absolute_worst_seed_path_id = seed_ids[0] if seed_ids else None
+    if failing_seed_count == 0:
+        check(
+            "empty_seed_pool_has_no_groups",
+            "pass",
+            "empty failing seed pool may skip branch/group/Tcl steps",
+        )
+        if group_payload is not None and _checkpoint_sequence(
+            group_payload.get("groups"),
+            "groups",
+        ):
+            check(
+                "empty_seed_pool_generated_no_groups",
+                "fail",
+                "empty seed pool unexpectedly produced generated groups",
+            )
+        else:
+            check(
+                "empty_seed_pool_generated_no_groups",
+                "pass",
+                "empty seed pool produced no generated groups",
+            )
+    else:
+        check(
+            "non_empty_seed_pool",
+            "pass",
+            f"seed pool contains {failing_seed_count} failing seed paths",
+        )
+
+    groups = (
+        []
+        if group_payload is None
+        else _checkpoint_sequence(group_payload.get("groups"), "groups")
+    )
+    generated_group_count = (
+        _checkpoint_int(group_payload.get("generated_groups"), "generated_groups")
+        if group_payload is not None and "generated_groups" in group_payload
+        else len(groups)
+    )
+    final_requested_group_count = requested_group_count
+    group_payload_requested_count = (
+        _checkpoint_int(group_payload.get("requested_groups"), "requested_groups")
+        if group_payload is not None and "requested_groups" in group_payload
+        else requested_group_count
+    )
+    check(
+        "path_group_requested_count_matches_checkpoint",
+        "pass" if group_payload_requested_count == final_requested_group_count else "fail",
+        "path-group artifact requested count matches checkpoint cap"
+        if group_payload_requested_count == final_requested_group_count
+        else (
+            "path-group artifact requested count "
+            f"{group_payload_requested_count} does not match checkpoint cap "
+            f"{final_requested_group_count}"
+        ),
+    )
+    if failing_seed_count > 0:
+        check(
+            "path_group_artifact_present",
+            "pass" if group_payload is not None else "fail",
+            "object-fallback path-group artifact is present"
+            if group_payload is not None
+            else "object-fallback path-group artifact is missing",
+        )
+        check(
+            "generated_group_count_nonzero",
+            "pass" if generated_group_count > 0 else "fail",
+            "non-empty seed pool produced generated groups"
+            if generated_group_count > 0
+            else "non-empty seed pool produced no generated groups",
+        )
+    check(
+        "generated_group_count_within_requested",
+        "pass" if generated_group_count <= final_requested_group_count else "fail",
+        "generated group count is within requested group count"
+        if generated_group_count <= final_requested_group_count
+        else "generated group count exceeds requested group count",
+    )
+
+    pg_auto_0 = _checkpoint_group_by_name(groups, "PG_AUTO_0")
+    pg_auto_0_contains_absolute_worst = bool(
+        pg_auto_0
+        and absolute_worst_seed_path_id
+        and absolute_worst_seed_path_id
+        in _checkpoint_string_list(pg_auto_0.get("covered_seed_path_ids"))
+    )
+    if failing_seed_count > 0:
+        check(
+            "pg_auto_0_exists",
+            "pass" if pg_auto_0 is not None else "fail",
+            "PG_AUTO_0 exists" if pg_auto_0 is not None else "PG_AUTO_0 is missing",
+        )
+        check(
+            "pg_auto_0_contains_absolute_worst",
+            "pass" if pg_auto_0_contains_absolute_worst else "fail",
+            "PG_AUTO_0 contains the absolute worst seed path"
+            if pg_auto_0_contains_absolute_worst
+            else "PG_AUTO_0 does not cover the absolute worst seed path",
+        )
+    else:
+        check(
+            "pg_auto_0_contains_absolute_worst",
+            "skipped",
+            "empty seed pool has no absolute worst seed path",
+        )
+
+    group_check_summary = _checkpoint_validate_groups(
+        groups=groups,
+        seed_ids=set(seed_ids),
+        seed_slack_by_id=seed_slack_by_id,
+        requested_group_count=final_requested_group_count,
+        max_group_width=max_group_width,
+        generated_tcl_payload=generated_tcl_payload,
+        tcl_resolution_payload=tcl_resolution_payload,
+        check=check,
+    )
+
+    branch_status_counts: dict[str, int] = {}
+    branch_unresolved_reason_counts: dict[str, int] = {}
+    branch_segment_count = 0
+    if failing_seed_count > 0:
+        if branch_payload is None:
+            check(
+                "branch_extraction_present",
+                "fail",
+                "branch extraction report is missing for non-empty seed pool",
+            )
+        else:
+            check(
+                "branch_extraction_present",
+                "pass",
+                "branch extraction report is present",
+            )
+            branch_segment_count, branch_status_counts, branch_unresolved_reason_counts = (
+                _checkpoint_branch_status_summary(branch_payload, check)
+            )
+            check(
+                "branch_extraction_attempted_segments",
+                "pass" if branch_segment_count > 0 else "fail",
+                "branch extraction attempted timing segments"
+                if branch_segment_count > 0
+                else "non-empty seed pool had zero branch extraction attempts",
+            )
+            if branch_segment_count > 0 and branch_status_counts.get(
+                BRANCH_STATUS_RESOLVED,
+                0,
+            ) == 0:
+                check(
+                    "branch_extraction_has_resolved_segment",
+                    "warning",
+                    "all branch segments were unresolved but carried specific reasons",
+                )
+            elif branch_segment_count > 0:
+                check(
+                    "branch_extraction_has_resolved_segment",
+                    "pass",
+                    "branch extraction resolved at least one segment",
+                )
+        check(
+            "anchor_resolution_present",
+            "pass" if anchor_payload is not None else "fail",
+            "anchor resolution artifact is present"
+            if anchor_payload is not None
+            else "anchor resolution artifact is missing",
+        )
+        check(
+            "generated_tcl_present",
+            "pass" if generated_tcl_payload is not None else "fail",
+            "generated Tcl artifact is present"
+            if generated_tcl_payload is not None
+            else "generated Tcl artifact is missing",
+        )
+        check(
+            "tcl_resolution_present",
+            "pass" if tcl_resolution_payload is not None else "fail",
+            "Tcl cheap-resolution artifact is present"
+            if tcl_resolution_payload is not None
+            else "Tcl cheap-resolution artifact is missing",
+        )
+
+    anchor_candidate_count = _checkpoint_int(
+        anchor_payload.get("anchor_count"),
+        "anchor_count",
+        default=0,
+    ) if anchor_payload is not None else 0
+    resolved_emit_through_count = _checkpoint_int(
+        anchor_payload.get("resolved_emit_through_count"),
+        "resolved_emit_through_count",
+        default=0,
+    ) if anchor_payload is not None else 0
+    generated_tcl_group_count = _checkpoint_int(
+        generated_tcl_payload.get("group_count"),
+        "generated_tcl.group_count",
+        default=0,
+    ) if generated_tcl_payload is not None else 0
+    tcl_resolution_status = (
+        str(tcl_resolution_payload.get("status"))
+        if tcl_resolution_payload is not None
+        else None
+    )
+
+    checks_failed = any(item["status"] == "fail" for item in checks)
+    status = (
+        "failed"
+        if checks_failed
+        else "no_failing_seed_paths"
+        if failing_seed_count == 0
+        else "ok"
+    )
+    payload = {
+        "schema_version": PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_SCHEMA,
+        "status": status,
+        "source": PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_SOURCE,
+        "target_clock_or_group": (
+            target_clock or seed_payload.get("target_clock")
+            if seed_payload
+            else target_clock
+        ),
+        "requested_group_count": final_requested_group_count,
+        "generated_group_count": generated_group_count,
+        "seed_pool_size": _checkpoint_int(
+            seed_query.get("max_paths_requested"),
+            "query.max_paths_requested",
+            default=PATH_GROUP_SEED_POOL_SIZE_DEFAULT,
+        ),
+        "seed_pool_nworst": _checkpoint_int(
+            seed_query.get("nworst_requested"),
+            "query.nworst_requested",
+            default=PATH_GROUP_SEED_POOL_NWORST_DEFAULT,
+        ),
+        "failing_seed_count": failing_seed_count,
+        "seed_pool_slack_order_preserved": seed_pool_slack_order_preserved,
+        "absolute_worst_seed_path_id": absolute_worst_seed_path_id,
+        "pg_auto_0_contains_absolute_worst": pg_auto_0_contains_absolute_worst,
+        "branch_extraction_segment_count": branch_segment_count,
+        "branch_status_counts": branch_status_counts,
+        "branch_unresolved_reason_counts": branch_unresolved_reason_counts,
+        "anchor_candidate_count": anchor_candidate_count,
+        "resolved_emit_through_count": resolved_emit_through_count,
+        "clustered_group_count": group_check_summary["clustered_group_count"],
+        "exact_seed_boundary_group_count": group_check_summary[
+            "exact_seed_boundary_group_count"
+        ],
+        "object_fallback_group_count": group_check_summary[
+            "object_fallback_group_count"
+        ],
+        "covered_seed_path_count": group_check_summary["covered_seed_path_count"],
+        "seed_pool_covered_by_generated_groups": _checkpoint_int(
+            group_payload.get("seed_pool_covered_by_generated_groups"),
+            "seed_pool_covered_by_generated_groups",
+            default=group_check_summary["covered_seed_path_count"],
+        ) if group_payload is not None else 0,
+        "max_group_width": max_group_width,
+        "max_observed_group_width": group_check_summary["max_observed_group_width"],
+        "generated_tcl_group_count": generated_tcl_group_count,
+        "tcl_resolution_status": tcl_resolution_status,
+        "old_production_artifacts_present": old_production_artifacts_present,
+        "old_production_artifacts": old_artifact_payload,
+        "timeline_operation_names": [
+            name for name in timeline_operation_names if isinstance(name, str)
+        ],
+        "checks": checks,
+        "artifact_paths": artifact_path_payload,
+        "branch_clustering_schema": (
+            None
+            if branch_cluster_payload is None
+            else branch_cluster_payload.get("schema_version")
+        ),
+    }
+    return _json_safe(payload)
+
+
+def _checkpoint_validate_groups(
+    *,
+    groups: list[Mapping[str, Any]],
+    seed_ids: set[str],
+    seed_slack_by_id: Mapping[str, float],
+    requested_group_count: int,
+    max_group_width: int,
+    generated_tcl_payload: Mapping[str, Any] | None,
+    tcl_resolution_payload: Mapping[str, Any] | None,
+    check: Any,
+) -> dict[str, int]:
+    covered_seed_ids: set[str] = set()
+    clustered_group_count = 0
+    exact_group_count = 0
+    object_fallback_group_count = 0
+    max_observed_width = 0
+    duplicate_keys: set[str] = set()
+    duplicate_found = False
+    generated_tcl_by_name = _checkpoint_named_records(generated_tcl_payload)
+    tcl_resolution_by_name = _checkpoint_named_records(tcl_resolution_payload)
+
+    if len(groups) > requested_group_count:
+        check(
+            "group_count_lte_requested",
+            "fail",
+            "generated groups exceed requested group count",
+        )
+    else:
+        check(
+            "group_count_lte_requested",
+            "pass",
+            "generated groups do not exceed requested group count",
+        )
+
+    for index, group in enumerate(groups):
+        group_name = _checkpoint_string(group.get("group_name"), f"groups[{index}].group_name")
+        group_kind = _checkpoint_string(group.get("group_kind"), f"groups[{index}].group_kind")
+        covered_ids = _checkpoint_string_list(group.get("covered_seed_path_ids"))
+        covered_seed_ids.update(covered_ids)
+        from_set = _checkpoint_string_list(group.get("from_set"))
+        to_set = _checkpoint_string_list(group.get("to_set"))
+        group_width = _checkpoint_int(group.get("group_width"), "group_width", default=-1)
+        max_observed_width = max(max_observed_width, group_width)
+        seed_path_id = _checkpoint_string(group.get("seed_path_id"), "seed_path_id")
+        emit_through = group.get("emit_through")
+        no_through_fallback = bool(group.get("no_through_fallback"))
+        evidence_source = group.get("evidence_source")
+
+        if group_kind == GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER:
+            clustered_group_count += 1
+        elif group_kind == GROUP_KIND_EXACT_SEED_BOUNDARY:
+            exact_group_count += 1
+        if evidence_source == LOW_AMBIGUITY_VIVADO_OBJECT_FALLBACK_SOURCE:
+            object_fallback_group_count += 1
+
+        check(
+            f"{group_name}_covered_paths_are_seed_paths",
+            "pass" if set(covered_ids) <= seed_ids else "fail",
+            "all covered paths belong to the failing seed pool"
+            if set(covered_ids) <= seed_ids
+            else "group covers a path outside the failing seed pool",
+        )
+        non_failing_covered = [
+            path_id
+            for path_id in covered_ids
+            if seed_slack_by_id.get(path_id, -1.0) >= 0.0
+        ]
+        check(
+            f"{group_name}_covered_paths_are_failing",
+            "pass" if not non_failing_covered else "fail",
+            "all covered seed paths are failing"
+            if not non_failing_covered
+            else "group covers non-failing seed path(s): "
+            + ", ".join(non_failing_covered),
+        )
+        check(
+            f"{group_name}_includes_seed_path",
+            "pass" if seed_path_id in covered_ids else "fail",
+            "group includes its seed path"
+            if seed_path_id in covered_ids
+            else "group does not include its seed path",
+        )
+        check(
+            f"{group_name}_non_empty_boundaries",
+            "pass" if from_set and to_set else "fail",
+            "from_set and to_set are non-empty"
+            if from_set and to_set
+            else "from_set or to_set is empty",
+        )
+        check(
+            f"{group_name}_width_matches_boundaries",
+            "pass" if group_width == len(from_set) * len(to_set) else "fail",
+            "group_width matches from/to set sizes"
+            if group_width == len(from_set) * len(to_set)
+            else "group_width does not match from/to set sizes",
+        )
+        check(
+            f"{group_name}_width_within_cap",
+            "pass" if group_width <= max_group_width else "fail",
+            "group_width is within max_group_width"
+            if group_width <= max_group_width
+            else "group_width exceeds max_group_width",
+        )
+        if group_kind == GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER:
+            check(
+                f"{group_name}_clustered_group_has_emit_through",
+                "pass" if isinstance(emit_through, Mapping) and emit_through else "fail",
+                "clustered group has emit_through"
+                if isinstance(emit_through, Mapping) and emit_through
+                else "clustered group is missing emit_through",
+            )
+        if group_kind == GROUP_KIND_EXACT_SEED_BOUNDARY:
+            check(
+                f"{group_name}_exact_fallback_shape",
+                "pass"
+                if no_through_fallback and emit_through is None and len(covered_ids) == 1
+                else "fail",
+                "exact fallback is marked and covers exactly one seed path"
+                if no_through_fallback and emit_through is None and len(covered_ids) == 1
+                else "exact fallback has through metadata or covers multiple paths",
+            )
+
+        if evidence_source == LOW_AMBIGUITY_VIVADO_OBJECT_FALLBACK_SOURCE:
+            covered_paths = _checkpoint_sequence(
+                group.get("covered_seed_paths"),
+                "covered_seed_paths",
+            )
+            fallback_admission_ok = all(
+                path.get("admission_reason")
+                in {
+                    "seed_anchor",
+                    ADMISSION_REASON_LOW_AMBIGUITY_VIVADO_OBJECT_OVERLAP,
+                }
+                and path.get("branch_overlap_status")
+                in {
+                    "seed",
+                    BRANCH_OVERLAP_STATUS_LOW_AMBIGUITY_VIVADO_OBJECT,
+                }
+                for path in covered_paths
+                if isinstance(path, Mapping)
+            )
+            check(
+                f"{group_name}_object_fallback_marked",
+                "pass" if fallback_admission_ok else "fail",
+                "object fallback admissions are marked as low-ambiguity evidence"
+                if fallback_admission_ok
+                else "object fallback reused proven branch-overlap evidence labels",
+            )
+
+        duplicate_key = _checkpoint_duplicate_group_key(group)
+        if duplicate_key in duplicate_keys:
+            duplicate_found = True
+        duplicate_keys.add(duplicate_key)
+
+        tcl_group = generated_tcl_by_name.get(group_name)
+        generated_text = (
+            tcl_group.get("generated_tcl_text")
+            if isinstance(tcl_group, Mapping)
+            else None
+        )
+        check(
+            f"{group_name}_generated_tcl_exists",
+            "pass" if isinstance(generated_text, str) and generated_text.strip() else "fail",
+            "generated Tcl exists for group"
+            if isinstance(generated_text, str) and generated_text.strip()
+            else "generated Tcl is missing for group",
+        )
+        if group_kind == GROUP_KIND_EXACT_SEED_BOUNDARY and isinstance(
+            generated_text,
+            str,
+        ):
+            check(
+                f"{group_name}_exact_fallback_tcl_has_no_through",
+                "pass" if "-through" not in generated_text else "fail",
+                "exact fallback generated Tcl omits -through"
+                if "-through" not in generated_text
+                else "exact fallback generated Tcl contains -through",
+            )
+
+        resolution_record = tcl_resolution_by_name.get(group_name)
+        resolution_ok = (
+            isinstance(resolution_record, Mapping)
+            and resolution_record.get("status") == "ok"
+        )
+        from_count = _checkpoint_int(
+            resolution_record.get("from_count") if isinstance(resolution_record, Mapping) else None,
+            "from_count",
+            default=0,
+        )
+        to_count = _checkpoint_int(
+            resolution_record.get("to_count") if isinstance(resolution_record, Mapping) else None,
+            "to_count",
+            default=0,
+        )
+        through_count = _checkpoint_int(
+            resolution_record.get("through_count") if isinstance(resolution_record, Mapping) else None,
+            "through_count",
+            default=0,
+        )
+        check(
+            f"{group_name}_cheap_resolution_from_to_nonempty",
+            "pass" if resolution_ok and from_count > 0 and to_count > 0 else "fail",
+            "cheap resolution reported non-empty FROM and TO"
+            if resolution_ok and from_count > 0 and to_count > 0
+            else "cheap resolution did not prove non-empty FROM and TO",
+        )
+        if group_kind == GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER:
+            check(
+                f"{group_name}_cheap_resolution_through_nonempty",
+                "pass" if resolution_ok and through_count > 0 else "fail",
+                "cheap resolution reported non-empty THROUGH"
+                if resolution_ok and through_count > 0
+                else "cheap resolution did not prove non-empty THROUGH",
+            )
+
+    check(
+        "duplicate_predicates_absent",
+        "pass" if not duplicate_found else "fail",
+        "no exact duplicate path-group predicates were found"
+        if not duplicate_found
+        else "exact duplicate path-group predicate detected",
+    )
+    if generated_tcl_payload is not None:
+        check(
+            "generated_tcl_group_count_matches_groups",
+            "pass" if len(generated_tcl_by_name) == len(groups) else "fail",
+            "generated Tcl group count matches generated group count"
+            if len(generated_tcl_by_name) == len(groups)
+            else "generated Tcl group count does not match generated groups",
+        )
+    if tcl_resolution_payload is not None:
+        check(
+            "tcl_resolution_group_count_matches_groups",
+            "pass" if len(tcl_resolution_by_name) == len(groups) else "fail",
+            "Tcl resolution group count matches generated group count"
+            if len(tcl_resolution_by_name) == len(groups)
+            else "Tcl resolution group count does not match generated groups",
+        )
+
+    return {
+        "clustered_group_count": clustered_group_count,
+        "exact_seed_boundary_group_count": exact_group_count,
+        "object_fallback_group_count": object_fallback_group_count,
+        "covered_seed_path_count": len(covered_seed_ids),
+        "max_observed_group_width": max_observed_width,
+    }
+
+
+def _checkpoint_branch_status_summary(
+    branch_payload: Mapping[str, Any],
+    check: Any,
+) -> tuple[int, dict[str, int], dict[str, int]]:
+    requested_count = _checkpoint_int(
+        branch_payload.get("requested_segment_count"),
+        "requested_segment_count",
+        default=0,
+    )
+    segments = _checkpoint_sequence(branch_payload.get("segments"), "segments")
+    status_counts: dict[str, int] = {}
+    reason_counts: dict[str, int] = {}
+    status_reason_ok = True
+    for index, segment in enumerate(segments):
+        status = segment.get("branch_status")
+        if status == BRANCH_STATUS_RESOLVED:
+            status_counts[BRANCH_STATUS_RESOLVED] = (
+                status_counts.get(BRANCH_STATUS_RESOLVED, 0) + 1
+            )
+            continue
+        if status == BRANCH_STATUS_UNRESOLVED:
+            status_counts[BRANCH_STATUS_UNRESOLVED] = (
+                status_counts.get(BRANCH_STATUS_UNRESOLVED, 0) + 1
+            )
+            reason = segment.get("unresolved_reason")
+            if not isinstance(reason, str) or reason not in ALLOWED_UNRESOLVED_REASONS:
+                status_reason_ok = False
+            else:
+                reason_counts[reason] = reason_counts.get(reason, 0) + 1
+            continue
+        status_reason_ok = False
+    check(
+        "branch_segments_have_status_or_reason",
+        "pass" if status_reason_ok and len(segments) == requested_count else "fail",
+        "every branch segment is resolved or has a specific unresolved reason"
+        if status_reason_ok and len(segments) == requested_count
+        else "branch segment status/reason data is malformed or incomplete",
+    )
+    return requested_count, status_counts, reason_counts
+
+
+def _checkpoint_payload(value: Any) -> Mapping[str, Any] | None:
+    if value is None:
+        return None
+    if hasattr(value, "to_dict") and callable(value.to_dict):
+        value = value.to_dict()
+    if not isinstance(value, Mapping):
+        raise FeatureExtractionBenchmarkError("checkpoint input must be an object")
+    return value
+
+
+def _checkpoint_optional_payload(value: Any) -> Mapping[str, Any] | None:
+    return _checkpoint_payload(value) if value is not None else None
+
+
+def _checkpoint_mapping(value: Any, field: str) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise FeatureExtractionBenchmarkError(f"{field} must be an object")
+    return value
+
+
+def _checkpoint_sequence(value: Any, field: str) -> list[Mapping[str, Any]]:
+    if not isinstance(value, list):
+        return []
+    return [item for item in value if isinstance(item, Mapping)]
+
+
+def _checkpoint_string(value: Any, field: str) -> str:
+    if not isinstance(value, str) or not value.strip():
+        return ""
+    return value.strip()
+
+
+def _checkpoint_string_list(value: Any) -> list[str]:
+    if not isinstance(value, list):
+        return []
+    return [item.strip() for item in value if isinstance(item, str) and item.strip()]
+
+
+def _checkpoint_int(value: Any, field: str, *, default: int | None = None) -> int:
+    if value is None and default is not None:
+        return default
+    if isinstance(value, bool):
+        raise FeatureExtractionBenchmarkError(f"{field} must be an integer")
+    try:
+        return int(value)
+    except (TypeError, ValueError) as exc:
+        raise FeatureExtractionBenchmarkError(f"{field} must be an integer") from exc
+
+
+def _checkpoint_float(value: Any, field: str) -> float:
+    if isinstance(value, bool):
+        raise FeatureExtractionBenchmarkError(f"{field} must be a number")
+    try:
+        result = float(value)
+    except (TypeError, ValueError) as exc:
+        raise FeatureExtractionBenchmarkError(f"{field} must be a number") from exc
+    if not math.isfinite(result):
+        raise FeatureExtractionBenchmarkError(f"{field} must be finite")
+    return result
+
+
+def _seed_pool_slack_order_preserved(seed_paths: list[Mapping[str, Any]]) -> bool:
+    previous_rank: int | None = None
+    previous_slack: float | None = None
+    for index, seed_path in enumerate(seed_paths):
+        rank = _checkpoint_int(seed_path.get("path_rank"), f"paths[{index}].path_rank")
+        slack = _checkpoint_float(seed_path.get("slack_ns"), f"paths[{index}].slack_ns")
+        if previous_rank is not None and rank <= previous_rank:
+            return False
+        if previous_slack is not None and slack < previous_slack:
+            return False
+        previous_rank = rank
+        previous_slack = slack
+    return True
+
+
+def _checkpoint_group_by_name(
+    groups: list[Mapping[str, Any]],
+    group_name: str,
+) -> Mapping[str, Any] | None:
+    return next(
+        (
+            group
+            for group in groups
+            if isinstance(group.get("group_name"), str)
+            and group.get("group_name") == group_name
+        ),
+        None,
+    )
+
+
+def _checkpoint_named_records(
+    payload: Mapping[str, Any] | None,
+) -> dict[str, Mapping[str, Any]]:
+    if payload is None:
+        return {}
+    records = _checkpoint_sequence(payload.get("groups"), "groups")
+    result: dict[str, Mapping[str, Any]] = {}
+    for record in records:
+        group_name = record.get("group_name")
+        if isinstance(group_name, str) and group_name:
+            result[group_name] = record
+    return result
+
+
+def _checkpoint_duplicate_group_key(group: Mapping[str, Any]) -> str:
+    emit_through = group.get("emit_through")
+    emit_kind = None
+    emit_name = None
+    if isinstance(emit_through, Mapping):
+        emit_kind = emit_through.get("object_kind")
+        emit_name = emit_through.get("object_name")
+    return json.dumps(
+        {
+            "group_kind": group.get("group_kind"),
+            "seed_startpoint": group.get("seed_startpoint"),
+            "seed_endpoint": group.get("seed_endpoint"),
+            "covered_seed_path_ids": sorted(
+                _checkpoint_string_list(group.get("covered_seed_path_ids"))
+            ),
+            "from_set": sorted(_checkpoint_string_list(group.get("from_set"))),
+            "to_set": sorted(_checkpoint_string_list(group.get("to_set"))),
+            "emit_through_object_kind": emit_kind,
+            "emit_through_object_name": emit_name,
+            "no_through_fallback": bool(group.get("no_through_fallback")),
+        },
+        sort_keys=True,
+        separators=(",", ":"),
+    )
+
+
+def _checkpoint_artifact_path_payload(
+    artifact_paths: Mapping[str, Any] | None,
+) -> dict[str, dict[str, Any]]:
+    if not artifact_paths:
+        return {}
+    result: dict[str, dict[str, Any]] = {}
+    for name, value in artifact_paths.items():
+        if value is None:
+            result[str(name)] = {"path": None, "exists": False}
+            continue
+        if isinstance(value, bool):
+            result[str(name)] = {"path": None, "exists": value}
+            continue
+        path = Path(value)
+        result[str(name)] = {"path": str(path), "exists": path.exists()}
+    return result
 
 
 def _exercise_route_pressure_cache_smoke(
@@ -4377,6 +6010,119 @@ def _path_group_object_fallback_status(
     }
 
 
+def _generated_path_group_tcl_status(
+    generated_tcl: GeneratedPathGroupTclExport,
+) -> dict[str, Any]:
+    payload = generated_tcl.to_dict()
+    return {
+        "artifact_name": GENERATED_PATH_GROUP_TCL_ARTIFACT,
+        "schema_or_contract_version": GENERATED_PATH_GROUP_TCL_SCHEMA,
+        "producer": "fpl26_agent.features.vivado_path_groups",
+        "status": payload.get("status"),
+        "source": payload.get("source"),
+        "group_count": payload.get("group_count"),
+        "source_group_schema": payload.get("source_group_schema"),
+        "target_clock": payload.get("target_clock"),
+    }
+
+
+def _generated_path_group_resolution_status(
+    resolution: GeneratedPathGroupResolutionExport,
+) -> dict[str, Any]:
+    payload = resolution.to_dict()
+    groups = payload.get("groups", [])
+    ok_count = 0
+    failed_count = 0
+    if isinstance(groups, list):
+        ok_count = sum(1 for group in groups if group.get("status") == "ok")
+        failed_count = sum(1 for group in groups if group.get("status") != "ok")
+    return {
+        "artifact_name": GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT,
+        "schema_or_contract_version": GENERATED_PATH_GROUP_RESOLUTION_SCHEMA,
+        "producer": "fpl26_agent.features.vivado_path_groups",
+        "status": payload.get("status"),
+        "source": payload.get("source"),
+        "group_count": payload.get("group_count"),
+        "ok_group_count": ok_count,
+        "failed_group_count": failed_count,
+        "max_group_width": payload.get("max_group_width"),
+    }
+
+
+def _path_group_seed_clustering_checkpoint_status(
+    checkpoint: Mapping[str, Any],
+) -> dict[str, Any]:
+    return {
+        "artifact_name": PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT,
+        "schema_or_contract_version": PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_SCHEMA,
+        "producer": "tools.feature_extraction.feature_extraction_benchmark",
+        "status": checkpoint.get("status"),
+        "source": checkpoint.get("source"),
+        "failing_seed_count": checkpoint.get("failing_seed_count"),
+        "generated_group_count": checkpoint.get("generated_group_count"),
+        "pg_auto_0_contains_absolute_worst": checkpoint.get(
+            "pg_auto_0_contains_absolute_worst"
+        ),
+        "branch_status_counts": checkpoint.get("branch_status_counts"),
+        "tcl_resolution_status": checkpoint.get("tcl_resolution_status"),
+        "artifact_name_written": PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT,
+    }
+
+
+def _path_group_predicate_enrichment_status(
+    *,
+    mapping_payload: Mapping[str, Any],
+    enrichment_report: Mapping[str, Any] | None,
+    cross_group_context: Mapping[str, Any] | None,
+    artifact_paths: Mapping[str, Path],
+) -> dict[str, Any]:
+    report = enrichment_report if isinstance(enrichment_report, Mapping) else {}
+    groups = report.get("candidate_groups", [])
+    group_kinds = sorted(
+        {
+            group.get("group_kind")
+            for group in groups
+            if isinstance(group, Mapping) and isinstance(group.get("group_kind"), str)
+        }
+    )
+    mapping_report = report.get("mapping_report", {})
+    mapping_group_count = (
+        mapping_report.get("candidate_group_count")
+        if isinstance(mapping_report, Mapping)
+        else None
+    )
+    relationships = (
+        cross_group_context.get("relationships", [])
+        if isinstance(cross_group_context, Mapping)
+        else []
+    )
+    return {
+        "artifact_name": PATH_GROUP_PREDICATE_ENRICHMENT_ARTIFACT,
+        "status": report.get("status", "ok" if groups else mapping_payload.get("status")),
+        "candidate_group_count": mapping_payload.get("candidate_group_count"),
+        "mapping_report_group_count": mapping_group_count,
+        "enrichment_group_count": len(groups) if isinstance(groups, list) else None,
+        "observed_group_kinds": group_kinds,
+        "cross_group_relationship_count": (
+            len(relationships) if isinstance(relationships, list) else None
+        ),
+        "artifacts": {
+            name: {
+                "path": str(artifact_paths[name]),
+                "exists": artifact_paths[name].exists(),
+            }
+            for name in (
+                PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_ARTIFACT,
+                PATH_GROUP_PREDICATE_MAPPING_REPORT_ARTIFACT,
+                PATH_GROUP_PREDICATE_ENRICHMENT_ARTIFACT,
+                PATH_GROUP_PREDICATE_CROSS_GROUP_CONTEXT_ARTIFACT,
+                PATH_GROUP_PREDICATE_CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT,
+            )
+            if name in artifact_paths
+        },
+    }
+
+
 def _global_context_status(global_context: dict[str, Any]) -> dict[str, Any]:
     analysis_scope = global_context.get("analysis_scope", {})
     baseline_timing = global_context.get("baseline_timing", {})
@@ -5313,6 +7059,33 @@ def _print_case_record(record: dict[str, Any]) -> None:
             f"{object_fallback_status.get('object_fallback_clustered_group_count')}, "
             "attempts="
             f"{object_fallback_status.get('object_fallback_attempt_count')}"
+        )
+    generated_tcl_status = record.get("path_group_generated_tcl")
+    if isinstance(generated_tcl_status, dict):
+        print(
+            "Path-group generated Tcl: "
+            f"groups={generated_tcl_status.get('group_count')}, "
+            f"source_schema={generated_tcl_status.get('source_group_schema')}"
+        )
+    tcl_resolution_status = record.get("path_group_tcl_resolution")
+    if isinstance(tcl_resolution_status, dict):
+        print(
+            "Path-group Tcl resolution: "
+            f"status={tcl_resolution_status.get('status')}, "
+            f"groups={tcl_resolution_status.get('group_count')}, "
+            f"ok={tcl_resolution_status.get('ok_group_count')}, "
+            f"failed={tcl_resolution_status.get('failed_group_count')}"
+        )
+    checkpoint_status = record.get("path_group_seed_clustering_checkpoint")
+    if isinstance(checkpoint_status, dict):
+        print(
+            "Path-group seed clustering checkpoint: "
+            f"status={checkpoint_status.get('status')}, "
+            f"failing_seeds={checkpoint_status.get('failing_seed_count')}, "
+            f"groups={checkpoint_status.get('generated_group_count')}, "
+            "pg_auto_0_absolute_worst="
+            f"{checkpoint_status.get('pg_auto_0_contains_absolute_worst')}, "
+            f"tcl_resolution={checkpoint_status.get('tcl_resolution_status')}"
         )
     if isinstance(producer_statuses, dict):
         vivado_status = producer_statuses.get(contracts.VIVADO_CRITICAL_PATHS_ARTIFACT)

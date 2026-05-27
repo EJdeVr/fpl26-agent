@@ -17,9 +17,15 @@ from fpl26_agent.features.contracts import (
     ContractValidationError,
     candidate_group_id_for_selector,
 )
+from fpl26_agent.features.path_group_creation import (
+    GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER,
+    GROUP_KIND_EXACT_SEED_BOUNDARY,
+)
 from fpl26_agent.features.vivado_timing import (
+    PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
     VIVADO_CRITICAL_PATH_EXPORT_SCHEMA,
     VivadoCriticalPathExport,
+    VivadoPathGroupSeedPoolExport,
 )
 from fpl26_agent.types import CheckpointIdentity
 
@@ -27,6 +33,24 @@ from fpl26_agent.types import CheckpointIdentity
 RAPIDWRIGHT_MAPPING_REPORT_SCHEMA = "rapidwright_mapping_report_v1"
 RAPIDWRIGHT_ENRICHMENT_SCHEMA = "rapidwright_enrichment_v1"
 RAPIDWRIGHT_MAPPING_REPORT_SOURCE = "RapidWright routed DCP"
+PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_SCHEMA = (
+    "path_group_predicate_mapping_payload_v1"
+)
+PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_ARTIFACT = (
+    "path_group_predicate_mapping_payload.json"
+)
+PATH_GROUP_PREDICATE_MAPPING_REPORT_ARTIFACT = (
+    "path_group_predicate_rapidwright_mapping_report.json"
+)
+PATH_GROUP_PREDICATE_ENRICHMENT_ARTIFACT = (
+    "path_group_predicate_rapidwright_enrichment.json"
+)
+PATH_GROUP_PREDICATE_CROSS_GROUP_CONTEXT_ARTIFACT = (
+    "path_group_predicate_cross_group_context.json"
+)
+PATH_GROUP_PREDICATE_CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT = (
+    "path_group_predicate_cross_group_context_diagnostics.json"
+)
 VIVADO_CONGESTION_SOURCE = "report_design_analysis -congestion"
 VIVADO_CONGESTION_DEFINITION = (
     "Vivado-reported congestion area; level is tool-reported square side length, "
@@ -546,6 +570,276 @@ def build_candidate_group_mapping_payload(
         )
         payload["vivado_congestion_summary"] = _copy_json_like(vivado_congestion_summary)
     return payload
+
+
+def build_path_group_predicate_mapping_payload(
+    *,
+    checkpoint: CheckpointIdentity | Mapping[str, Any],
+    seed_pool_export: VivadoPathGroupSeedPoolExport | Mapping[str, Any],
+    path_group_clustering: Mapping[str, Any] | object,
+    generated_tcl: Mapping[str, Any] | object | None = None,
+    mapping_only: bool = True,
+    high_fanout_min: int | None = None,
+    vivado_congestion_summary: Mapping[str, Any] | None = None,
+    rw_mapping_max_representative_paths_per_group: int = (
+        RW_MAPPING_MAX_REPRESENTATIVE_PATHS_PER_GROUP_DEFAULT
+    ),
+    rw_mapping_max_ordered_pins_per_group: int = (
+        RW_MAPPING_MAX_ORDERED_PINS_PER_GROUP_DEFAULT
+    ),
+    rw_mapping_max_ordered_cells_per_group: int = (
+        RW_MAPPING_MAX_ORDERED_CELLS_PER_GROUP_DEFAULT
+    ),
+    rw_mapping_max_ordered_nets_per_group: int = (
+        RW_MAPPING_MAX_ORDERED_NETS_PER_GROUP_DEFAULT
+    ),
+    rw_mapping_max_route_branch_observations_per_group: int = (
+        RW_MAPPING_MAX_ROUTE_BRANCH_OBSERVATIONS_PER_GROUP_DEFAULT
+    ),
+    rw_route_branch_candidate_evaluation_limit: int = (
+        RW_ROUTE_BRANCH_CANDIDATE_EVALUATION_LIMIT_DEFAULT
+    ),
+    rw_max_emitted_route_branches_per_group: int = (
+        RW_MAX_EMITTED_ROUTE_BRANCHES_PER_GROUP_DEFAULT
+    ),
+    rw_route_branch_diagnostic_emit_limit: int = (
+        RW_ROUTE_BRANCH_DIAGNOSTIC_EMIT_LIMIT_DEFAULT
+    ),
+    rw_max_net_pips_for_branch_geometry: int = (
+        RW_MAX_NET_PIPS_FOR_BRANCH_GEOMETRY_DEFAULT
+    ),
+    rw_max_branch_walk_pips: int = RW_MAX_BRANCH_WALK_PIPS_DEFAULT,
+    rw_hot_net_evaluation_limit: int = RW_HOT_NET_EVALUATION_LIMIT_DEFAULT,
+    rw_max_emitted_hot_nets_per_group: int = (
+        RW_MAX_EMITTED_HOT_NETS_PER_GROUP_DEFAULT
+    ),
+    rw_max_hot_net_sink_pins: int = RW_MAX_HOT_NET_SINK_PINS_DEFAULT,
+    rw_fanout_diagnostic_emit_limit: int = RW_FANOUT_DIAGNOSTIC_EMIT_LIMIT_DEFAULT,
+    rw_route_pressure_window_width_tiles: int = (
+        RW_ROUTE_PRESSURE_WINDOW_WIDTH_TILES_DEFAULT
+    ),
+    rw_route_pressure_window_height_tiles: int = (
+        RW_ROUTE_PRESSURE_WINDOW_HEIGHT_TILES_DEFAULT
+    ),
+    rw_max_route_pressure_regions: int = RW_MAX_ROUTE_PRESSURE_REGIONS_DEFAULT,
+    rw_max_overlap_regions_per_group: int = RW_MAX_OVERLAP_REGIONS_PER_GROUP_DEFAULT,
+    rw_clb_headroom_expansion_tiles: int = RW_CLB_HEADROOM_EXPANSION_TILES_DEFAULT,
+) -> dict[str, Any]:
+    payload_config = RapidWrightMappingPayloadConfig(
+        max_representative_paths_per_group=(
+            rw_mapping_max_representative_paths_per_group
+        ),
+        max_ordered_pins_per_group=rw_mapping_max_ordered_pins_per_group,
+        max_ordered_cells_per_group=rw_mapping_max_ordered_cells_per_group,
+        max_ordered_nets_per_group=rw_mapping_max_ordered_nets_per_group,
+        max_route_branch_observations_per_group=(
+            rw_mapping_max_route_branch_observations_per_group
+        ),
+    )
+    runtime_limits = _validated_worker_runtime_limits(
+        rw_route_branch_candidate_evaluation_limit=(
+            rw_route_branch_candidate_evaluation_limit
+        ),
+        rw_max_emitted_route_branches_per_group=rw_max_emitted_route_branches_per_group,
+        rw_route_branch_diagnostic_emit_limit=rw_route_branch_diagnostic_emit_limit,
+        rw_max_net_pips_for_branch_geometry=rw_max_net_pips_for_branch_geometry,
+        rw_max_branch_walk_pips=rw_max_branch_walk_pips,
+        rw_hot_net_evaluation_limit=rw_hot_net_evaluation_limit,
+        rw_max_emitted_hot_nets_per_group=rw_max_emitted_hot_nets_per_group,
+        rw_max_hot_net_sink_pins=rw_max_hot_net_sink_pins,
+        rw_fanout_diagnostic_emit_limit=rw_fanout_diagnostic_emit_limit,
+        rw_route_pressure_window_width_tiles=rw_route_pressure_window_width_tiles,
+        rw_route_pressure_window_height_tiles=rw_route_pressure_window_height_tiles,
+        rw_max_route_pressure_regions=rw_max_route_pressure_regions,
+        rw_max_overlap_regions_per_group=rw_max_overlap_regions_per_group,
+        rw_clb_headroom_expansion_tiles=rw_clb_headroom_expansion_tiles,
+    )
+    seed_pool = _validate_seed_pool_export(seed_pool_export)
+    target_clock = _non_empty_string(seed_pool.get("target_clock"), "seed_pool.target_clock")
+    seed_paths_by_id = _seed_pool_paths_by_id(seed_pool)
+    clustering = _mapping_from_object(path_group_clustering, "path_group_clustering")
+    groups = _path_group_predicate_groups(clustering)
+    generated_tcl_by_group = _generated_tcl_by_group_name(generated_tcl)
+
+    groups_payload: list[dict[str, Any]] = []
+    seen_group_ids: set[str] = set()
+    for index, group in enumerate(groups):
+        group_payload = _path_group_predicate_payload(
+            group=group,
+            group_index=index,
+            seed_paths_by_id=seed_paths_by_id,
+            generated_tcl_by_group=generated_tcl_by_group,
+            payload_config=payload_config,
+        )
+        candidate_group_id = group_payload["candidate_group_id"]
+        if candidate_group_id in seen_group_ids:
+            raise RapidWrightMappingError(
+                f"duplicate predicate candidate_group_id: {candidate_group_id}"
+            )
+        seen_group_ids.add(candidate_group_id)
+        groups_payload.append(group_payload)
+
+    payload: dict[str, Any] = {
+        "schema_version": PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_SCHEMA,
+        "source": "fpl26_agent.features.rapidwright_mapping",
+        "checkpoint": _checkpoint_payload(checkpoint),
+        "mapping_only": bool(mapping_only),
+        "target_clock": target_clock,
+        "candidate_group_count": len(groups_payload),
+        "candidate_groups": groups_payload,
+        "seed_pool_export_schema": seed_pool.get("path_group_seed_pool_export_schema"),
+        "path_group_clustering_schema": clustering.get("schema_version"),
+        "mapping_payload_limits": payload_config.limits_dict(),
+        **runtime_limits,
+    }
+    if high_fanout_min is not None:
+        payload["high_fanout_min"] = _non_negative_int(
+            high_fanout_min,
+            "high_fanout_min",
+        )
+    if vivado_congestion_summary is not None:
+        _validate_vivado_congestion_summary(
+            vivado_congestion_summary,
+            "vivado_congestion_summary",
+        )
+        payload["vivado_congestion_summary"] = _copy_json_like(vivado_congestion_summary)
+    _validate_finite_json(payload)
+    return payload
+
+
+def build_path_group_predicate_cross_group_snapshot(
+    predicate_mapping_payload: Mapping[str, Any],
+    rapidwright_enrichment: Mapping[str, Any] | None = None,
+) -> dict[str, Any]:
+    payload = _validate_path_group_predicate_mapping_payload(
+        predicate_mapping_payload
+    )
+    groups = _predicate_payload_groups(payload)
+    enrichment_by_id: dict[str, Mapping[str, Any]] = {}
+    if rapidwright_enrichment is not None:
+        raw_enrichment_groups = rapidwright_enrichment.get("candidate_groups")
+        if not isinstance(raw_enrichment_groups, Sequence) or isinstance(
+            raw_enrichment_groups,
+            (str, bytes, bytearray),
+        ):
+            raise RapidWrightMappingError(
+                "rapidwright_enrichment.candidate_groups must be a list"
+            )
+        for index, enrichment_group in enumerate(raw_enrichment_groups):
+            if not isinstance(enrichment_group, Mapping):
+                raise RapidWrightMappingError(
+                    f"rapidwright_enrichment.candidate_groups[{index}] must be an object"
+                )
+            group_id = _non_empty_string(
+                enrichment_group.get("candidate_group_id"),
+                f"rapidwright_enrichment.candidate_groups[{index}].candidate_group_id",
+            )
+            enrichment_by_id[group_id] = enrichment_group
+
+    snapshot_groups: list[dict[str, Any]] = []
+    for index, group in enumerate(groups):
+        group_id = _non_empty_string(
+            group.get("candidate_group_id"),
+            f"candidate_groups[{index}].candidate_group_id",
+        )
+        covered_seed_paths = _object_sequence(
+            group.get("covered_seed_paths"),
+            f"candidate_groups[{index}].covered_seed_paths",
+        )
+        slacks = [
+            _finite_number(path.get("slack_ns"), f"{group_id}.covered_seed_paths[].slack_ns")
+            for path in covered_seed_paths
+        ]
+        enrichment_group = enrichment_by_id.get(group_id, {})
+        snapshot_group: dict[str, Any] = {
+            "candidate_group_id": group_id,
+            "generated_vivado_path_group_name": group.get(
+                "generated_vivado_path_group_name"
+            ),
+            "group_kind": group.get("group_kind"),
+            "no_through_fallback": group.get("no_through_fallback"),
+            "seed_path_id": group.get("seed_path_id"),
+            "seed_rank": group.get("seed_rank"),
+            "seed_slack": group.get("seed_slack"),
+            "covered_seed_path_ids": list(group.get("covered_seed_path_ids", [])),
+            "covered_seed_paths": _copy_json_like(covered_seed_paths),
+            "from_set": list(group.get("from_set", [])),
+            "to_set": list(group.get("to_set", [])),
+            "group_width": group.get("group_width"),
+            "max_group_width": group.get("max_group_width"),
+            "match_anchor": _copy_json_like(group.get("match_anchor")),
+            "emit_through": _copy_json_like(group.get("emit_through")),
+            "generated_group_path_tcl": group.get("generated_group_path_tcl", ""),
+            "contains_current_absolute_worst_path": (
+                "seed_path_0001" in set(group.get("covered_seed_path_ids", []))
+            ),
+            "timing": {
+                "worst_slack_ns": min(slacks) if slacks else 0.0,
+                "tns_ns": sum(slacks),
+            },
+        }
+        if isinstance(enrichment_group, Mapping):
+            for field_name in (
+                "geometry",
+                "route_branches",
+                "route_branch_summary",
+                "fanout",
+                "congestion_and_pressure_overlap",
+            ):
+                if field_name in enrichment_group:
+                    snapshot_group[field_name] = _copy_json_like(
+                        enrichment_group[field_name]
+                    )
+        snapshot_groups.append(snapshot_group)
+
+    snapshot = {
+        "schema_version": CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION,
+        "source": "path_group_predicate_mapping_payload",
+        "target_clock": payload["target_clock"],
+        "current_most_critical_group_id": (
+            snapshot_groups[0]["candidate_group_id"] if snapshot_groups else None
+        ),
+        "candidate_group_count": len(snapshot_groups),
+        "candidate_path_groups": snapshot_groups,
+    }
+    _validate_finite_json(snapshot)
+    return snapshot
+
+
+def validate_path_group_predicate_mapping_report(
+    report: Mapping[str, Any],
+    *,
+    checkpoint: CheckpointIdentity | Mapping[str, Any],
+    predicate_mapping_payload: Mapping[str, Any],
+) -> None:
+    payload = _validate_path_group_predicate_mapping_payload(predicate_mapping_payload)
+    snapshot = build_path_group_predicate_cross_group_snapshot(payload)
+    validate_rapidwright_mapping_report(
+        report,
+        checkpoint=checkpoint,
+        candidate_path_group_snapshot=snapshot,
+    )
+    _validate_predicate_report_group_metadata(report, payload)
+
+
+def validate_path_group_predicate_enrichment_report(
+    report: Mapping[str, Any],
+    *,
+    checkpoint: CheckpointIdentity | Mapping[str, Any],
+    predicate_mapping_payload: Mapping[str, Any],
+) -> None:
+    payload = _validate_path_group_predicate_mapping_payload(predicate_mapping_payload)
+    snapshot = build_path_group_predicate_cross_group_snapshot(payload)
+    validate_rapidwright_enrichment_report(
+        report,
+        checkpoint=checkpoint,
+        candidate_path_group_snapshot=snapshot,
+    )
+    mapping_report = report.get("mapping_report")
+    if not isinstance(mapping_report, Mapping):
+        raise RapidWrightMappingError("predicate enrichment report missing mapping_report")
+    _validate_predicate_report_group_metadata(mapping_report, payload)
+    _validate_predicate_report_group_metadata(report, payload)
 
 
 def validate_rapidwright_mapping_report(
@@ -2838,6 +3132,572 @@ def _validate_snapshot(snapshot: Mapping[str, Any]) -> Mapping[str, Any]:
             f"{CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION!r}"
         )
     return snapshot
+
+
+def _mapping_from_object(value: Mapping[str, Any] | object, field: str) -> Mapping[str, Any]:
+    if hasattr(value, "to_dict") and callable(getattr(value, "to_dict")):
+        value = getattr(value, "to_dict")()
+    if not isinstance(value, Mapping):
+        raise RapidWrightMappingError(f"{field} must be an object")
+    return value
+
+
+def _validated_worker_runtime_limits(**limits: int) -> dict[str, int]:
+    policy_names = {
+        "rw_route_branch_candidate_evaluation_limit": (
+            "rw_route_branch_candidate_evaluation_limit"
+        ),
+        "rw_max_emitted_route_branches_per_group": (
+            "rw_max_emitted_route_branches_per_group"
+        ),
+        "rw_route_branch_diagnostic_emit_limit": (
+            "rw_route_branch_diagnostic_emit_limit"
+        ),
+        "rw_max_net_pips_for_branch_geometry": "rw_max_net_pips_for_branch_geometry",
+        "rw_max_branch_walk_pips": "rw_max_branch_walk_pips",
+        "rw_hot_net_evaluation_limit": "rw_hot_net_evaluation_limit",
+        "rw_max_emitted_hot_nets_per_group": "rw_max_emitted_hot_nets_per_group",
+        "rw_max_hot_net_sink_pins": "rw_max_hot_net_sink_pins",
+        "rw_fanout_diagnostic_emit_limit": "rw_fanout_diagnostic_emit_limit",
+        "rw_route_pressure_window_width_tiles": (
+            "rw_route_pressure_window_width_tiles"
+        ),
+        "rw_route_pressure_window_height_tiles": (
+            "rw_route_pressure_window_height_tiles"
+        ),
+        "rw_max_route_pressure_regions": "rw_max_route_pressure_regions",
+        "rw_max_overlap_regions_per_group": "rw_max_overlap_regions_per_group",
+        "rw_clb_headroom_expansion_tiles": "rw_clb_headroom_expansion_tiles",
+    }
+    return {
+        name: validate_feature_extraction_limit(
+            value,
+            policy_names[name],
+            exception_type=RapidWrightMappingError,
+        )
+        for name, value in limits.items()
+    }
+
+
+def _validate_seed_pool_export(
+    seed_pool_export: VivadoPathGroupSeedPoolExport | Mapping[str, Any],
+) -> Mapping[str, Any]:
+    seed_pool = (
+        seed_pool_export.to_dict()
+        if isinstance(seed_pool_export, VivadoPathGroupSeedPoolExport)
+        else seed_pool_export
+    )
+    if not isinstance(seed_pool, Mapping):
+        raise RapidWrightMappingError("seed_pool_export must be an object")
+    if seed_pool.get("path_group_seed_pool_export_schema") != PATH_GROUP_SEED_POOL_EXPORT_SCHEMA:
+        raise RapidWrightMappingError(
+            "seed_pool_export schema must be "
+            f"{PATH_GROUP_SEED_POOL_EXPORT_SCHEMA!r}"
+        )
+    _non_empty_string(seed_pool.get("target_clock"), "seed_pool_export.target_clock")
+    _object_sequence(seed_pool.get("paths"), "seed_pool_export.paths")
+    return seed_pool
+
+
+def _seed_pool_paths_by_id(seed_pool: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:
+    paths_by_id: dict[str, Mapping[str, Any]] = {}
+    for index, raw_path in enumerate(
+        _object_sequence(seed_pool.get("paths"), "seed_pool_export.paths")
+    ):
+        rank = _strict_int(raw_path.get("path_rank"), f"seed_pool.paths[{index}].path_rank")
+        path_id_value = raw_path.get("path_id")
+        path_id = (
+            _non_empty_string(path_id_value, f"seed_pool.paths[{index}].path_id")
+            if path_id_value is not None
+            else f"seed_path_{rank:04d}"
+        )
+        if path_id in paths_by_id:
+            raise RapidWrightMappingError(f"duplicate seed path id: {path_id}")
+        slack = _finite_number(
+            raw_path.get("slack_ns"),
+            f"seed_pool.paths[{index}].slack_ns",
+        )
+        if slack >= 0.0:
+            raise RapidWrightMappingError(
+                f"seed path {path_id} has non-negative slack and is not failing"
+            )
+        normalized = dict(raw_path)
+        normalized["path_id"] = path_id
+        normalized["path_rank"] = rank
+        normalized["slack_ns"] = slack
+        normalized["timing_startpoint_pin"] = _non_empty_string(
+            raw_path.get("timing_startpoint_pin"),
+            f"seed_pool.paths[{index}].timing_startpoint_pin",
+        )
+        normalized["timing_endpoint_pin"] = _non_empty_string(
+            raw_path.get("timing_endpoint_pin"),
+            f"seed_pool.paths[{index}].timing_endpoint_pin",
+        )
+        paths_by_id[path_id] = normalized
+    return paths_by_id
+
+
+def _path_group_predicate_groups(clustering: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    raw_groups = clustering.get("groups")
+    if not isinstance(raw_groups, Sequence) or isinstance(
+        raw_groups,
+        (str, bytes, bytearray),
+    ):
+        raise RapidWrightMappingError("path_group_clustering.groups must be a list")
+    groups: list[Mapping[str, Any]] = []
+    for index, group in enumerate(raw_groups):
+        if not isinstance(group, Mapping):
+            raise RapidWrightMappingError(
+                f"path_group_clustering.groups[{index}] must be an object"
+            )
+        groups.append(group)
+    return groups
+
+
+def _generated_tcl_by_group_name(
+    generated_tcl: Mapping[str, Any] | object | None,
+) -> dict[str, Mapping[str, Any]]:
+    if generated_tcl is None:
+        return {}
+    payload = _mapping_from_object(generated_tcl, "generated_tcl")
+    raw_groups = payload.get("groups")
+    if not isinstance(raw_groups, Sequence) or isinstance(
+        raw_groups,
+        (str, bytes, bytearray),
+    ):
+        raise RapidWrightMappingError("generated_tcl.groups must be a list")
+    result: dict[str, Mapping[str, Any]] = {}
+    for index, group in enumerate(raw_groups):
+        if not isinstance(group, Mapping):
+            raise RapidWrightMappingError(
+                f"generated_tcl.groups[{index}] must be an object"
+            )
+        group_name = _non_empty_string(
+            group.get("group_name"),
+            f"generated_tcl.groups[{index}].group_name",
+        )
+        if group_name in result:
+            raise RapidWrightMappingError(f"duplicate generated Tcl group {group_name}")
+        result[group_name] = group
+    return result
+
+
+def _path_group_predicate_payload(
+    *,
+    group: Mapping[str, Any],
+    group_index: int,
+    seed_paths_by_id: Mapping[str, Mapping[str, Any]],
+    generated_tcl_by_group: Mapping[str, Mapping[str, Any]],
+    payload_config: RapidWrightMappingPayloadConfig,
+) -> dict[str, Any]:
+    group_name = _non_empty_string(
+        group.get("group_name"),
+        f"groups[{group_index}].group_name",
+    )
+    group_kind = _non_empty_string(
+        group.get("group_kind"),
+        f"groups[{group_index}].group_kind",
+    )
+    if group_kind not in {
+        GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER,
+        GROUP_KIND_EXACT_SEED_BOUNDARY,
+    }:
+        raise RapidWrightMappingError(
+            f"unsupported path-group predicate kind for {group_name}: {group_kind}"
+        )
+    from_set = sorted(_string_sequence(group.get("from_set"), f"{group_name}.from_set"))
+    to_set = sorted(_string_sequence(group.get("to_set"), f"{group_name}.to_set"))
+    if not from_set or not to_set:
+        raise RapidWrightMappingError(f"{group_name} from_set and to_set must be non-empty")
+    group_width = _non_negative_int(group.get("group_width"), f"{group_name}.group_width")
+    max_group_width = _non_negative_int(
+        group.get("max_group_width"),
+        f"{group_name}.max_group_width",
+    )
+    if group_width != len(from_set) * len(to_set):
+        raise RapidWrightMappingError(f"{group_name}.group_width mismatch")
+    if group_width > max_group_width:
+        raise RapidWrightMappingError(f"{group_name}.group_width exceeds cap")
+
+    covered_seed_path_ids = _string_sequence(
+        group.get("covered_seed_path_ids"),
+        f"{group_name}.covered_seed_path_ids",
+    )
+    covered_metadata = _covered_seed_metadata_by_id(group, group_name)
+    covered_paths = _covered_seed_paths_from_seed_pool(
+        group_name=group_name,
+        covered_seed_path_ids=covered_seed_path_ids,
+        seed_paths_by_id=seed_paths_by_id,
+        covered_metadata=covered_metadata,
+    )
+    if not covered_paths:
+        raise RapidWrightMappingError(f"{group_name} has no covered seed paths")
+    seed_path_id = _non_empty_string(group.get("seed_path_id"), f"{group_name}.seed_path_id")
+    if seed_path_id not in set(covered_seed_path_ids):
+        raise RapidWrightMappingError(f"{group_name}.seed_path_id is not covered")
+
+    representative_paths = _select_representative_paths(
+        covered_paths,
+        {"contains_current_absolute_worst_path": "seed_path_0001" in covered_seed_path_ids},
+        payload_config.max_representative_paths_per_group,
+        group_name,
+    )
+    capture_data_pins = _unique_ordered(
+        pin
+        for path in representative_paths
+        for pin in _optional_pin(path.get("capture_data_pin"))
+    )
+    all_route_branch_observations = _route_branch_observations(covered_paths)
+    selected_route_branch_observations = _route_branch_observations(representative_paths)
+    route_branch_observations = selected_route_branch_observations[
+        : payload_config.max_route_branch_observations_per_group
+    ]
+
+    first_data_source_pin = _first_non_empty(
+        [
+            *[path.get("first_data_source_pin") for path in representative_paths],
+            group.get("seed_startpoint"),
+            from_set[0],
+        ]
+    )
+    required_pins = _unique_ordered(
+        [first_data_source_pin, *from_set, *to_set, *capture_data_pins]
+    )
+    source_ordered_pins = _unique_ordered(
+        [*required_pins, *_pins_from_paths(covered_paths)]
+    )
+    candidate_ordered_pins = _unique_ordered(
+        [*required_pins, *_pins_from_paths(representative_paths)]
+    )
+    ordered_pins = _cap_unique_payload_values(
+        required_values=required_pins,
+        candidate_values=candidate_ordered_pins,
+        limit=payload_config.max_ordered_pins_per_group,
+        family_name="ordered_pins",
+        candidate_group_id=group_name,
+    )
+    required_cells = _unique_ordered(
+        cell for pin in required_pins for cell in _optional_cell_name_from_pin(pin)
+    )
+    source_ordered_cells = _unique_ordered(
+        [
+            *required_cells,
+            *_cells_from_paths(covered_paths),
+            *(
+                cell
+                for pin in source_ordered_pins
+                for cell in _optional_cell_name_from_pin(pin)
+            ),
+        ]
+    )
+    candidate_ordered_cells = _unique_ordered(
+        [
+            *required_cells,
+            *_cells_from_paths(representative_paths),
+            *(
+                cell
+                for pin in ordered_pins
+                for cell in _optional_cell_name_from_pin(pin)
+            ),
+        ]
+    )
+    ordered_cells = _cap_unique_payload_values(
+        required_values=required_cells,
+        candidate_values=candidate_ordered_cells,
+        limit=payload_config.max_ordered_cells_per_group,
+        family_name="ordered_cells",
+        candidate_group_id=group_name,
+    )
+    required_nets = _unique_ordered(
+        observation["net"] for observation in route_branch_observations
+    )
+    source_ordered_nets = _unique_ordered(_nets_from_paths(covered_paths))
+    candidate_ordered_nets = _unique_ordered(
+        [*required_nets, *_nets_from_paths(representative_paths)]
+    )
+    ordered_nets = _cap_unique_payload_values(
+        required_values=required_nets,
+        candidate_values=candidate_ordered_nets,
+        limit=payload_config.max_ordered_nets_per_group,
+        family_name="ordered_nets",
+        candidate_group_id=group_name,
+    )
+    vivado_path_evidence_limits = _group_vivado_path_evidence_limits(
+        group,
+        covered_paths,
+    )
+    mapping_payload_limits = _mapping_payload_limits_metadata(
+        config=payload_config,
+        matching_paths=covered_paths,
+        representative_paths=representative_paths,
+        source_ordered_pins=source_ordered_pins,
+        emitted_ordered_pins=ordered_pins,
+        source_ordered_cells=source_ordered_cells,
+        emitted_ordered_cells=ordered_cells,
+        source_ordered_nets=source_ordered_nets,
+        emitted_ordered_nets=ordered_nets,
+        all_route_branch_observations=all_route_branch_observations,
+        selected_route_branch_observations=selected_route_branch_observations,
+        emitted_route_branch_observations=route_branch_observations,
+        vivado_path_evidence_limits=vivado_path_evidence_limits,
+    )
+    generated_tcl_group = generated_tcl_by_group.get(group_name, {})
+    generated_tcl_text = ""
+    if generated_tcl_group:
+        generated_tcl_text = _non_empty_string(
+            generated_tcl_group.get("generated_tcl_text"),
+            f"generated_tcl.{group_name}.generated_tcl_text",
+        )
+    emit_through = group.get("emit_through")
+    match_anchor = group.get("match_anchor")
+    covered_path_payloads = [
+        _representative_seed_path_payload(
+            path,
+            covered_metadata[_non_empty_string(path.get("path_id"), "path_id")],
+            emit_through_present=isinstance(emit_through, Mapping),
+        )
+        for path in covered_paths
+    ]
+    representative_path_payloads = [
+        _representative_seed_path_payload(
+            path,
+            covered_metadata[_non_empty_string(path.get("path_id"), "path_id")],
+            emit_through_present=isinstance(emit_through, Mapping),
+        )
+        for path in representative_paths
+    ]
+    return {
+        "candidate_group_id": group_name,
+        "generated_vivado_path_group_name": group_name,
+        "group_kind": group_kind,
+        "no_through_fallback": bool(group.get("no_through_fallback")),
+        "seed_path_id": seed_path_id,
+        "seed_rank": _strict_int(group.get("seed_rank"), f"{group_name}.seed_rank"),
+        "seed_slack": _finite_number(group.get("seed_slack"), f"{group_name}.seed_slack"),
+        "covered_seed_path_ids": list(covered_seed_path_ids),
+        "covered_seed_count": len(covered_seed_path_ids),
+        "from_set": from_set,
+        "to_set": to_set,
+        "group_width": group_width,
+        "max_group_width": max_group_width,
+        "match_anchor": _copy_json_like(match_anchor),
+        "emit_through": _copy_json_like(emit_through),
+        "generated_group_path_tcl": generated_tcl_text,
+        "first_data_source_pin": first_data_source_pin,
+        "timing_endpoint_pins": to_set,
+        "capture_data_pins": capture_data_pins,
+        "ordered_pins": ordered_pins,
+        "ordered_cells": ordered_cells,
+        "ordered_nets": ordered_nets,
+        "route_branch_observations": route_branch_observations,
+        "covered_seed_paths": covered_path_payloads,
+        "vivado_path_evidence_limits": vivado_path_evidence_limits,
+        "mapping_payload_limits": mapping_payload_limits,
+        "representative_paths": representative_path_payloads,
+        "representative_path_count": len(representative_paths),
+        "matching_path_count": len(covered_paths),
+    }
+
+
+def _covered_seed_metadata_by_id(
+    group: Mapping[str, Any],
+    group_name: str,
+) -> dict[str, Mapping[str, Any]]:
+    result: dict[str, Mapping[str, Any]] = {}
+    for index, covered in enumerate(
+        _object_sequence(group.get("covered_seed_paths"), f"{group_name}.covered_seed_paths")
+    ):
+        path_id = _non_empty_string(
+            covered.get("path_id"),
+            f"{group_name}.covered_seed_paths[{index}].path_id",
+        )
+        result[path_id] = covered
+    return result
+
+
+def _covered_seed_paths_from_seed_pool(
+    *,
+    group_name: str,
+    covered_seed_path_ids: Sequence[str],
+    seed_paths_by_id: Mapping[str, Mapping[str, Any]],
+    covered_metadata: Mapping[str, Mapping[str, Any]],
+) -> list[Mapping[str, Any]]:
+    paths: list[Mapping[str, Any]] = []
+    for path_id in covered_seed_path_ids:
+        if path_id not in seed_paths_by_id:
+            raise RapidWrightMappingError(
+                f"{group_name} references seed path {path_id!r} missing from seed pool"
+            )
+        if path_id not in covered_metadata:
+            raise RapidWrightMappingError(
+                f"{group_name} missing covered_seed_paths metadata for {path_id!r}"
+            )
+        path = dict(seed_paths_by_id[path_id])
+        metadata = covered_metadata[path_id]
+        rank = _strict_int(path.get("path_rank"), f"{path_id}.path_rank")
+        metadata_rank = _strict_int(metadata.get("rank"), f"{path_id}.covered.rank")
+        if metadata_rank != rank:
+            raise RapidWrightMappingError(
+                f"{group_name} covered rank mismatch for {path_id}: {metadata_rank} != {rank}"
+            )
+        paths.append(path)
+    return _sort_paths_by_rank(paths)
+
+
+def _representative_seed_path_payload(
+    path: Mapping[str, Any],
+    covered_metadata: Mapping[str, Any],
+    *,
+    emit_through_present: bool,
+) -> dict[str, Any]:
+    path_id = _non_empty_string(path.get("path_id"), "path_id")
+    rank = _strict_int(path.get("path_rank"), f"{path_id}.path_rank")
+    slack = _finite_number(path.get("slack_ns"), f"{path_id}.slack_ns")
+    return {
+        "path_id": path_id,
+        "rank": rank,
+        "path_rank": rank,
+        "slack": slack,
+        "slack_ns": slack,
+        "startpoint": _non_empty_string(
+            path.get("timing_startpoint_pin"),
+            f"{path_id}.timing_startpoint_pin",
+        ),
+        "endpoint": _non_empty_string(
+            path.get("timing_endpoint_pin"),
+            f"{path_id}.timing_endpoint_pin",
+        ),
+        "timing_startpoint_pin": path.get("timing_startpoint_pin"),
+        "timing_endpoint_pin": path.get("timing_endpoint_pin"),
+        "first_data_source_pin": path.get("first_data_source_pin", ""),
+        "capture_data_pin": path.get("capture_data_pin", ""),
+        "admission_reason": covered_metadata.get("admission_reason", ""),
+        "branch_overlap_status": covered_metadata.get("branch_overlap_status", ""),
+        "emit_through_present": bool(emit_through_present),
+        "ordered_pins": _string_sequence(path.get("ordered_pins"), "ordered_pins"),
+        "ordered_cells": _string_sequence(path.get("ordered_cells"), "ordered_cells"),
+        "ordered_nets": _string_sequence(path.get("ordered_nets"), "ordered_nets"),
+        "net_source_pins": _string_sequence(path.get("net_source_pins"), "net_source_pins"),
+        "net_sink_pins": _string_sequence(path.get("net_sink_pins"), "net_sink_pins"),
+        "evidence_limits": _copy_json_like(path.get("evidence_limits", {})),
+        "branch_extraction": _copy_json_like(path.get("branch_extraction", {})),
+    }
+
+
+def _first_non_empty(values: Sequence[Any]) -> str:
+    for value in values:
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    raise RapidWrightMappingError("expected at least one non-empty string")
+
+
+def _validate_path_group_predicate_mapping_payload(
+    payload: Mapping[str, Any],
+) -> Mapping[str, Any]:
+    if not isinstance(payload, Mapping):
+        raise RapidWrightMappingError("predicate_mapping_payload must be an object")
+    if payload.get("schema_version") != PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_SCHEMA:
+        raise RapidWrightMappingError(
+            "predicate_mapping_payload schema_version must be "
+            f"{PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_SCHEMA!r}"
+        )
+    _non_empty_string(payload.get("target_clock"), "predicate_mapping_payload.target_clock")
+    groups = _predicate_payload_groups(payload)
+    if payload.get("candidate_group_count") != len(groups):
+        raise RapidWrightMappingError("predicate_mapping_payload candidate_group_count mismatch")
+    return payload
+
+
+def _predicate_payload_groups(payload: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    raw_groups = payload.get("candidate_groups")
+    if not isinstance(raw_groups, Sequence) or isinstance(
+        raw_groups,
+        (str, bytes, bytearray),
+    ):
+        raise RapidWrightMappingError("predicate_mapping_payload.candidate_groups must be a list")
+    result: list[Mapping[str, Any]] = []
+    seen: set[str] = set()
+    for index, group in enumerate(raw_groups):
+        if not isinstance(group, Mapping):
+            raise RapidWrightMappingError(
+                f"predicate_mapping_payload.candidate_groups[{index}] must be an object"
+            )
+        group_id = _non_empty_string(
+            group.get("candidate_group_id"),
+            f"predicate_mapping_payload.candidate_groups[{index}].candidate_group_id",
+        )
+        if group_id in seen:
+            raise RapidWrightMappingError(
+                f"duplicate predicate mapping group id: {group_id}"
+            )
+        seen.add(group_id)
+        group_kind = _non_empty_string(
+            group.get("group_kind"),
+            f"predicate_mapping_payload.candidate_groups[{index}].group_kind",
+        )
+        if group_kind not in {
+            GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER,
+            GROUP_KIND_EXACT_SEED_BOUNDARY,
+        }:
+            raise RapidWrightMappingError(
+                f"unsupported predicate mapping group kind: {group_kind}"
+            )
+        result.append(group)
+    return result
+
+
+def _validate_predicate_report_group_metadata(
+    report: Mapping[str, Any],
+    payload: Mapping[str, Any],
+) -> None:
+    expected_by_id = {
+        _non_empty_string(group.get("candidate_group_id"), "candidate_group_id"): group
+        for group in _predicate_payload_groups(payload)
+    }
+    raw_groups = report.get("candidate_groups")
+    if not isinstance(raw_groups, Sequence) or isinstance(
+        raw_groups,
+        (str, bytes, bytearray),
+    ):
+        raise RapidWrightMappingError("report.candidate_groups must be a list")
+    for index, report_group in enumerate(raw_groups):
+        if not isinstance(report_group, Mapping):
+            raise RapidWrightMappingError(f"report.candidate_groups[{index}] must be an object")
+        group_id = _non_empty_string(
+            report_group.get("candidate_group_id"),
+            f"report.candidate_groups[{index}].candidate_group_id",
+        )
+        expected = expected_by_id.get(group_id)
+        if expected is None:
+            raise RapidWrightMappingError(f"unexpected predicate report group {group_id}")
+        metadata_group = report_group
+        if "group_kind" not in metadata_group and isinstance(
+            report_group.get("mapping"),
+            Mapping,
+        ):
+            metadata_group = report_group["mapping"]
+        for field_name in (
+            "group_kind",
+            "from_set",
+            "to_set",
+            "covered_seed_path_ids",
+            "no_through_fallback",
+        ):
+            if metadata_group.get(field_name) != expected.get(field_name):
+                raise RapidWrightMappingError(
+                    f"report group {group_id}.{field_name} does not match payload"
+                )
+
+
+def _object_sequence(value: Any, field: str) -> list[Mapping[str, Any]]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        raise RapidWrightMappingError(f"{field} must be a list of objects")
+    result: list[Mapping[str, Any]] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, Mapping):
+            raise RapidWrightMappingError(f"{field}[{index}] must be an object")
+        result.append(item)
+    return result
 
 
 def _candidate_groups(snapshot: Mapping[str, Any]) -> list[Mapping[str, Any]]:

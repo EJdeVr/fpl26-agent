@@ -1206,6 +1206,180 @@ proc fpl26_resolve_path_group_emit_through_objects {requests} {
     }
 }
 
+proc fpl26_resolve_generated_path_group_tcl {max_group_width groups} {
+    set step validate_inputs
+    if {[catch {
+        if {![string is integer -strict $max_group_width] || $max_group_width < 1} {
+            error "max_group_width must be a positive integer"
+        }
+        set record_fields {}
+        set ok_count 0
+        set failed_count 0
+        set seen_predicates {}
+
+        foreach group $groups {
+            set status ok
+            set reason {}
+            set message {}
+            set group_name {}
+            set group_kind {}
+            set no_through_fallback false
+            set from_names {}
+            set to_names {}
+            set through_kind {}
+            set through_name {}
+            set group_width 0
+            set group_max_width $max_group_width
+            set covered_seed_path_ids {}
+            set from_count 0
+            set to_count 0
+            set through_count 0
+            set duplicate_predicate false
+
+            if {[catch {
+                if {[llength $group] != 10} {
+                    error "generated path-group record must contain 10 fields"
+                }
+                lassign $group \
+                    group_name group_kind no_through_fallback from_names to_names \
+                    through_kind through_name group_width group_max_width \
+                    covered_seed_path_ids
+                if {$group_name eq ""} {
+                    error "group_name must be non-empty"
+                }
+                if {$group_kind ne "critical_path_branch_cluster" && $group_kind ne "exact_seed_boundary"} {
+                    error "unsupported group_kind '$group_kind'"
+                }
+                if {$no_through_fallback ne "true" && $no_through_fallback ne "false"} {
+                    error "no_through_fallback must be true or false"
+                }
+                if {[llength $from_names] < 1} {
+                    error "from_set must contain at least one pin"
+                }
+                if {[llength $to_names] < 1} {
+                    error "to_set must contain at least one pin"
+                }
+                if {[llength $covered_seed_path_ids] < 1} {
+                    error "covered_seed_path_ids must not be empty"
+                }
+                if {![string is integer -strict $group_width] || $group_width < 0} {
+                    error "group_width must be a non-negative integer"
+                }
+                if {![string is integer -strict $group_max_width] || $group_max_width < 1} {
+                    error "group max width must be a positive integer"
+                }
+                if {$group_max_width > $max_group_width} {
+                    error "group max width exceeds request max_group_width"
+                }
+
+                set unique_from [lsort -unique $from_names]
+                set unique_to [lsort -unique $to_names]
+                if {[llength $unique_from] != [llength $from_names]} {
+                    error "from_set contains duplicate pins"
+                }
+                if {[llength $unique_to] != [llength $to_names]} {
+                    error "to_set contains duplicate pins"
+                }
+                set computed_width [expr {[llength $unique_from] * [llength $unique_to]}]
+                if {$computed_width != $group_width} {
+                    error "group_width does not match from/to set sizes"
+                }
+                if {$group_width > $group_max_width} {
+                    error "group_width exceeds max_group_width"
+                }
+
+                if {$group_kind eq "exact_seed_boundary"} {
+                    if {$no_through_fallback ne "true"} {
+                        error "exact_seed_boundary requires no_through_fallback"
+                    }
+                    if {$through_kind ne "" || $through_name ne ""} {
+                        error "exact_seed_boundary must not include through object"
+                    }
+                    if {[llength $covered_seed_path_ids] != 1} {
+                        error "exact_seed_boundary must cover exactly one seed path"
+                    }
+                } else {
+                    if {$no_through_fallback ne "false"} {
+                        error "clustered group cannot be no_through_fallback"
+                    }
+                    fpl26_feature_emit_through_getter $through_kind
+                    if {$through_name eq ""} {
+                        error "clustered group through_name must be non-empty"
+                    }
+                }
+
+                set predicate_key [list \
+                    $group_kind \
+                    [lsort $covered_seed_path_ids] \
+                    $unique_from \
+                    $unique_to \
+                    $through_kind \
+                    $through_name \
+                    $no_through_fallback]
+                if {[lsearch -exact $seen_predicates $predicate_key] >= 0} {
+                    set duplicate_predicate true
+                    error "duplicate generated path-group predicate"
+                }
+                lappend seen_predicates $predicate_key
+
+                set from_objects [fpl26_feature_resolve_exact_pin_list generated_path_group_from $from_names 1]
+                set to_objects [fpl26_feature_resolve_exact_pin_list generated_path_group_to $to_names 1]
+                set from_count [llength $from_objects]
+                set to_count [llength $to_objects]
+
+                if {$group_kind ne "exact_seed_boundary"} {
+                    set through_objects [fpl26_feature_resolve_exact_emit_through_object $through_kind $through_name]
+                    set through_count [llength $through_objects]
+                    if {$through_count != 1} {
+                        error [format "through object exact resolution count was %d for '%s'" $through_count $through_name]
+                    }
+                }
+            } group_message]} {
+                set status error
+                set reason generated_path_group_resolution_failed
+                set message $group_message
+            }
+
+            if {$status eq "ok"} {
+                incr ok_count
+            } else {
+                incr failed_count
+            }
+            lappend record_fields [list \
+                schema_version 1 \
+                status $status \
+                group_name $group_name \
+                group_kind $group_kind \
+                no_through_fallback $no_through_fallback \
+                from_count $from_count \
+                to_count $to_count \
+                through_count $through_count \
+                through_kind $through_kind \
+                through_name $through_name \
+                group_width $group_width \
+                max_group_width $group_max_width \
+                duplicate_predicate $duplicate_predicate \
+                reason $reason \
+                message $message]
+        }
+
+        fpl26_feature_put_record FPL26_FEATURE_GENERATED_PATH_GROUP_RESOLUTION [list \
+            schema_version 1 \
+            status ok \
+            source {Vivado generated path-group Tcl cheap resolution} \
+            group_count [llength $groups] \
+            ok_group_count $ok_count \
+            failed_group_count $failed_count \
+            max_group_width $max_group_width]
+        foreach fields $record_fields {
+            fpl26_feature_put_record FPL26_FEATURE_GENERATED_PATH_GROUP_RECORD $fields
+        }
+    } message]} {
+        fpl26_feature_error $step generated_path_group_resolution_failed $message
+        error $message
+    }
+}
+
 proc fpl26_feature_selector_timing_paths {analysis from_pin endpoint_pins max_paths nworst} {
     set command [list get_timing_paths -$analysis -from $from_pin]
     lappend command -to $endpoint_pins -max_paths $max_paths -nworst $nworst

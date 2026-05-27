@@ -25,12 +25,17 @@ CROSS_GROUP_MAX_SHARED_NETS_DEFAULT = 32
 CROSS_GROUP_MAX_DIAGNOSTIC_NET_SAMPLES_DEFAULT = 16
 
 _RELATIONSHIP_REASON_ORDER = (
-    "shared_first_data_source_pin",
+    "shared_seed_path",
+    "shared_seed_startpoint",
+    "shared_seed_endpoint",
+    "shared_emit_through_object",
+    "shared_match_anchor_resource",
     "shared_net",
     "shared_route_pips",
     "shared_route_tiles",
     "shared_vivado_congestion_area",
     "shared_rapidwright_pressure_region",
+    "shared_first_data_source_pin",
 )
 
 
@@ -67,6 +72,11 @@ class CrossGroupContextResult:
 @dataclass(frozen=True)
 class _GroupEvidence:
     candidate_group_id: str
+    seed_path_ids: frozenset[str]
+    seed_startpoints: frozenset[str]
+    seed_endpoints: frozenset[str]
+    emit_through_objects: frozenset[str]
+    match_anchor_resources: frozenset[str]
     data_sources: frozenset[str]
     net_names: frozenset[str]
     route_pip_keys: frozenset[str]
@@ -215,6 +225,15 @@ def _build_relationship(
     other: _GroupEvidence,
     config: CrossGroupContextConfig,
 ) -> tuple[dict[str, Any], dict[str, Any]]:
+    shared_seed_paths = sorted(reference.seed_path_ids & other.seed_path_ids)
+    shared_seed_startpoints = sorted(reference.seed_startpoints & other.seed_startpoints)
+    shared_seed_endpoints = sorted(reference.seed_endpoints & other.seed_endpoints)
+    shared_emit_through = sorted(
+        reference.emit_through_objects & other.emit_through_objects
+    )
+    shared_match_anchors = sorted(
+        reference.match_anchor_resources & other.match_anchor_resources
+    )
     shared_sources = sorted(reference.data_sources & other.data_sources)
     shared_nets_all = sorted(reference.net_names & other.net_names)
     shared_nets = shared_nets_all[: config.max_shared_nets]
@@ -246,6 +265,11 @@ def _build_relationship(
     relationship = {
         "other_candidate_group_id": other.candidate_group_id,
         "relationship_reasons": _relationship_reasons(
+            shared_seed_paths=shared_seed_paths,
+            shared_seed_startpoints=shared_seed_startpoints,
+            shared_seed_endpoints=shared_seed_endpoints,
+            shared_emit_through_objects=shared_emit_through,
+            shared_match_anchor_resources=shared_match_anchors,
             shared_data_sources=shared_sources,
             shared_nets=shared_nets_all,
             route_overlap=route_overlap,
@@ -256,6 +280,11 @@ def _build_relationship(
             "other_worst_slack_ns": other.worst_slack_ns,
             "other_tns_ns": other.tns_ns,
         },
+        "shared_seed_path_ids": shared_seed_paths,
+        "shared_seed_startpoints": shared_seed_startpoints,
+        "shared_seed_endpoints": shared_seed_endpoints,
+        "shared_emit_through_objects": shared_emit_through,
+        "shared_match_anchor_resources": shared_match_anchors,
         "shared_data_sources": shared_sources,
         "shared_nets": shared_nets,
         "route_overlap": route_overlap,
@@ -269,6 +298,11 @@ def _build_relationship(
         "shared_route_tile_count": shared_tile_count,
         "reference_route_pip_key_count": len(reference.route_pip_keys),
         "other_route_pip_key_count": len(other.route_pip_keys),
+        "shared_seed_path_count": len(shared_seed_paths),
+        "shared_seed_startpoint_count": len(shared_seed_startpoints),
+        "shared_seed_endpoint_count": len(shared_seed_endpoints),
+        "shared_emit_through_object_count": len(shared_emit_through),
+        "shared_match_anchor_resource_count": len(shared_match_anchors),
         "diagnostics": [],
     }
     if len(shared_nets_all) > len(shared_nets):
@@ -288,6 +322,11 @@ def _group_evidence(
 ) -> _GroupEvidence:
     group_id = _non_empty_string(group.get("candidate_group_id"), "candidate_group_id")
     diagnostics: list[str] = []
+    seed_path_ids = _group_seed_path_ids(group)
+    seed_startpoints = _group_seed_startpoints(group)
+    seed_endpoints = _group_seed_endpoints(group)
+    emit_through_objects = _group_emit_through_objects(group)
+    match_anchor_resources = _group_match_anchor_resources(group)
     data_sources = _group_data_sources(group, group_id)
     net_names = _group_net_names(group, enrichment_group)
     if not net_names:
@@ -307,6 +346,11 @@ def _group_evidence(
         raise CrossGroupContextError(f"{group_id}.timing must be an object")
     return _GroupEvidence(
         candidate_group_id=group_id,
+        seed_path_ids=frozenset(seed_path_ids),
+        seed_startpoints=frozenset(seed_startpoints),
+        seed_endpoints=frozenset(seed_endpoints),
+        emit_through_objects=frozenset(emit_through_objects),
+        match_anchor_resources=frozenset(match_anchor_resources),
         data_sources=frozenset(data_sources),
         net_names=frozenset(net_names),
         route_pip_keys=frozenset(route_pip_keys),
@@ -325,18 +369,72 @@ def _group_evidence(
 def _group_data_sources(group: Mapping[str, Any], group_id: str) -> set[str]:
     selector = group.get("selector")
     if not isinstance(selector, Mapping):
-        raise CrossGroupContextError(f"{group_id}.selector must be an object")
+        return set()
     if selector.get("group_kind") != SELECTOR_GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT:
-        raise CrossGroupContextError(
-            f"{group_id}.selector.group_kind must be "
-            f"{SELECTOR_GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT!r}"
-        )
+        return set()
     return {
         _non_empty_string(
             selector.get("first_data_source_pin"),
             f"{group_id}.selector.first_data_source_pin",
         )
     }
+
+
+def _group_seed_path_ids(group: Mapping[str, Any]) -> set[str]:
+    ids: set[str] = set(
+        _optional_string_list(group.get("covered_seed_path_ids"), "covered_seed_path_ids")
+    )
+    for path in _optional_object_list(group.get("covered_seed_paths")):
+        value = path.get("path_id")
+        if isinstance(value, str) and value.strip():
+            ids.add(value.strip())
+    return ids
+
+
+def _group_seed_startpoints(group: Mapping[str, Any]) -> set[str]:
+    result: set[str] = set(_optional_string_list(group.get("from_set"), "from_set"))
+    for path in _optional_object_list(group.get("covered_seed_paths")):
+        for field_name in ("startpoint", "timing_startpoint_pin", "seed_startpoint"):
+            value = path.get(field_name)
+            if isinstance(value, str) and value.strip():
+                result.add(value.strip())
+    return result
+
+
+def _group_seed_endpoints(group: Mapping[str, Any]) -> set[str]:
+    result: set[str] = set(_optional_string_list(group.get("to_set"), "to_set"))
+    for path in _optional_object_list(group.get("covered_seed_paths")):
+        for field_name in ("endpoint", "timing_endpoint_pin", "seed_endpoint"):
+            value = path.get(field_name)
+            if isinstance(value, str) and value.strip():
+                result.add(value.strip())
+    return result
+
+
+def _group_emit_through_objects(group: Mapping[str, Any]) -> set[str]:
+    emit_through = group.get("emit_through")
+    if not isinstance(emit_through, Mapping):
+        return set()
+    kind = emit_through.get("object_kind")
+    name = emit_through.get("object_name")
+    if not isinstance(kind, str) or not kind.strip():
+        return set()
+    if not isinstance(name, str) or not name.strip():
+        return set()
+    return {f"{kind.strip()}:{name.strip()}"}
+
+
+def _group_match_anchor_resources(group: Mapping[str, Any]) -> set[str]:
+    match_anchor = group.get("match_anchor")
+    if not isinstance(match_anchor, Mapping):
+        return set()
+    resource = match_anchor.get("resource")
+    if isinstance(resource, str) and resource.strip():
+        return {resource.strip()}
+    kind = match_anchor.get("kind")
+    if isinstance(kind, str) and kind.strip():
+        return {kind.strip()}
+    return set()
 
 
 def _group_net_names(
@@ -524,12 +622,22 @@ def _group_region_ids(
 
 def _relationship_reasons(
     *,
+    shared_seed_paths: Sequence[str],
+    shared_seed_startpoints: Sequence[str],
+    shared_seed_endpoints: Sequence[str],
+    shared_emit_through_objects: Sequence[str],
+    shared_match_anchor_resources: Sequence[str],
     shared_data_sources: Sequence[str],
     shared_nets: Sequence[str],
     route_overlap: Mapping[str, Any],
     shared_physical_regions: Mapping[str, Any],
 ) -> list[str]:
     present = {
+        "shared_seed_path": bool(shared_seed_paths),
+        "shared_seed_startpoint": bool(shared_seed_startpoints),
+        "shared_seed_endpoint": bool(shared_seed_endpoints),
+        "shared_emit_through_object": bool(shared_emit_through_objects),
+        "shared_match_anchor_resource": bool(shared_match_anchor_resources),
         "shared_first_data_source_pin": bool(shared_data_sources),
         "shared_net": bool(shared_nets),
         "shared_route_pips": route_overlap.get("shared_route_pip_count", 0) > 0,
@@ -618,9 +726,26 @@ def _validate_relationship_reasons(
             "are not in deterministic order or include duplicates"
         )
     shared_data_sources = relationship.get("shared_data_sources")
+    shared_seed_paths = relationship.get("shared_seed_path_ids")
+    shared_seed_startpoints = relationship.get("shared_seed_startpoints")
+    shared_seed_endpoints = relationship.get("shared_seed_endpoints")
+    shared_emit_through = relationship.get("shared_emit_through_objects")
+    shared_match_anchors = relationship.get("shared_match_anchor_resources")
     shared_nets = relationship.get("shared_nets")
     route_overlap = relationship.get("route_overlap")
     shared_regions = relationship.get("shared_physical_regions")
+    for field_name, value in (
+        ("shared_seed_path_ids", shared_seed_paths),
+        ("shared_seed_startpoints", shared_seed_startpoints),
+        ("shared_seed_endpoints", shared_seed_endpoints),
+        ("shared_emit_through_objects", shared_emit_through),
+        ("shared_match_anchor_resources", shared_match_anchors),
+    ):
+        if not isinstance(value, Sequence) or isinstance(
+            value,
+            (str, bytes, bytearray),
+        ):
+            raise CrossGroupContextError(f"{field_name} must be a list")
     if not isinstance(shared_data_sources, Sequence) or isinstance(
         shared_data_sources,
         (str, bytes, bytearray),
@@ -636,6 +761,11 @@ def _validate_relationship_reasons(
     if not isinstance(shared_regions, Mapping):
         raise CrossGroupContextError("shared_physical_regions must be an object")
     expected = _relationship_reasons(
+        shared_seed_paths=[str(item) for item in shared_seed_paths],
+        shared_seed_startpoints=[str(item) for item in shared_seed_startpoints],
+        shared_seed_endpoints=[str(item) for item in shared_seed_endpoints],
+        shared_emit_through_objects=[str(item) for item in shared_emit_through],
+        shared_match_anchor_resources=[str(item) for item in shared_match_anchors],
         shared_data_sources=[str(item) for item in shared_data_sources],
         shared_nets=[str(item) for item in shared_nets],
         route_overlap=route_overlap,
@@ -727,6 +857,11 @@ def _diagnostics_payload(
 def _group_diagnostics(evidence: _GroupEvidence) -> dict[str, Any]:
     return {
         "candidate_group_id": evidence.candidate_group_id,
+        "seed_path_count": len(evidence.seed_path_ids),
+        "seed_startpoint_count": len(evidence.seed_startpoints),
+        "seed_endpoint_count": len(evidence.seed_endpoints),
+        "emit_through_object_count": len(evidence.emit_through_objects),
+        "match_anchor_resource_count": len(evidence.match_anchor_resources),
         "data_source_count": len(evidence.data_sources),
         "net_count": len(evidence.net_names),
         "route_pip_key_count": len(evidence.route_pip_keys),
@@ -898,6 +1033,14 @@ def _object_list(value: Any, field: str) -> list[Mapping[str, Any]]:
     return result
 
 
+def _optional_object_list(value: Any) -> list[Mapping[str, Any]]:
+    if value is None:
+        return []
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        return []
+    return [item for item in value if isinstance(item, Mapping)]
+
+
 def _string_list(value: Any, field: str) -> list[str]:
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
         raise CrossGroupContextError(f"{field} must be a list")
@@ -905,6 +1048,12 @@ def _string_list(value: Any, field: str) -> list[str]:
     for index, item in enumerate(value):
         result.append(_non_empty_string(item, f"{field}[{index}]"))
     return result
+
+
+def _optional_string_list(value: Any, field: str) -> list[str]:
+    if value is None:
+        return []
+    return _string_list(value, field)
 
 
 def _non_empty_string(value: Any, field: str) -> str:

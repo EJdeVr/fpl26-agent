@@ -26,7 +26,11 @@ import java.util.Set;
 public final class CandidateGroupFeatureService {
     private static final String MAPPING_SCHEMA_VERSION = "rapidwright_mapping_report_v1";
     private static final String ENRICHMENT_SCHEMA_VERSION = "rapidwright_enrichment_v1";
-    private static final String SUPPORTED_GROUP_KIND = "exact_startpoint_to_endpoint";
+    private static final String GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT =
+        "exact_startpoint_to_endpoint";
+    private static final String GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER =
+        "critical_path_branch_cluster";
+    private static final String GROUP_KIND_EXACT_SEED_BOUNDARY = "exact_seed_boundary";
     private static final String SOURCE = "RapidWright routed DCP";
     private static final String FANOUT_SOURCE = "RapidWright netlist/connectivity";
     private static final String VIVADO_CONGESTION_SOURCE =
@@ -350,13 +354,48 @@ public final class CandidateGroupFeatureService {
     }
 
     private static GroupInput parseGroupInput(String groupJson) {
-        validateSelector(JsonSupport.requiredObjectField(groupJson, "selector"));
+        String groupKind = JsonSupport.optionalStringField(groupJson, "group_kind");
+        String selectorJson = JsonSupport.optionalObjectField(groupJson, "selector");
+        if (!selectorJson.isEmpty()) {
+            String selectorGroupKind = validateSelector(selectorJson, groupKind);
+            if (groupKind.isEmpty()) {
+                groupKind = selectorGroupKind;
+            }
+        }
+        if (!isSupportedGroupKind(groupKind)) {
+            throw new IllegalArgumentException("Unsupported candidate group_kind: " + groupKind);
+        }
+        List<String> fromSet = optionalStringArrayField(groupJson, "from_set");
+        List<String> toSet = optionalStringArrayField(groupJson, "to_set");
+        String firstDataSourcePin = JsonSupport.optionalStringField(
+            groupJson,
+            "first_data_source_pin"
+        );
+        if (firstDataSourcePin.isEmpty()) {
+            firstDataSourcePin = firstNonEmpty(fromSet, "from_set");
+        }
+        List<String> timingEndpointPins = optionalStringArrayField(
+            groupJson,
+            "timing_endpoint_pins"
+        );
+        if (timingEndpointPins.isEmpty()) {
+            timingEndpointPins = toSet;
+        }
         return new GroupInput(
             JsonSupport.requiredStringField(groupJson, "candidate_group_id"),
             JsonSupport.requiredStringField(groupJson, "generated_vivado_path_group_name"),
-            JsonSupport.requiredStringField(groupJson, "first_data_source_pin"),
-            JsonSupport.stringArrayField(groupJson, "timing_endpoint_pins"),
-            JsonSupport.stringArrayField(groupJson, "capture_data_pins"),
+            groupKind,
+            optionalBooleanField(groupJson, "no_through_fallback", false),
+            fromSet,
+            toSet,
+            optionalStringArrayField(groupJson, "covered_seed_path_ids"),
+            JsonSupport.optionalArrayField(groupJson, "covered_seed_paths"),
+            JsonSupport.optionalObjectField(groupJson, "match_anchor"),
+            JsonSupport.optionalObjectField(groupJson, "emit_through"),
+            JsonSupport.optionalStringField(groupJson, "generated_group_path_tcl"),
+            firstDataSourcePin,
+            timingEndpointPins,
+            optionalStringArrayField(groupJson, "capture_data_pins"),
             JsonSupport.stringArrayField(groupJson, "ordered_pins"),
             JsonSupport.stringArrayField(groupJson, "ordered_cells"),
             JsonSupport.stringArrayField(groupJson, "ordered_nets"),
@@ -367,15 +406,56 @@ public final class CandidateGroupFeatureService {
         );
     }
 
-    private static void validateSelector(String selectorJson) {
+    private static String validateSelector(String selectorJson, String topLevelGroupKind) {
         String groupKind = JsonSupport.requiredStringField(selectorJson, "group_kind");
-        if (!SUPPORTED_GROUP_KIND.equals(groupKind)) {
+        if (!topLevelGroupKind.isEmpty() && !topLevelGroupKind.equals(groupKind)) {
+            throw new IllegalArgumentException("candidate group_kind mismatch");
+        }
+        if (!isSupportedGroupKind(groupKind)) {
             throw new IllegalArgumentException("Unsupported candidate selector group_kind: " + groupKind);
         }
-        List<String> throughDataPins = JsonSupport.stringArrayField(selectorJson, "through_data_pins");
-        if (!throughDataPins.isEmpty()) {
-            throw new IllegalArgumentException("Candidate selector through_data_pins must be empty");
+        if (GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT.equals(groupKind)) {
+            List<String> throughDataPins = JsonSupport.stringArrayField(selectorJson, "through_data_pins");
+            if (!throughDataPins.isEmpty()) {
+                throw new IllegalArgumentException("Candidate selector through_data_pins must be empty");
+            }
         }
+        return groupKind;
+    }
+
+    private static boolean isSupportedGroupKind(String groupKind) {
+        return GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT.equals(groupKind)
+            || GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER.equals(groupKind)
+            || GROUP_KIND_EXACT_SEED_BOUNDARY.equals(groupKind);
+    }
+
+    private static List<String> optionalStringArrayField(String json, String fieldName) {
+        String arrayJson = JsonSupport.optionalArrayField(json, fieldName);
+        if (arrayJson.isEmpty()) {
+            return new ArrayList<>();
+        }
+        return JsonSupport.stringArrayField(json, fieldName);
+    }
+
+    private static boolean optionalBooleanField(
+        String json,
+        String fieldName,
+        boolean defaultValue
+    ) {
+        try {
+            return JsonSupport.requiredBooleanField(json, fieldName);
+        } catch (IllegalArgumentException exc) {
+            return defaultValue;
+        }
+    }
+
+    private static String firstNonEmpty(List<String> values, String fieldName) {
+        for (String value : values) {
+            if (value != null && !value.isBlank()) {
+                return value;
+            }
+        }
+        throw new IllegalArgumentException(fieldName + " must contain at least one object");
     }
 
     private static List<RouteBranchObservation> parseRouteBranchObservations(String groupJson) {
@@ -3069,6 +3149,37 @@ public final class CandidateGroupFeatureService {
             "generated_vivado_path_group_name",
             group.input.generatedGroupName
         );
+        appendStringField(builder, "group_kind", group.input.groupKind);
+        appendBooleanField(
+            builder,
+            "no_through_fallback",
+            group.input.noThroughFallback
+        );
+        appendStringArrayField(builder, "from_set", group.input.fromSet);
+        appendStringArrayField(builder, "to_set", group.input.toSet);
+        appendStringArrayField(
+            builder,
+            "covered_seed_path_ids",
+            group.input.coveredSeedPathIds
+        );
+        if (group.input.coveredSeedPathsJson != null
+            && !group.input.coveredSeedPathsJson.isEmpty()) {
+            appendFieldName(builder, "covered_seed_paths");
+            builder.append(group.input.coveredSeedPathsJson);
+        }
+        if (group.input.matchAnchorJson != null && !group.input.matchAnchorJson.isEmpty()) {
+            appendFieldName(builder, "match_anchor");
+            builder.append(group.input.matchAnchorJson);
+        }
+        if (group.input.emitThroughJson != null && !group.input.emitThroughJson.isEmpty()) {
+            appendFieldName(builder, "emit_through");
+            builder.append(group.input.emitThroughJson);
+        }
+        appendStringField(
+            builder,
+            "generated_group_path_tcl",
+            group.input.generatedGroupPathTcl
+        );
         appendIntField(
             builder,
             "representative_path_count",
@@ -4303,6 +4414,15 @@ public final class CandidateGroupFeatureService {
     private static final class GroupInput {
         private final String candidateGroupId;
         private final String generatedGroupName;
+        private final String groupKind;
+        private final boolean noThroughFallback;
+        private final List<String> fromSet;
+        private final List<String> toSet;
+        private final List<String> coveredSeedPathIds;
+        private final String coveredSeedPathsJson;
+        private final String matchAnchorJson;
+        private final String emitThroughJson;
+        private final String generatedGroupPathTcl;
         private final String firstDataSourcePin;
         private final List<String> timingEndpointPins;
         private final List<String> captureDataPins;
@@ -4317,6 +4437,15 @@ public final class CandidateGroupFeatureService {
         private GroupInput(
             String candidateGroupId,
             String generatedGroupName,
+            String groupKind,
+            boolean noThroughFallback,
+            List<String> fromSet,
+            List<String> toSet,
+            List<String> coveredSeedPathIds,
+            String coveredSeedPathsJson,
+            String matchAnchorJson,
+            String emitThroughJson,
+            String generatedGroupPathTcl,
             String firstDataSourcePin,
             List<String> timingEndpointPins,
             List<String> captureDataPins,
@@ -4330,6 +4459,15 @@ public final class CandidateGroupFeatureService {
         ) {
             this.candidateGroupId = candidateGroupId;
             this.generatedGroupName = generatedGroupName;
+            this.groupKind = groupKind;
+            this.noThroughFallback = noThroughFallback;
+            this.fromSet = fromSet;
+            this.toSet = toSet;
+            this.coveredSeedPathIds = coveredSeedPathIds;
+            this.coveredSeedPathsJson = coveredSeedPathsJson;
+            this.matchAnchorJson = matchAnchorJson;
+            this.emitThroughJson = emitThroughJson;
+            this.generatedGroupPathTcl = generatedGroupPathTcl;
             this.firstDataSourcePin = firstDataSourcePin;
             this.timingEndpointPins = timingEndpointPins;
             this.captureDataPins = captureDataPins;
