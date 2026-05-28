@@ -13,6 +13,30 @@ benchmarks:
     filter: amd_mini-isp_2025.1
 
 scenarios:
+  - id: feature_extraction
+    runtime: loop
+    planner: null
+    controller: planner_boundary
+    requests:
+      - type: get_global_features
+      - type: list_path_groups
+      - type: get_most_critical_group
+      - type: get_overlap_summary
+    max_iterations: 0
+  - id: physopt_runtime_most_critical
+    runtime: loop
+    planner: boundary
+    controller: planner_boundary
+    requests:
+      - type: get_global_features
+      - type: list_path_groups
+      - type: get_most_critical_group
+      - type: propose_physopt
+        action_id: physopt.runtime
+        target:
+          mode: most_critical_group
+        rationale: benchmark boundary smoke
+    max_iterations: 1
   - id: physopt_runtime_smoke
     runtime: loop
     planner: scripted

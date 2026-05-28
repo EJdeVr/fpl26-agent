@@ -10,7 +10,7 @@ import traceback
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
-from typing import Any, Iterable, Mapping
+from typing import Any, Iterable, Mapping, Sequence
 
 from jsonschema import Draft202012Validator
 
@@ -25,6 +25,7 @@ if str(SRC_ROOT) not in sys.path:
 
 from fpl26_agent.actions import ActionRegistry, build_default_action_registry
 from fpl26_agent.config import AgentConfig, PolicyThresholds, discover_rapidwright_jar, load_config
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.history.candidate_store import CandidateStore
 from fpl26_agent.planning import (
     NullPlanner,
@@ -70,8 +71,19 @@ from paths import (
 )
 from summary import print_summary_table, summary_row, write_summary
 from artifacts import (
+    project_planner_decisions,
     write_scenario_contract_files,
     write_scenario_summary,
+)
+from boundary_controller import (
+    BOUNDARY_CONTROLLER,
+    BOUNDARY_PLANNER,
+    BoundaryScenarioPlanner,
+    boundary_action_id,
+    boundary_trace_from_planner,
+    dry_run_boundary_trace,
+    execute_feature_boundary_requests_from_result,
+    validate_boundary_action_requests,
 )
 from dcp_retention import (
     DcpCleanupResult,
@@ -141,6 +153,7 @@ class TimelineLogger:
         input_dcp: Path,
         timeline_json: Path,
         timeline_md: Path,
+        diagnostics_policy: RunDiagnosticsPolicy | None = None,
     ) -> None:
         self.run_id = run_id
         self.benchmark_id = benchmark_id
@@ -148,6 +161,7 @@ class TimelineLogger:
         self.input_dcp = input_dcp
         self.timeline_json = timeline_json
         self.timeline_md = timeline_md
+        self.diagnostics_policy = diagnostics_policy or RunDiagnosticsPolicy.production()
         self.started = time.perf_counter()
         self.events: list[dict[str, Any]] = []
 
@@ -175,7 +189,14 @@ class TimelineLogger:
             "error": None if error is None else exception_summary(error),
         }
         if details:
-            record.update(json_ready(details))
+            record.update(
+                json_ready(
+                    _project_timeline_details(
+                        details,
+                        diagnostics_policy=self.diagnostics_policy,
+                    )
+                )
+            )
         if error is not None:
             record["error_class"] = error.__class__.__name__
         if traceback_text:
@@ -230,6 +251,65 @@ class TimelineLogger:
 
 
 
+
+
+def _project_timeline_details(
+    details: Mapping[str, Any],
+    *,
+    diagnostics_policy: RunDiagnosticsPolicy,
+) -> dict[str, Any]:
+    if (
+        diagnostics_policy.benchmark.include_case_timeline
+        or diagnostics_policy.tool.include_tool_timeline
+    ):
+        return dict(details)
+    compact: dict[str, Any] = {}
+    keep_keys = {
+        "action_id",
+        "available_action_count",
+        "benchmark_id",
+        "candidate_count",
+        "catalog_mode",
+        "classification",
+        "conclusion",
+        "dcp_index",
+        "dcp_retention",
+        "dcp_total",
+        "dry_run",
+        "failure_stage",
+        "final_official",
+        "input_after",
+        "input_before",
+        "max_iterations",
+        "message",
+        "planner",
+        "promoted_count",
+        "runtime",
+        "scenario",
+        "scenario_index",
+        "scenario_total",
+        "selected_action_spec",
+        "status",
+        "stop_reason",
+        "tool",
+        "total_elapsed_sec",
+    }
+    for key, value in details.items():
+        if key in keep_keys:
+            compact[key] = value
+        elif isinstance(value, Mapping):
+            compact[f"{key}_summary"] = {
+                "omitted_by_diagnostics_policy": True,
+                "key_count": len(value),
+            }
+        elif isinstance(value, (list, tuple)):
+            compact[f"{key}_summary"] = {
+                "omitted_by_diagnostics_policy": True,
+                "item_count": len(value),
+            }
+        else:
+            compact[f"{key}_omitted_by_diagnostics_policy"] = True
+    return compact
 
 
 class TracedCandidateStore(CandidateStore):
@@ -399,6 +479,13 @@ def validate_scenario_actions(
     scenario_spec: ScenarioSpec,
     action_registry: ActionRegistry,
 ) -> None:
+    if scenario_spec.controller == BOUNDARY_CONTROLLER:
+        validate_boundary_action_requests(
+            scenario_spec.requests,
+            action_registry=action_registry,
+            scenario_id=scenario_spec.id,
+        )
+        return
     if scenario_spec.action_id is not None:
         action_registry.validate_action_id(scenario_spec.action_id)
     for index, action in enumerate(scenario_spec.actions):
@@ -453,6 +540,7 @@ def run_one_scenario(
     dry_run: bool,
     action_registry: ActionRegistry,
     dcp_retention: DcpRetentionOptions,
+    diagnostics_profile: str = "benchmark",
 ) -> dict[str, Any]:
     scenario = scenario_spec.id
     print(f"\n[{dcp_index}/{dcp_total} scenario {scenario_index}/{scenario_total}] {dcp_path} :: {scenario}")
@@ -467,6 +555,10 @@ def run_one_scenario(
         benchmark_id=safe_benchmark,
         scenario=safe_scenario,
     )
+    diagnostics_policy = RunDiagnosticsPolicy.from_profile(
+        diagnostics_profile,
+        retention=dcp_retention.to_artifact_retention_policy(),
+    )
     timeline = TimelineLogger(
         run_id=run_id,
         benchmark_id=benchmark_id,
@@ -474,6 +566,7 @@ def run_one_scenario(
         input_dcp=dcp_path.resolve(),
         timeline_json=paths.timeline_json,
         timeline_md=paths.timeline_md,
+        diagnostics_policy=diagnostics_policy,
     )
     failure_dcp_preserver = FailureDcpPreserver(
         root=paths.preserved_candidate_root if dcp_retention.save_scratch_dcps else None,
@@ -494,8 +587,9 @@ def run_one_scenario(
     compatibility_action_id = scenario_spec.action_id
     planner_decision: PlannerDecision | None = None
     planner_traces: tuple[dict[str, Any], ...] = ()
+    boundary_request_trace: tuple[dict[str, Any], ...] = ()
+    runtime_planner = None
     dcp_cleanup = DcpCleanupResult()
-
     try:
         validate_artifact_id(benchmark_id)
         timeline.event(
@@ -543,6 +637,7 @@ def run_one_scenario(
         timeline.event(
             "planner.decision",
             details={
+                "controller": scenario_spec.controller,
                 "planner": scenario_spec.planner,
                 "decision": None if planner_decision is None else planner_decision.to_json_dict(),
                 "runtime": scenario_spec.runtime,
@@ -553,6 +648,9 @@ def run_one_scenario(
                 ),
                 "available_action_count": len(action_registry.all_specs()),
                 "planner_trace": list(planner_traces),
+                "boundary_request_trace": list(
+                    _boundary_trace_from_planner_traces(planner_traces)
+                ),
             },
         )
         if planner_decision is not None and planner_decision.kind == "invalid":
@@ -577,6 +675,7 @@ def run_one_scenario(
                     compatibility_action_id,
                 ),
                 dcp_retention=dcp_retention,
+                diagnostics_policy=diagnostics_policy,
                 stop_reason=planner_decision.reason,
                 warnings=("planner_stopped_before_tool_execution",),
                 event_type="planner.stop",
@@ -597,6 +696,7 @@ def run_one_scenario(
                     compatibility_action_id,
                 ),
                 dcp_retention=dcp_retention,
+                diagnostics_policy=diagnostics_policy,
             )
         failure_stage = "input_identity_before"
         input_before = timeline.timed("input.identity.before", lambda: fingerprint_checkpoint(dcp_path))
@@ -647,7 +747,12 @@ def run_one_scenario(
             "scenario.catalog",
             details={
                 "scenario": scenario,
-                "controller_scenario": compatibility_action_id or POLICY_SCENARIO,
+                "controller": scenario_spec.controller,
+                "controller_scenario": (
+                    scenario_spec.controller
+                    or compatibility_action_id
+                    or POLICY_SCENARIO
+                ),
                 "planner": scenario_spec.planner,
                 "action_id": compatibility_action_id,
                 "runtime": scenario_spec.runtime,
@@ -674,6 +779,7 @@ def run_one_scenario(
                 timeline,
                 preserved_candidate_root=paths.preserved_candidate_root,
                 failure_dcp_preserver=failure_dcp_preserver,
+                diagnostics_policy=diagnostics_policy,
             )
             return vivado_counter
 
@@ -694,6 +800,7 @@ def run_one_scenario(
                 inner,
                 timeline,
                 failure_dcp_preserver=failure_dcp_preserver,
+                diagnostics_policy=diagnostics_policy,
             )
             return rw_counter
 
@@ -708,6 +815,10 @@ def run_one_scenario(
         loop_started = time.perf_counter()
         if scenario_spec.runtime == "loop":
             timeline.event("runtime.loop.start")
+            runtime_planner = runtime_planner_for_scenario(
+                scenario_spec,
+                action_registry=action_registry,
+            )
             context = RunContext.from_config(
                 identity=RunIdentity(
                     run_id=f"{run_id}_{safe_scenario}",
@@ -722,7 +833,8 @@ def run_one_scenario(
                 vivado_session=vivado_factory(),
                 rw_worker=rw_factory(),
                 action_registry=action_registry,
-                planner=runtime_planner_for_scenario(scenario_spec),
+                planner=runtime_planner,
+                diagnostics_policy=diagnostics_policy,
                 worker_home=paths.worker_home,
                 preserved_candidate_root=(
                     paths.preserved_candidate_root
@@ -734,6 +846,7 @@ def run_one_scenario(
                 context,
                 candidate_store_factory=store_factory,
             )
+            boundary_request_trace = boundary_trace_from_planner(runtime_planner)
             runtime_end_event = "runtime.loop.end"
         else:
             timeline.event("runtime.compat.start")
@@ -749,6 +862,7 @@ def run_one_scenario(
                 vivado_session_factory=vivado_factory,
                 rw_worker_factory=rw_factory,
                 candidate_store_factory=store_factory,
+                diagnostics_policy=diagnostics_policy,
             )
             result = run_compatible_control_loop(request)
             runtime_end_event = "runtime.compat.end"
@@ -766,6 +880,26 @@ def run_one_scenario(
             },
         )
         failure_stage = "collect_post_loop_artifacts"
+        if (
+            scenario_spec.controller == BOUNDARY_CONTROLLER
+            and not boundary_request_trace
+            and result is not None
+        ):
+            boundary_request_trace = execute_feature_boundary_requests_from_result(
+                requests=scenario_spec.requests,
+                result=result,
+                action_registry=action_registry,
+                benchmark_id=benchmark_id,
+                scenario_id=scenario,
+                target_clock=active_config.contest_clock,
+            )
+            timeline.event(
+                "planner_boundary.feature_requests",
+                details={
+                    "controller": BOUNDARY_CONTROLLER,
+                    "boundary_request_trace": list(boundary_request_trace),
+                },
+            )
         final_identity = timeline.timed("official.final_identity", lambda: fingerprint_checkpoint(paths.official_output))
         input_after = timeline.timed("input.identity.after", lambda: fingerprint_checkpoint(dcp_path))
         artifacts = collect_artifacts(result, paths)
@@ -781,7 +915,13 @@ def run_one_scenario(
         )
         timeline.event(
             "feature_snapshot.summary",
-            details={"feature_snapshot": result.feature_snapshot},
+            details={
+                "feature_snapshot": (
+                    result.feature_snapshot
+                    if diagnostics_policy.benchmark.include_full_feature_snapshot_summary
+                    else feature_summary(dict(result.feature_snapshot or {}))
+                )
+            },
         )
         timeline.event(
             "policy.admission",
@@ -806,6 +946,7 @@ def run_one_scenario(
             vivado_counter,
             rw_counter,
             failure_dcp_preserver=failure_dcp_preserver,
+            diagnostics_policy=diagnostics_policy,
         )
         tool_state = tool_state_evidence(event_counts, result=result)
         classification = classify_control_loop_safety(
@@ -874,6 +1015,8 @@ def run_one_scenario(
         "run_id": run_id,
         "benchmark_id": benchmark_id,
         "scenario": scenario,
+        "controller": scenario_spec.controller,
+        "boundary_request_trace": list(boundary_request_trace),
         "planner": scenario_spec.planner,
         "runtime": scenario_spec.runtime,
         "action_id": compatibility_action_id,
@@ -882,7 +1025,11 @@ def run_one_scenario(
             action_registry,
             compatibility_action_id,
         ),
-        "planner_decisions": list(planner_traces),
+        "planner_decisions": project_planner_decisions(
+            planner_traces,
+            diagnostics_policy=diagnostics_policy,
+        ),
+        "diagnostics_policy": diagnostics_policy.to_dict(),
         "dry_run": dry_run,
         "dcp_retention": dcp_retention.to_json_dict(),
         "dcp_cleanup": dcp_cleanup.to_json_dict(),
@@ -916,12 +1063,14 @@ def run_one_scenario(
             vivado_counter,
             rw_counter,
             failure_dcp_preserver=failure_dcp_preserver,
+            diagnostics_policy=diagnostics_policy,
         ),
         "tool_state_evidence": tool_state_evidence(
             event_count_summary(
                 vivado_counter,
                 rw_counter,
                 failure_dcp_preserver=failure_dcp_preserver,
+                diagnostics_policy=diagnostics_policy,
             ),
             result=result,
         ),
@@ -944,8 +1093,19 @@ def run_one_scenario(
         ),
         "timestamp_utc": now_utc(),
     }
-    write_scenario_contract_files(paths, timeline.events, record, result=result)
-    write_scenario_summary(paths.scenario_summary_md, timeline.events, record)
+    write_scenario_contract_files(
+        paths,
+        timeline.events,
+        record,
+        result=result,
+        diagnostics_policy=diagnostics_policy,
+    )
+    write_scenario_summary(
+        paths.scenario_summary_md,
+        timeline.events,
+        record,
+        diagnostics_policy=diagnostics_policy,
+    )
     return record
 
 
@@ -1287,7 +1447,20 @@ def scenario_iterations(value: int | None, scenario: ScenarioSpec) -> int:
     return 4 if scenario.action_id is None else 1
 
 
-def runtime_planner_for_scenario(scenario_spec: ScenarioSpec):
+def runtime_planner_for_scenario(
+    scenario_spec: ScenarioSpec,
+    *,
+    action_registry: ActionRegistry | None = None,
+):
+    if scenario_spec.planner == BOUNDARY_PLANNER:
+        if scenario_spec.controller != BOUNDARY_CONTROLLER:
+            raise ValueError("planner boundary requires planner_boundary controller")
+        if action_registry is None:
+            raise ValueError("planner boundary requires an ActionRegistry")
+        return BoundaryScenarioPlanner(
+            requests=tuple(scenario_spec.requests),
+            action_registry=action_registry,
+        )
     if scenario_spec.planner == "null":
         return NullPlanner()
     if scenario_spec.planner == "scripted":
@@ -1314,7 +1487,7 @@ def runtime_planner_for_scenario(scenario_spec: ScenarioSpec):
             ]
         )
     raise ValueError(
-        f"runtime=loop supports planner null, scripted, or forced current-policy; "
+        f"runtime=loop supports planner null, scripted, boundary, or forced current-policy; "
         f"got {scenario_spec.planner!r}"
     )
 
@@ -1333,15 +1506,47 @@ def choose_compatibility_planner_decision(
         action_specs=action_specs,
         previous_attempts=(),
     )
+    if scenario_spec.planner == BOUNDARY_PLANNER:
+        action_filter = boundary_action_id(scenario_spec.requests)
+        trace = {
+            "trace_type": "planner_boundary_requests",
+            "planner": BOUNDARY_PLANNER,
+            "controller": scenario_spec.controller,
+            "scenario": scenario_spec.id,
+            "compatibility_action_filter": action_filter,
+            "boundary_request_trace": list(
+                dry_run_boundary_trace(
+                    scenario_spec.requests,
+                    action_registry=action_registry,
+                )
+            ),
+            "compatibility_mode": "planner_boundary_runtime_loop",
+            "selected_action_spec": selected_action_spec_summary(
+                action_registry,
+                action_filter,
+            ),
+            "available_action_count": len(action_specs),
+        }
+        return None, action_filter, (trace,)
     if scenario_spec.planner == "null":
         decision = NullPlanner().choose(request)
+        trace_record = _planner_decision_trace(
+            scenario_spec,
+            decision,
+            None,
+            action_registry=action_registry,
+        )
+        if scenario_spec.controller == BOUNDARY_CONTROLLER:
+            trace_record["controller"] = BOUNDARY_CONTROLLER
+            trace_record["compatibility_mode"] = "planner_boundary_feature_requests"
+            trace_record["boundary_request_trace"] = list(
+                dry_run_boundary_trace(
+                    scenario_spec.requests,
+                    action_registry=action_registry,
+                )
+            )
         return decision, None, (
-            _planner_decision_trace(
-                scenario_spec,
-                decision,
-                None,
-                action_registry=action_registry,
-            ),
+            trace_record,
         )
     if scenario_spec.planner == "scripted":
         actions = scenario_spec.actions
@@ -1403,7 +1608,7 @@ def choose_compatibility_planner_decision(
             ),
         )
     raise ValueError(
-        f"Scenario {scenario_spec.id!r} planner must be one of: scripted, null, current-policy"
+        f"Scenario {scenario_spec.id!r} planner must be one of: scripted, null, current-policy, boundary"
     )
 
 
@@ -1442,6 +1647,16 @@ def selected_action_spec_summary(
     if spec is None:
         return None
     return spec.compact_dict()
+
+
+def _boundary_trace_from_planner_traces(
+    planner_traces: Sequence[Mapping[str, Any]],
+) -> tuple[dict[str, Any], ...]:
+    for trace in planner_traces:
+        raw = trace.get("boundary_request_trace")
+        if isinstance(raw, Sequence) and not isinstance(raw, (str, bytes, bytearray)):
+            return tuple(dict(item) for item in raw if isinstance(item, Mapping))
+    return ()
 
 
 def load_recipe_provenance_records(paths: list[Path]) -> list[dict[str, Any]]:

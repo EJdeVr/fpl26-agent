@@ -16,6 +16,7 @@ It is the primary control-flow owner for the CLI and current optimizer smoke pat
 - optional `ActionRegistry`
 - optional `ActionPlanner`
 - optional feature cache and measurement-provider factory test seam
+- run-level diagnostics policy
 - `RunBudget`
 
 If no planner is supplied, the loop uses `NullPlanner`.
@@ -54,6 +55,12 @@ The evidence extractor uses Vivado for timing export, failing-seed path evidence
 Measurement is deliberately independent of planners, actions, recipes, benchmarks, and controller compatibility. The runtime may pass compact `previous_attempts` records into the extractor after physopt attempts; those records use stable `target_candidate_group_ids` and appear under `global_context.previous_attempts`.
 
 Previous-attempt records are planner overlay data. They are not part of the feature stage cache key. After a rejected or no-design-change attempt returns to the same lifecycle-derived clean best, the provider reuses cached design facts and applies the updated previous-attempt list as a copied overlay for measurement/planning compatibility. Promotions advance lifecycle generation/checkpoint identity, so provider-backed measurement naturally misses the old cache entry and recomputes for the new design.
+
+## Diagnostics Policy
+
+`RunContext` carries a `RunDiagnosticsPolicy` from `fpl26_agent.diagnostics.policy`. The runtime loop, `MeasurementProvider`, `FeatureProvider`, and benchmark bridge use that run-level policy to distinguish compact correctness evidence from optional verbose diagnostics.
+
+Production diagnostics keep checkpoint identity, metrics, validated action params, candidate records, recipe provenance, promotion results, equivalence records, official-output identity, compact planner/action records, and compact tool-state evidence. Debug and benchmark profiles may opt into full planner decisions, prepared/execution records, tool-state snapshots, feature operation timelines, raw generated Tcl text, and per-call benchmark artifacts.
 
 ## Feature Views
 

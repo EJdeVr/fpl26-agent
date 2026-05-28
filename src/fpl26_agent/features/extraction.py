@@ -11,6 +11,7 @@ import traceback
 from typing import Any
 
 from fpl26_agent.config import FeatureExtractionConfig, PolicyThresholds
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.feature_extraction_limits import (
     feature_extraction_limits_metadata,
     validate_feature_extraction_limit,
@@ -719,6 +720,7 @@ def extract_feature_evidence(
     previous_attempts: Sequence[Mapping[str, Any]] = (),
     vivado_congestion_report_path: Path | None = None,
     timeline: Any | None = None,
+    diagnostics_policy: RunDiagnosticsPolicy | None = None,
 ) -> FeatureEvidenceExtractionResult:
     """Build the production evidence-first feature snapshot from live sessions."""
 
@@ -1054,6 +1056,7 @@ def extract_feature_evidence(
             cross_group_context_diagnostics=cross_group_context_diagnostics,
             derived_evidence_flags_diagnostics=derived_evidence_flags_diagnostics,
             final_feature_matrix_builder=final_feature_matrix_from_snapshot,
+            diagnostics_policy=diagnostics_policy,
         )
     return FeatureEvidenceExtractionResult(
         feature_snapshot=feature_snapshot,

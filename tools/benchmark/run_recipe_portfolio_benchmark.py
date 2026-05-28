@@ -15,6 +15,7 @@ if str(SRC_ROOT) not in sys.path:
 
 from manifest import DEFAULT_SCENARIOS
 from runner import run_benchmark
+from fpl26_agent.diagnostics.policy import VALID_DIAGNOSTICS_PROFILES
 
 
 DEFAULT_OUTPUT_DIR = TOOL_DIR / "outputs"
@@ -69,14 +70,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument("--max-dcps", type=int, default=None, help="Bounded smoke mode: process at most N DCPs.")
     parser.add_argument(
         "--scenarios",
-        default=",".join(DEFAULT_SCENARIOS),
+        default=None,
         help=(
             "Comma-separated scenario list. Valid values: "
             "physopt.runtime, physopt.explore, physopt.routing_opt, "
             "physopt.critical_pin_opt, physopt.hold_fix, "
             "physopt.aggressive_hold_fix, physopt.clock_opt, "
             "physopt.restruct_opt, physopt.placement_opt, "
-            "physopt.critical_cell_opt, policy, feature_extraction."
+            "physopt.critical_cell_opt, policy, feature_extraction. "
+            "With a manifest, this filters manifest scenario ids."
         ),
     )
     parser.add_argument(
@@ -87,7 +89,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--planner",
-        choices=("current-policy", "scripted", "null"),
+        choices=("current-policy", "scripted", "null", "boundary"),
         default="current-policy",
         help="Planner mode for CLI scenarios when no manifest scenarios are supplied.",
     )
@@ -142,6 +144,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help=(
             "Keep scratch, lifecycle working-best, and preserved forensic candidate DCPs. "
             "By default the benchmark deletes these DCP bundles after recording JSON/MD evidence."
+        ),
+    )
+    parser.add_argument(
+        "--diagnostics-profile",
+        choices=tuple(sorted(VALID_DIAGNOSTICS_PROFILES)),
+        default="benchmark",
+        help=(
+            "Diagnostics policy profile for benchmark artifacts. The default keeps "
+            "current benchmark-oriented diagnostics; use production to verify compact output."
         ),
     )
     return parser

@@ -315,6 +315,7 @@ def run_optimizer_loop(
         ]
     )
     artifacts = _artifact_index(
+        diagnostics_policy=context.diagnostics_policy,
         store=store,
         regression_log=regression_log,
         recipe_provenance_paths=tuple(recipe_provenance_paths),
@@ -513,6 +514,7 @@ def _measure(
         critical_path_count=context.config.feature_extraction.critical_path_count,
         feature_cache=feature_cache,
         lifecycle=tool_state.lifecycle,
+        diagnostics_policy=context.diagnostics_policy,
     )
     measurement = provider.get_current_measurement(
         previous_attempts=previous_attempts,
@@ -565,6 +567,7 @@ def _planning_request(
         action_specs=registry.compact_specs(),
         previous_attempts=previous_attempts,
         remaining_seconds=context.budget.remaining_seconds(),
+        feature_provider=feature_provider,
     )
 
 
@@ -719,6 +722,7 @@ def _action_equivalence_mode(prepared: PreparedAction) -> EquivalenceMode:
 
 def _artifact_index(
     *,
+    diagnostics_policy: Any,
     store: CandidateStore | None,
     regression_log: RegressionLog | None,
     recipe_provenance_paths: tuple[Path, ...],
@@ -742,8 +746,167 @@ def _artifact_index(
         "equivalence_artifact_paths": equivalence_artifact_paths,
         "regression_log_path": None if regression_log is None else regression_log.path,
         "regression_log_exists": False if regression_log is None else regression_log.path.is_file(),
-        "tool_state_snapshots": tool_state_snapshots,
-        "planner_records": planner_records,
+        "tool_state_snapshots": _project_tool_state_snapshots(
+            tool_state_snapshots,
+            diagnostics_policy=diagnostics_policy,
+        ),
+        "planner_records": _project_planner_records(
+            planner_records,
+            diagnostics_policy=diagnostics_policy,
+        ),
+    }
+
+
+def _project_planner_records(
+    planner_records: tuple[Mapping[str, Any], ...],
+    *,
+    diagnostics_policy: Any,
+) -> tuple[Mapping[str, Any], ...]:
+    runtime_policy = getattr(diagnostics_policy, "runtime", None)
+    projected: list[Mapping[str, Any]] = []
+    for record in planner_records:
+        trace_type = record.get("trace_type")
+        if trace_type == "planner_decision":
+            if getattr(runtime_policy, "include_planner_trace", False):
+                projected.append(dict(record))
+            else:
+                decision = record.get("decision")
+                projected.append(
+                    {
+                        "trace_type": trace_type,
+                        "runtime": record.get("runtime"),
+                        "iteration": record.get("iteration"),
+                        **_compact_decision(decision),
+                    }
+                )
+            continue
+        if trace_type == "action_prepared":
+            if getattr(runtime_policy, "include_action_prepared_record", False):
+                projected.append(dict(record))
+            else:
+                prepared = record.get("prepared_action")
+                projected.append(
+                    {
+                        "trace_type": trace_type,
+                        "runtime": record.get("runtime"),
+                        "iteration": record.get("iteration"),
+                        **_compact_prepared_action(prepared),
+                    }
+                )
+            continue
+        if trace_type == "action_execution":
+            if getattr(runtime_policy, "include_action_execution_record", False):
+                projected.append(dict(record))
+            else:
+                execution = record.get("execution")
+                projected.append(
+                    {
+                        "trace_type": trace_type,
+                        "runtime": record.get("runtime"),
+                        "iteration": record.get("iteration"),
+                        **_compact_execution(execution),
+                    }
+                )
+            continue
+        projected.append(dict(record))
+    return tuple(projected)
+
+
+def _compact_decision(decision: Any) -> dict[str, Any]:
+    if not isinstance(decision, Mapping):
+        return {"decision_available": False}
+    action = decision.get("action")
+    action_id = None
+    if isinstance(action, Mapping):
+        action_id = action.get("action_id")
+    return {
+        "decision_available": True,
+        "decision_kind": decision.get("kind"),
+        "reason": decision.get("reason"),
+        "action_id": action_id,
+    }
+
+
+def _compact_prepared_action(prepared: Any) -> dict[str, Any]:
+    if not isinstance(prepared, Mapping):
+        return {"prepared_action_available": False}
+    metadata = prepared.get("metadata")
+    candidate_id = metadata.get("candidate_id") if isinstance(metadata, Mapping) else None
+    return {
+        "prepared_action_available": True,
+        "action_id": prepared.get("action_id"),
+        "attempt_key": prepared.get("attempt_key"),
+        "candidate_id": candidate_id,
+        "validated_params": dict(prepared.get("params") or {}),
+    }
+
+
+def _compact_execution(execution: Any) -> dict[str, Any]:
+    if not isinstance(execution, Mapping):
+        return {"execution_available": False}
+    return {
+        "execution_available": True,
+        "action_id": execution.get("action_id"),
+        "candidate_id": execution.get("candidate_id"),
+        "mutated": execution.get("mutated"),
+        "candidate_path": execution.get("candidate_path"),
+        "failure_reason": execution.get("failure_reason"),
+        "provenance_path": execution.get("provenance_path"),
+        "movement_proof_path": execution.get("movement_proof_path"),
+    }
+
+
+def _project_tool_state_snapshots(
+    tool_state_snapshots: tuple[Mapping[str, Any], ...],
+    *,
+    diagnostics_policy: Any,
+) -> tuple[Mapping[str, Any], ...]:
+    runtime_policy = getattr(diagnostics_policy, "runtime", None)
+    if getattr(runtime_policy, "include_tool_state_snapshots", False):
+        return tuple(dict(snapshot) for snapshot in tool_state_snapshots)
+    return tuple(_compact_tool_state_snapshot(snapshot) for snapshot in tool_state_snapshots)
+
+
+def _compact_tool_state_snapshot(snapshot: Mapping[str, Any]) -> Mapping[str, Any]:
+    state = snapshot.get("state")
+    if not isinstance(state, Mapping):
+        return {
+            "label": snapshot.get("label"),
+            "iteration": snapshot.get("iteration"),
+            "state_available": False,
+        }
+    engines = state.get("engines")
+    compact_engines: dict[str, Any] = {}
+    if isinstance(engines, Mapping):
+        for engine_name, engine in engines.items():
+            if not isinstance(engine, Mapping):
+                continue
+            compact_engines[str(engine_name)] = {
+                "state": engine.get("state"),
+                "generation_id": engine.get("generation_id"),
+                "checkpoint": _compact_checkpoint_identity(engine.get("checkpoint")),
+            }
+    return {
+        "label": snapshot.get("label"),
+        "iteration": snapshot.get("iteration"),
+        "state": {
+            "generation_id": state.get("generation_id"),
+            "durable_best": _compact_checkpoint_identity(state.get("durable_best")),
+            "engines": compact_engines,
+            "restore_count": state.get("restore_count"),
+            "reload_counts": state.get("reload_counts"),
+            "promote_count": state.get("promote_count"),
+        },
+    }
+
+
+def _compact_checkpoint_identity(value: Any) -> Any:
+    if not isinstance(value, Mapping):
+        return value
+    return {
+        key: value.get(key)
+        for key in ("path", "sha256", "byte_count", "mtime_ns", "generation_id")
+        if key in value
     }
 
 

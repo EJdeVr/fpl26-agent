@@ -92,6 +92,7 @@ def run_benchmark(args: argparse.Namespace) -> BenchmarkRunResult:
         f"output={'keep' if dcp_retention.save_output_dcp else 'delete'}, "
         f"scratch={'keep' if dcp_retention.save_scratch_dcps else 'delete'}"
     )
+    print(f"Diagnostics profile: {run_settings.diagnostics_profile}")
     if skipped_dcp_paths:
         print(
             "Skipped generated Output/Scratch DCPs: "
@@ -134,6 +135,7 @@ def run_benchmark(args: argparse.Namespace) -> BenchmarkRunResult:
                 dry_run=args.dry_run,
                 action_registry=action_registry,
                 dcp_retention=dcp_retention,
+                diagnostics_profile=run_settings.diagnostics_profile,
             )
             records.append(record)
             rows.append(summary_row(record))

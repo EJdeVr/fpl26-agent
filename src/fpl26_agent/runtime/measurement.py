@@ -7,6 +7,7 @@ from pathlib import Path
 from typing import Any
 
 from fpl26_agent.config import FeatureExtractionConfig, PolicyThresholds
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.features.core.cache import FeatureStageCache
 from fpl26_agent.features.core.design_state import FeatureDesignState
 from fpl26_agent.features.extraction import (
@@ -51,6 +52,7 @@ def measure_current_best(
     feature_cache: FeatureStageCache | None = None,
     lifecycle: Any | None = None,
     design_state: FeatureDesignState | None = None,
+    diagnostics_policy: RunDiagnosticsPolicy | None = None,
 ) -> CurrentMeasurement:
     from fpl26_agent.runtime.measurement_provider import MeasurementProvider
 
@@ -68,6 +70,7 @@ def measure_current_best(
         feature_cache=feature_cache,
         lifecycle=lifecycle,
         design_state=design_state,
+        diagnostics_policy=diagnostics_policy,
         extraction_fn=extract_feature_evidence,
     )
     return provider.get_current_measurement(previous_attempts=previous_attempts)

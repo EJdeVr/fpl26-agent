@@ -7,6 +7,7 @@ import time
 from typing import Any
 
 from fpl26_agent.actions import build_default_action_registry
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.planning import NullPlanner, PlannedAction, ScriptedPlanner
 from fpl26_agent.runtime.context import RunContext, RunIdentity
 from fpl26_agent.runtime.loop import PLANNER_NO_ACTION, run_optimizer_loop
@@ -39,6 +40,7 @@ class BenchmarkRunRequest:
     rw_worker_factory: SessionFactory
     candidate_store_factory: CandidateStoreFactory
     max_seconds: float | None = None
+    diagnostics_policy: RunDiagnosticsPolicy | None = None
 
     def to_run_context(self) -> RunContext:
         registry = build_default_action_registry()
@@ -70,6 +72,7 @@ class BenchmarkRunRequest:
             rw_worker=self.rw_worker_factory(),
             action_registry=registry,
             planner=planner,
+            diagnostics_policy=self.diagnostics_policy,
         )
 
 

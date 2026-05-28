@@ -5,6 +5,7 @@ from dataclasses import dataclass
 from pathlib import Path
 from typing import Any
 
+from fpl26_agent.diagnostics.policy import ArtifactRetentionPolicy
 from fpl26_agent.validation.checkpoint_manager import discard_checkpoint_bundle
 
 try:
@@ -23,6 +24,22 @@ class DcpRetentionOptions:
             "save_output_dcp": self.save_output_dcp,
             "save_scratch_dcps": self.save_scratch_dcps,
         }
+
+    def to_artifact_retention_policy(self) -> ArtifactRetentionPolicy:
+        return ArtifactRetentionPolicy(
+            save_output_dcp=self.save_output_dcp,
+            save_scratch_dcps=self.save_scratch_dcps,
+        )
+
+    @classmethod
+    def from_artifact_retention_policy(
+        cls,
+        policy: ArtifactRetentionPolicy,
+    ) -> "DcpRetentionOptions":
+        return cls(
+            save_output_dcp=policy.save_output_dcp,
+            save_scratch_dcps=policy.save_scratch_dcps,
+        )
 
 
 @dataclass(frozen=True)

@@ -5,6 +5,7 @@ import unittest
 from dataclasses import replace
 from pathlib import Path
 
+from fpl26_agent.diagnostics.policy import ArtifactRetentionPolicy
 from tools.benchmark.dcp_retention import DcpRetentionOptions, apply_dcp_retention
 from tools.benchmark.paths import scenario_paths
 
@@ -106,6 +107,22 @@ class BenchmarkDcpRetentionTests(unittest.TestCase):
             self.assertTrue(outside.exists())
             self.assertTrue(cleanup.errors)
             self.assertIn("outside_managed_benchmark_area", cleanup.errors[0]["error"])
+
+    def test_retention_options_convert_to_artifact_retention_policy(self) -> None:
+        retention = DcpRetentionOptions(
+            save_output_dcp=True,
+            save_scratch_dcps=True,
+        )
+
+        policy = retention.to_artifact_retention_policy()
+        round_trip = DcpRetentionOptions.from_artifact_retention_policy(policy)
+
+        self.assertIsInstance(policy, ArtifactRetentionPolicy)
+        self.assertTrue(policy.save_output_dcp)
+        self.assertTrue(policy.save_scratch_dcps)
+        self.assertFalse(policy.save_rejected_candidate_dcps)
+        self.assertFalse(policy.save_failure_forensics_dcps)
+        self.assertEqual(round_trip, retention)
 
 
 if __name__ == "__main__":

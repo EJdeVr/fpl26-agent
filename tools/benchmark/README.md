@@ -9,7 +9,7 @@ The current implementation supports two runtime engine labels:
 
 The output contract should remain stable throughout the migration.
 
-The `feature_extraction` scenario is the controller-compatible feature-only path. It requires `runtime: loop`, `planner: null`, and `max_iterations: 0`; the runtime measures the design and stops without attempting a candidate. The focused `tools/feature_extraction/feature_extraction_benchmark.py` harness is developer/stage tooling rather than the controller proof path.
+The `feature_extraction` scenario is the controller-compatible feature-only path. It requires `runtime: loop`, `planner: null`, and `max_iterations: 0`; the runtime measures the design and stops without attempting a candidate. When a manifest sets `controller: planner_boundary`, its feature requests are decoded into planner-boundary request objects and dispatched through `FeatureProvider` after the measure-only runtime pass. The focused `tools/feature_extraction/feature_extraction_benchmark.py` harness is developer/stage tooling rather than the controller proof path.
 
 Each benchmark invocation creates one timestamped run directory under the configured
 output root, for example `tools/benchmark/outputs/20260525T132421941918Z/`.
@@ -54,20 +54,41 @@ Use a one-iteration smoke on small DCPs when Vivado, RapidWright, and the benchm
 python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --max-dcps 1
 ```
 
-The manifest targets `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1` with scripted `physopt.runtime` actions plus no-action/null-planner scenarios for artifact-shape checks. Ad hoc CLI scenarios may use `feature_extraction`, `policy`, or any executable physopt action, including `physopt.routing_opt`, `physopt.hold_fix`, and the other directive-specific presets.
+The manifest targets `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1` with scripted `physopt.runtime` actions, planner-boundary physopt requests, and no-action/null-planner scenarios for artifact-shape checks. Ad hoc CLI scenarios may use `feature_extraction`, `policy`, or any executable physopt action, including `physopt.routing_opt`, `physopt.hold_fix`, and the other directive-specific presets.
 
 By default, real benchmark runs delete bulky DCP bundles after recording checkpoint identities and JSON/Markdown evidence. Use `--save-output-dcp` to keep per-scenario `official_output.dcp`; use `--save-scratch-dcps` to keep scratch, lifecycle working-best, and preserved forensic candidate DCPs. The manifest equivalents are `run.save_output_dcp` and `run.save_scratch_dcps`.
 
 ## Planner Modes
 
-The benchmark accepts `planner: scripted`, `planner: null`, and `planner: current-policy`.
-For ad hoc non-manifest runs, use `--planner scripted`, `--planner null`, or `--planner current-policy`.
+The benchmark accepts `planner: scripted`, `planner: null`, `planner: boundary`, and `planner: current-policy`.
+For ad hoc non-manifest runs, use `--planner scripted`, `--planner null`, or `--planner current-policy`. `planner: boundary` is manifest-only because it needs explicit `controller: planner_boundary` request records.
 
 - `scripted` records a final-shaped planner decision. Supported actions are selected by the runtime loop.
 - `null` records a stop decision and writes the artifact contract without running FPGA tools.
+- `boundary` decodes manifest requests, dispatches them through `PlannerBoundaryDispatcher`, and prepares physopt actions only through `ActionGateway` and `ActionRegistry`.
 - `current-policy` is a compatibility label. Forced runtime-loop scenarios are translated into scripted action choices and recorded in `planner_trace.jsonl`.
 
 Scripted action `params` are preserved in planner traces and validated against the action registry before tool startup. Physopt actions run globally when params omit path groups; use `target_path_group_ids` for generated candidate groups or `vivado_path_groups` for existing Vivado path group names.
+
+Planner-boundary manifest scenarios use structured requests instead of raw action params:
+
+```yaml
+scenarios:
+  - id: physopt_runtime_most_critical
+    runtime: loop
+    planner: boundary
+    controller: planner_boundary
+    requests:
+      - type: get_global_features
+      - type: list_path_groups
+      - type: get_most_critical_group
+      - type: propose_physopt
+        action_id: physopt.runtime
+        target:
+          mode: most_critical_group
+```
+
+Boundary scenarios reject raw Tcl, generated Tcl text, direct recipe params, checkpoint paths, and arbitrary Vivado path-group names as planner input.
 
 ## Per-scenario artifact contract
 
@@ -84,3 +105,5 @@ Each scenario output directory writes:
 - `artifacts/`
 
 If a current compatibility path cannot expose a field yet, the file is still written with `available: false` and a reason.
+
+Planner-boundary scenarios add compact `controller` and `boundary_request_trace` fields to `summary.json`, `summary.md`, and `planner_trace.jsonl`. The trace records request class, dispatcher/gateway, FeatureProvider group provenance, ActionGateway/ActionRegistry validation, and the planned action params used by the normal runtime loop.

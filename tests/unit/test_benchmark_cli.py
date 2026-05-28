@@ -19,6 +19,16 @@ class BenchmarkCliTests(unittest.TestCase):
         self.assertEqual(exit_code, 17)
         runner.assert_called_once()
         self.assertTrue(getattr(runner.call_args.args[0], "dry_run"))
+        self.assertIsNone(getattr(runner.call_args.args[0], "scenarios"))
+
+    def test_manifest_scenario_filter_is_optional(self) -> None:
+        tool = _load_tool_module()
+
+        args = tool.parse_args_for_test(
+            ["--manifest", "tools/benchmark/benchmark_manifest.example.yaml", "--scenarios", "feature_extraction"]
+        )
+
+        self.assertEqual(args.scenarios, "feature_extraction")
 
 
 def _load_tool_module():

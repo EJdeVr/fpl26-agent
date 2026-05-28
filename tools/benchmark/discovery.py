@@ -59,7 +59,12 @@ def discover_benchmark_cases(
     cases: list[tuple[BenchmarkSpec, Path]] = []
     skipped: list[Path] = []
     if dry_run:
-        for spec in benchmark_specs:
+        selected_specs = (
+            benchmark_specs
+            if max_dcps is None
+            else benchmark_specs[:max_dcps]
+        )
+        for spec in selected_specs:
             cases.append((spec, Path(f"{spec.id}.dcp")))
         return cases, skipped
     for spec in benchmark_specs:

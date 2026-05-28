@@ -8,6 +8,7 @@ from types import SimpleNamespace
 
 from fpl26_agent.actions import build_default_action_registry
 from fpl26_agent.config import load_config, repo_root
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
 from fpl26_agent.metrics.hold_pulse import HoldPulseResult
 from fpl26_agent.metrics.route_status import FastGateResult
@@ -221,13 +222,37 @@ class RuntimeLoopFakeTests(unittest.TestCase):
             any(record.get("trace_type") == "action_execution" for record in planner_records)
         )
         prepared = next(
-            record["prepared_action"]
+            record
             for record in planner_records
             if record.get("trace_type") == "action_prepared"
         )
-        self.assertEqual(prepared["params"]["physopt_mode"], "scoped_routing_opt")
-        self.assertEqual(prepared["params"]["target_path_group_ids"], ["PG_AUTO_0"])
+        self.assertEqual(
+            prepared["validated_params"]["physopt_mode"],
+            "scoped_routing_opt",
+        )
+        self.assertEqual(
+            prepared["validated_params"]["target_path_group_ids"],
+            ["PG_AUTO_0"],
+        )
         self.assertIn("attempt_key", prepared)
+        self.assertNotIn("prepared_action", prepared)
+
+        debug_result = run_optimizer_loop(
+            self._context(
+                planner=ScriptedPlanner(
+                    [PlannedAction("physopt.runtime", rationale="smoke")]
+                ),
+                diagnostics_policy=RunDiagnosticsPolicy.from_profile("benchmark"),
+            ),
+            measure_fn=_measurement_factory(),
+            promotion_gate_fn=_promotion_gate(promoted=True),
+        )
+        debug_prepared = next(
+            record["prepared_action"]
+            for record in debug_result.artifacts["planner_records"]
+            if record.get("trace_type") == "action_prepared"
+        )
+        self.assertEqual(debug_prepared["params"]["physopt_mode"], "scoped_routing_opt")
 
     def test_rejected_candidate_restores_clean_best_state(self) -> None:
         rw_worker = FakeRwWorker()
@@ -274,6 +299,7 @@ class RuntimeLoopFakeTests(unittest.TestCase):
         vivado: FakeVivado | None = None,
         rw_worker: FakeRwWorker | None = None,
         max_iterations: int = 1,
+        diagnostics_policy: RunDiagnosticsPolicy | None = None,
     ) -> RunContext:
         return RunContext.from_config(
             identity=RunIdentity(
@@ -289,6 +315,7 @@ class RuntimeLoopFakeTests(unittest.TestCase):
             rw_worker=rw_worker or FakeRwWorker(),
             action_registry=build_default_action_registry(),
             planner=planner,
+            diagnostics_policy=diagnostics_policy,
         )
 
 

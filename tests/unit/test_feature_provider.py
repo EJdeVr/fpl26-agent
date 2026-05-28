@@ -6,6 +6,7 @@ from typing import Any
 
 import pytest
 
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.features.extraction import FeatureEvidenceExtractionResult
 from fpl26_agent.features.views.common import FeatureViewProjectionError
 from tests.evidence_fixtures import (
@@ -416,6 +417,31 @@ def test_previous_attempt_overlay_is_not_part_of_feature_stage_keys() -> None:
     )
 
 
+def test_diagnostics_policy_is_carried_without_changing_cache_keys() -> None:
+    from fpl26_agent.features.core.cache import FeatureStageCache
+
+    cache = FeatureStageCache()
+    result = _feature_result()
+    production = _provider(
+        lambda **_: result,
+        cache=cache,
+        design_state=_design_state(),
+        diagnostics_policy=RunDiagnosticsPolicy.production(),
+    )
+    debug = _provider(
+        lambda **_: pytest.fail("diagnostics policy must not force recomputation"),
+        cache=cache,
+        design_state=_design_state(),
+        diagnostics_policy=RunDiagnosticsPolicy.debug(),
+    )
+
+    assert production.diagnostics_policy.profile == "production"
+    assert debug.diagnostics_policy.profile == "debug"
+    assert production.get_full_production_result() is result
+    assert debug.get_full_production_result() is result
+    assert production.get_cache_accesses()[0].key == debug.get_cache_accesses()[0].key
+
+
 def test_record_attempt_overlay_and_refresh_design_state() -> None:
     from fpl26_agent.features.core.cache import FeatureStageCache
     from fpl26_agent.features.views.planning_view import FeatureViewRequest
@@ -462,6 +488,7 @@ def _provider(
     design_state: Any | None = None,
     config: Any | None = None,
     previous_attempts: tuple[dict[str, Any], ...] | None = None,
+    diagnostics_policy: Any | None = None,
 ):
     from fpl26_agent.features.core.provider import FeatureProvider
 
@@ -478,6 +505,7 @@ def _provider(
         cache=cache,
         lifecycle=lifecycle,
         design_state=design_state,
+        diagnostics_policy=diagnostics_policy,
     )
 
 

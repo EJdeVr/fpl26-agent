@@ -4,7 +4,7 @@ The general benchmark harness is `tools/benchmark/run_recipe_portfolio_benchmark
 
 It is the restructuring safety harness and the primary proof path for the current runtime loop. Keep it working after every cleanup seam.
 
-The general benchmark `feature_extraction` scenario is the controller-compatible feature-only smoke. It requires `runtime=loop`, `planner=null`, and `max_iterations=0`; it measures the design through the same runtime loop and measurement path used by production behavior, then stops with measure-only evidence.
+The general benchmark `feature_extraction` scenario is the controller-compatible feature-only smoke. It requires `runtime=loop`, `planner=null`, and `max_iterations=0`; it measures the design through the same runtime loop and measurement path used by production behavior, then stops with measure-only evidence. In manifest mode it can also set `controller: planner_boundary` and feature-only `requests` so the general benchmark proves the planner-boundary feature request path without attempting a candidate.
 
 The focused feature extraction smoke harness is `tools/feature_extraction/feature_extraction_benchmark.py`. It is developer/stage tooling, not the production controller proof path. It still exercises the production evidence extractor used by runtime measurement. It has no dry-run mode; it starts real Vivado and RapidWright sessions, exports the failing setup seed pool, recovers RapidWright branch evidence, resolves legal emit-through objects, builds seed-only generated path groups, cheap-resolves the generated Tcl objects, and then writes global context, RapidWright enrichment, cross-group context, derived evidence flags, `final_feature_matrix.json`, and `final_feature_extraction.json`. Candidate groups come only from failing Vivado seed paths: clustered groups use bounded `-from/-through/-to` predicates around shared branch/object bottlenecks, and exact seed-boundary fallback groups use `-from/-to` and are marked `no_through_fallback`. Discovery does not mutate Vivado timing constraints. The benchmark summary exposes failing seed count, generated group count, current-most-critical group ID, clustered/fallback counts, branch resolution counts, generated Tcl resolution status, RapidWright payload caps, route-geometry/fanout/pressure budgets, and final matrix paths. Use `--exercise-route-pressure-cache` for a focused production-path smoke that writes `route_pressure_cache_smoke.json` with two same-checkpoint route-pressure cache hits.
 
@@ -43,6 +43,7 @@ Both runtime engines use the same production runtime loop. The difference is onl
 
 - `scripted`: deterministic action sequence, used for smoke runs
 - `null`: stop decision and artifact-shape validation
+- `boundary`: manifest-only controller path that decodes planner-boundary request records and prepares physopt actions through `PlannerBoundaryDispatcher`, `ActionGateway`, and `ActionRegistry`
 - `current-policy`: compatibility label; forced runtime-loop scenarios are translated to scripted action decisions
 
 Use `scripted` for normal one-action smoke proof.
@@ -84,6 +85,12 @@ python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planne
 
 For explicit path groups, use a manifest action with either `target_path_group_ids` for generated candidate groups or `vivado_path_groups` for existing Vivado path group names. Omitting both runs the directive globally.
 
+Use the manifest `physopt_runtime_most_critical` scenario for controller-boundary proof. It requests feature views from `FeatureProvider`, proposes `physopt.runtime` through `ActionGateway`, validates through `ActionRegistry`, and then executes through the normal runtime loop:
+
+```powershell
+python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --filter vexriscv_re-place_2025.1 --scenarios feature_extraction,physopt_runtime_most_critical --max-dcps 1 --max-iterations 1
+```
+
 These runs require Vivado, Java/RapidWright, and local benchmark DCPs. Run them outside restrictive sandboxes so external tools can start.
 
 ## Manifest
@@ -98,13 +105,20 @@ Important fields:
 - `run.compile_worker`
 - `run.save_output_dcp`
 - `run.save_scratch_dcps`
+- `run.diagnostics_profile`
 - `benchmarks[].filter`
 - `scenarios[].runtime`
 - `scenarios[].planner`
+- `scenarios[].controller`
+- `scenarios[].requests`
 - `scenarios[].action_id`
 - `scenarios[].actions`
 
-The light convention is `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1`, one iteration, scripted `physopt.runtime` or one directive-specific physopt scenario.
+Planner-boundary scenarios use `controller: planner_boundary`, `planner: boundary` for action scenarios, and compact request records such as `get_global_features`, `list_path_groups`, `get_most_critical_group`, and `propose_physopt`. The benchmark rejects raw Tcl, generated Tcl text, checkpoint paths, direct recipe params, and arbitrary Vivado path-group names in boundary request records.
+
+When a manifest is supplied, `--scenarios` filters manifest scenario IDs. Without a manifest, `--scenarios` keeps the ad hoc CLI scenario behavior.
+
+The light convention is `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1`, one iteration, scripted `physopt.runtime`, the manifest `physopt_runtime_most_critical` boundary scenario, or one directive-specific physopt scenario.
 
 ## Outputs
 
@@ -126,6 +140,14 @@ Each scenario directory writes:
 - `artifacts/`
 
 If a field is unavailable, the file should still exist and say why.
+
+Planner-boundary scenarios include `controller` and compact `boundary_request_trace` evidence in `summary.json`, `summary.md`, and `planner_trace.jsonl`. The trace records decoded request class, dispatcher/gateway, FeatureProvider group provenance, ActionGateway/ActionRegistry validation, raw-Tcl rejection status, and the planned action returned to the runtime loop.
+
+## Diagnostics Profile
+
+Use `--diagnostics-profile production` to verify compact production artifacts. Production keeps correctness evidence, metrics, candidate/provenance/equivalence records, compact planner/action records, and DCP cleanup evidence, but omits bulky diagnostics such as full planner traces, raw tool payloads, raw Tcl text, raw Java reports, full critical-path dumps, and per-call raw artifacts.
+
+The default benchmark profile preserves the developer-oriented benchmark diagnostics expected by existing smoke workflows. The manifest equivalent is `run.diagnostics_profile`.
 
 ## DCP Retention
 
@@ -152,3 +174,5 @@ A successful real scripted physopt smoke should show:
 - all required artifacts exist
 
 Promotion is not guaranteed for every design and tool condition. If no candidate is attempted, the run must still prove clean stop behavior; promotion/rejection/rollback behavior must then be covered by unit or fake runtime-loop tests.
+
+A successful real planner-boundary physopt smoke should additionally show group IDs sourced from `FeatureProvider`, action preparation through `ActionGateway`, action validation through `ActionRegistry`, and candidate/provenance/equivalence or rejection evidence from the unchanged runtime and promotion-gate path.

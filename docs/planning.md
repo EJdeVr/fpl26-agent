@@ -55,6 +55,8 @@ Feature requests delegate to `FeatureGateway`, which delegates to `FeatureProvid
 
 Boundary physopt requests use `BoundaryPhysoptRequest(action_id, target, rationale, evidence_refs)` with a `PhysoptTarget` mode of `global`, `most_critical_group`, or `groups`. `ActionGateway` validates the selected action through `ActionRegistry`, requires an executable action tagged `physopt`, validates generated group IDs through `FeatureProvider`, and returns a typed `PlannedAction` without executing it. Boundary callers cannot provide raw Tcl, generated Tcl, Vivado path-group names, direct action params, checkpoint paths, or physopt directive/mode fields.
 
+The general benchmark can drive this boundary directly with `controller: planner_boundary`. Feature-only scenarios dispatch feature requests through `FeatureGateway`; physopt scenarios dispatch a `BoundaryPhysoptRequest` through `ActionGateway`, then pass the resulting `PlannedAction` to the normal runtime loop. Scenario artifacts record a compact `boundary_request_trace` so group-ID provenance and registry validation are inspectable without treating benchmark code as an execution shortcut.
+
 ## Current Planners
 
 `NullPlanner` always returns:
@@ -79,7 +81,7 @@ The safe integration point is:
 4. Parse a structured response into `PlannerDecision`.
 5. Let Python validate action ID and params against `ActionRegistry`.
 
-This repository does not currently implement live LLM calls, an OpenRouter client, prompt templates, network policy, JSON schemas, or benchmark-controller migration to planner-boundary requests. When added, remote LLM access must use OpenRouter with `OPENROUTER_API_KEY` and must not contact any other LLM service.
+This repository does not currently implement live LLM calls, an OpenRouter client, prompt templates, network policy, or JSON schemas. When added, remote LLM access must use OpenRouter with `OPENROUTER_API_KEY` and must not contact any other LLM service.
 
 ## Hard Boundary
 

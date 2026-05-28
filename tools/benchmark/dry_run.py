@@ -6,14 +6,24 @@ from datetime import datetime, timezone
 from pathlib import Path
 from typing import Any, Mapping
 
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
+
 try:
-    from .artifacts import write_scenario_contract_files, write_scenario_summary
+    from .artifacts import (
+        project_planner_decisions,
+        write_scenario_contract_files,
+        write_scenario_summary,
+    )
     from .dcp_retention import DcpCleanupResult, DcpRetentionOptions
     from .manifest import ScenarioSpec
     from .paths import ScenarioRunPaths
     from .tool_tracing import empty_tool_call_summary
 except ImportError:  # pragma: no cover - direct script loading path
-    from artifacts import write_scenario_contract_files, write_scenario_summary
+    from artifacts import (
+        project_planner_decisions,
+        write_scenario_contract_files,
+        write_scenario_summary,
+    )
     from dcp_retention import DcpCleanupResult, DcpRetentionOptions
     from manifest import ScenarioSpec
     from paths import ScenarioRunPaths
@@ -40,21 +50,30 @@ def run_dry_scenario(
     planner_traces: tuple[dict[str, Any], ...] = (),
     selected_action_spec: Mapping[str, Any] | None = None,
     dcp_retention: DcpRetentionOptions = DcpRetentionOptions(),
+    diagnostics_policy: RunDiagnosticsPolicy | None = None,
     stop_reason: str = "dry_run",
     warnings: tuple[str, ...] = ("dry_run_no_fpga_tools_executed",),
     event_type: str = "dry_run.scenario",
 ) -> dict[str, Any]:
+    diagnostics_policy = diagnostics_policy or RunDiagnosticsPolicy.from_profile(
+        "benchmark",
+        retention=dcp_retention.to_artifact_retention_policy(),
+    )
     paths.output_root.mkdir(parents=True, exist_ok=True)
     paths.artifact_root.mkdir(parents=True, exist_ok=True)
     timeline.event(
         event_type,
         details={
+            "controller": scenario_spec.controller,
             "planner": scenario_spec.planner,
             "runtime": scenario_spec.runtime,
             "action_id": scenario_spec.action_id,
             "selected_action_spec": None if selected_action_spec is None else dict(selected_action_spec),
             "message": "no_vivado_or_rapidwright_executed",
             "planner_trace": list(planner_traces),
+            "boundary_request_trace": list(
+                _boundary_trace_from_planner_traces(planner_traces)
+            ),
             "dcp_retention": dcp_retention.to_json_dict(),
         },
     )
@@ -71,6 +90,10 @@ def run_dry_scenario(
         "run_id": run_id,
         "benchmark_id": benchmark_id,
         "scenario": scenario_spec.id,
+        "controller": scenario_spec.controller,
+        "boundary_request_trace": list(
+            _boundary_trace_from_planner_traces(planner_traces)
+        ),
         "planner": scenario_spec.planner,
         "runtime": scenario_spec.runtime,
         "action_id": scenario_spec.action_id,
@@ -113,7 +136,11 @@ def run_dry_scenario(
         "candidate_results": [],
         "recipe_provenance_artifact_paths": [],
         "movement_proof_artifact_paths": [],
-        "planner_decisions": list(planner_traces),
+        "planner_decisions": project_planner_decisions(
+            planner_traces,
+            diagnostics_policy=diagnostics_policy,
+        ),
+        "diagnostics_policy": diagnostics_policy.to_dict(),
         "timestamp_utc": _now_utc(),
     }
     timeline.event(
@@ -135,8 +162,19 @@ def run_dry_scenario(
         duration_sec=elapsed,
         details={"total_elapsed_sec": elapsed, "conclusion": _conclusion_for(classification)},
     )
-    write_scenario_contract_files(paths, timeline.events, record, result=None)
-    write_scenario_summary(paths.scenario_summary_md, timeline.events, record)
+    write_scenario_contract_files(
+        paths,
+        timeline.events,
+        record,
+        result=None,
+        diagnostics_policy=diagnostics_policy,
+    )
+    write_scenario_summary(
+        paths.scenario_summary_md,
+        timeline.events,
+        record,
+        diagnostics_policy=diagnostics_policy,
+    )
     return record
 
 
@@ -181,3 +219,13 @@ def _conclusion_for(classification: SafetyClassification) -> str:
 
 def _now_utc() -> str:
     return datetime.now(timezone.utc).isoformat()
+
+
+def _boundary_trace_from_planner_traces(
+    planner_traces: tuple[dict[str, Any], ...],
+) -> tuple[dict[str, Any], ...]:
+    for trace in planner_traces:
+        raw = trace.get("boundary_request_trace")
+        if isinstance(raw, (list, tuple)):
+            return tuple(dict(item) for item in raw if isinstance(item, Mapping))
+    return ()

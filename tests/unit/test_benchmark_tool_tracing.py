@@ -4,6 +4,7 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from tools.benchmark.tool_tracing import (
     CountingRwWorker,
     CountingVivadoSession,
@@ -35,6 +36,29 @@ class BenchmarkToolTracingTests(unittest.TestCase):
             self.assertEqual(counts["vivado_physopt_call_count"], 1)
             self.assertEqual(counts["rw_reload_count"], 1)
             self.assertTrue(any(event["event_type"] == "vivado.open_checkpoint" for event in timeline.events))
+
+    def test_production_event_summary_keeps_counts_without_per_call_paths(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            policy = RunDiagnosticsPolicy.production()
+            timeline = _Timeline(Path(tmp) / "logs" / "timeline.json")
+            vivado = CountingVivadoSession(_FakeVivado(), timeline, diagnostics_policy=policy)
+            rw = CountingRwWorker(_FakeRwWorker(), timeline, diagnostics_policy=policy)
+
+            vivado.open_checkpoint(Path(tmp) / "input.dcp")
+            vivado.run_physopt_preset(
+                preset_name="runtime",
+                physopt_mode="runtime",
+                path_group=None,
+                timeout_sec=1,
+            )
+            rw.reload_from(Path(tmp) / "input.dcp")
+            counts = event_count_summary(vivado, rw, diagnostics_policy=policy)
+
+            self.assertEqual(counts["vivado_open_checkpoint_count"], 1)
+            self.assertEqual(counts["vivado_open_checkpoint_paths"], [])
+            self.assertEqual(counts["rw_reload_count"], 1)
+            self.assertEqual(counts["rw_reload_paths"], [])
+            self.assertEqual(counts["per_call_details"], "compact")
 
 
 class _Timeline:

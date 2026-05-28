@@ -28,6 +28,8 @@
   Owns checkpoint lifecycle, fast gate, promotion gate, logical equivalence, recipe certificates, and rollback behavior.
 - History and artifacts: `src/fpl26_agent/history/`
   Persist candidate, equivalence, recipe, and regression evidence. The benchmark adds per-scenario run artifacts.
+- Diagnostics policy: `src/fpl26_agent/diagnostics/`
+  Defines run-level diagnostics and artifact-retention policy objects. Runtime, feature, tool, and benchmark artifact projections use it to keep production output compact while allowing debug and benchmark profiles to opt into verbose diagnostics.
 
 ## Control Flow
 
@@ -47,6 +49,8 @@ The primary runtime loop is `fpl26_agent.runtime.loop.run_optimizer_loop(...)`.
 12. Return a `RuntimeRunResult` and write benchmark artifacts when run through the benchmark harness.
 
 `FeatureProvider` and `MeasurementProvider` are compatibility layers over the existing production extraction path. The runtime loop uses them for measurement and compact planner-facing context, while runtime control flow, action execution, promotion/rejection, rollback, and remeasurement authority remain in `runtime.loop`. Provider cache identity is derived from `CheckpointLifecycle` through `FeatureDesignState`; previous attempts are overlaid on planner-facing views and do not participate in expensive design-feature cache keys. Promotion changes lifecycle generation/checkpoint identity and naturally causes a cache miss for the new design.
+
+`RunDiagnosticsPolicy` is run-level rather than feature-only. It separates verbose observability switches from artifact retention controls while keeping correctness evidence non-optional. Production profile artifacts use compact planner/action/tool/feature summaries; debug and benchmark profiles can enable bulkier traces and per-call diagnostics without changing runtime execution authority.
 
 ## Authority Boundaries
 

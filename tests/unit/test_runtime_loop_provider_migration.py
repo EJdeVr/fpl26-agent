@@ -7,6 +7,7 @@ from typing import Any
 
 from fpl26_agent.actions import build_default_action_registry
 from fpl26_agent.config import load_config, repo_root
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
 from fpl26_agent.metrics.hold_pulse import HoldPulseResult
 from fpl26_agent.metrics.route_status import FastGateResult
@@ -39,6 +40,7 @@ def test_runtime_loop_uses_measurement_provider_factory_for_default_measurement(
         instance = provider_factory.instances[0]
         assert instance.init_kwargs["lifecycle"].generation_id == 0
         assert instance.init_kwargs["feature_cache"] is not None
+        assert instance.init_kwargs["diagnostics_policy"].profile == "production"
         assert instance.vivado_session.opened
         assert instance.rw_worker.reloaded
         assert instance.current_measurement_calls == [()]
@@ -74,6 +76,26 @@ def test_measure_fn_override_remains_compatible_and_skips_provider_factory() -> 
         assert result.stop_reason == "planner_no_action"
         assert calls == 1
         assert provider_factory.instances == []
+    finally:
+        fixture.cleanup()
+
+
+def test_runtime_loop_passes_non_default_diagnostics_policy_to_provider() -> None:
+    fixture = RuntimeFixture()
+    try:
+        provider_factory = RecordingMeasurementProviderFactory()
+        policy = RunDiagnosticsPolicy.debug()
+
+        result = run_optimizer_loop(
+            fixture.context(
+                planner=NullPlanner(),
+                measurement_provider_factory=provider_factory,
+                diagnostics_policy=policy,
+            )
+        )
+
+        assert result.stop_reason == "planner_no_action"
+        assert provider_factory.instances[0].init_kwargs["diagnostics_policy"] is policy
     finally:
         fixture.cleanup()
 
@@ -130,6 +152,7 @@ class RuntimeFixture:
         planner: Any,
         measurement_provider_factory: Any,
         max_iterations: int = 1,
+        diagnostics_policy: Any | None = None,
     ) -> RunContext:
         return RunContext.from_config(
             identity=RunIdentity(
@@ -146,6 +169,7 @@ class RuntimeFixture:
             action_registry=build_default_action_registry(),
             planner=planner,
             measurement_provider_factory=measurement_provider_factory,
+            diagnostics_policy=diagnostics_policy,
         )
 
     def cleanup(self) -> None:

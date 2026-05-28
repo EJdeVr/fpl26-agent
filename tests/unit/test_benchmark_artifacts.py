@@ -5,8 +5,11 @@ import tempfile
 import unittest
 from pathlib import Path
 
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from tools.benchmark.artifacts import (
     metrics_before_record,
+    planner_trace_records,
+    timeline_records,
     write_scenario_contract_files,
     write_scenario_summary,
 )
@@ -82,11 +85,77 @@ class BenchmarkArtifactsTests(unittest.TestCase):
             {"available": False, "reason": "dry_run_or_controller_not_completed"},
         )
 
+    def test_production_policy_compacts_timeline_and_planner_trace(self) -> None:
+        policy = RunDiagnosticsPolicy.production()
+        record = _record(candidate_results=[])
+        record["planner_decisions"] = [
+            {
+                "trace_type": "planner_decision",
+                "runtime": "loop",
+                "decision": {
+                    "kind": "action",
+                    "action": {"action_id": "physopt.runtime", "params": {"x": 1}},
+                },
+            }
+        ]
+        events = [
+            {
+                **_event("feature_snapshot.summary"),
+                "event_index": 1,
+                "feature_snapshot": {"large": ["payload"]},
+            }
+        ]
+
+        compact_events = timeline_records(events, diagnostics_policy=policy)
+        compact_trace = planner_trace_records(record, result=None, diagnostics_policy=policy)
+
+        self.assertEqual(compact_events[0]["diagnostics"], "details_omitted_by_policy")
+        self.assertNotIn("feature_snapshot", compact_events[0])
+        self.assertTrue(any(item.get("action_id") == "physopt.runtime" for item in compact_trace))
+        self.assertFalse(any("decision" in item for item in compact_trace))
+
+    def test_boundary_request_trace_is_written_to_planner_trace_and_summary(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            paths = scenario_paths(
+                Path(tmp) / "outputs",
+                Path(tmp) / "work",
+                run_id="run",
+                benchmark_id="bench",
+                scenario="boundary",
+            )
+            record = _record(candidate_results=[])
+            record["controller"] = "planner_boundary"
+            record["planner"] = "boundary"
+            record["boundary_request_trace"] = [
+                {
+                    "controller": "planner_boundary",
+                    "request_index": 0,
+                    "request_kind": "boundary_physopt_request",
+                    "request_class": "BoundaryPhysoptRequest",
+                    "handled_by": "ActionGateway",
+                    "ok": True,
+                    "group_id_source": "FeatureProvider",
+                    "action_id": "physopt.runtime",
+                    "raw_tcl_accepted": False,
+                }
+            ]
+
+            write_scenario_contract_files(paths, [_event("boundary")], record, result=None)
+            write_scenario_summary(paths.scenario_summary_md, [_event("boundary")], record)
+
+            planner_lines = paths.planner_trace_jsonl.read_text(encoding="utf-8").splitlines()
+            self.assertTrue(any("boundary_physopt_request" in line for line in planner_lines))
+            summary = paths.scenario_summary_md.read_text(encoding="utf-8")
+            self.assertIn("Planner Boundary Requests", summary)
+            self.assertIn("FeatureProvider", summary)
+
 
 def _record(*, candidate_results: list[dict]) -> dict:
     return {
         "benchmark_id": "bench",
         "scenario": "physopt.runtime",
+        "controller": None,
+        "boundary_request_trace": [],
         "status": "succeeded",
         "input_dcp": "input.dcp",
         "official_output": "official_output.dcp",

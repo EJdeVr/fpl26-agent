@@ -8,6 +8,7 @@ from typing import Any
 import pytest
 
 from fpl26_agent.config import load_config
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.features import contracts
 from fpl26_agent.features.core import FeatureDesignState, FeatureStageCache
 from fpl26_agent.features.extraction import (
@@ -61,7 +62,42 @@ def test_measure_current_best_delegates_through_measurement_provider(monkeypatch
     assert result is sentinel
     assert delegated["init"]["benchmark_id"] == "delegates"
     assert delegated["init"]["extraction_fn"].__name__ == "extract_feature_evidence"
+    assert delegated["init"]["diagnostics_policy"] is None
     assert delegated["previous_attempts"] == (_previous_attempt(1),)
+
+
+def test_measure_current_best_can_carry_diagnostics_policy(
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    config = load_config()
+    delegated: dict[str, Any] = {}
+    policy = RunDiagnosticsPolicy.debug()
+    sentinel = object()
+
+    class FakeProvider:
+        def __init__(self, **kwargs: Any) -> None:
+            delegated["init"] = kwargs
+
+        def get_current_measurement(self, *, previous_attempts: Any) -> object:
+            return sentinel
+
+    import fpl26_agent.runtime.measurement_provider as measurement_provider_module
+
+    monkeypatch.setattr(measurement_provider_module, "MeasurementProvider", FakeProvider)
+
+    result = measure_current_best(
+        vivado_session=object(),
+        rw_worker=object(),
+        checkpoint_identity=_checkpoint_identity(),
+        benchmark_id="delegates_policy",
+        contest_clock="clk_fpl26contest",
+        feature_extraction=config.feature_extraction,
+        thresholds=config.policy,
+        diagnostics_policy=policy,
+    )
+
+    assert result is sentinel
+    assert delegated["init"]["diagnostics_policy"] is policy
 
 
 def test_measurement_provider_builds_current_measurement_from_feature_evidence() -> None:
@@ -77,6 +113,7 @@ def test_measurement_provider_builds_current_measurement_from_feature_evidence()
         feature_extraction=config.feature_extraction,
         thresholds=config.policy,
         extraction_fn=lambda **_: result,
+        diagnostics_policy=RunDiagnosticsPolicy.from_profile("benchmark"),
     )
 
     measurement = provider.get_current_measurement()
@@ -96,6 +133,27 @@ def test_measurement_provider_builds_current_measurement_from_feature_evidence()
     assert measurement.worker_features["legacy_contest_critical_path_query_run"] is False
     assert contracts.GLOBAL_CONTEXT_ARTIFACT in measurement.worker_features["artifact_names"]
     assert measurement.worker_features["operation_log"][-1]["operation"] == "unit_extract"
+
+
+def test_measurement_provider_carries_diagnostics_policy_to_feature_provider() -> None:
+    config = load_config()
+    policy = RunDiagnosticsPolicy.audit()
+    provider = MeasurementProvider(
+        vivado_session=FakeVivado(),
+        rw_worker=object(),
+        checkpoint_identity=_checkpoint_identity(),
+        benchmark_id="measurement_provider_policy",
+        contest_clock="clk_fpl26contest",
+        feature_extraction=config.feature_extraction,
+        thresholds=config.policy,
+        extraction_fn=lambda **_: _feature_result("policy"),
+        diagnostics_policy=policy,
+    )
+
+    feature_provider = provider.get_feature_provider()
+
+    assert provider.diagnostics_policy is policy
+    assert feature_provider.diagnostics_policy is policy
 
 
 def test_previous_attempt_overlay_reuses_cached_design_evidence_without_mutation() -> None:

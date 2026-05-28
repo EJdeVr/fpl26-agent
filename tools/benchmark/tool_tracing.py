@@ -7,6 +7,7 @@ import traceback
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
 from fpl26_agent.utils.json_io import write_json_atomic
@@ -321,9 +322,11 @@ class CountingVivadoSession:
         timeline: TimelineLogger,
         preserved_candidate_root: Path | None = None,
         failure_dcp_preserver: FailureDcpPreserver | None = None,
+        diagnostics_policy: RunDiagnosticsPolicy | None = None,
     ) -> None:
         self._inner = inner
         self._timeline = timeline
+        self._diagnostics_policy = diagnostics_policy or RunDiagnosticsPolicy.from_profile("benchmark")
         self._failure_dcp_preserver = failure_dcp_preserver or FailureDcpPreserver(
             root=preserved_candidate_root,
             timeline=timeline,
@@ -603,17 +606,23 @@ class CountingVivadoSession:
             )
             raise
         artifact = self._critical_paths_artifact(paths, diversity_evidence)
+        details = {
+            "clock_name": clock_name,
+            "requested_path_count": max_paths,
+            "returned_path_count": len(paths),
+            "critical_path_diversity": evidence_to_dict(diversity_evidence),
+            "critical_path_summary": [critical_path_summary(path) for path in paths[:5]],
+        }
+        if artifact is None:
+            details["critical_paths_artifact"] = {
+                "omitted_by_diagnostics_policy": True
+            }
+        else:
+            details["critical_paths_artifact"] = str(artifact)
         self._timeline.event(
             "vivado.critical_paths",
             duration_sec=time.perf_counter() - started,
-            details={
-                "clock_name": clock_name,
-                "requested_path_count": max_paths,
-                "returned_path_count": len(paths),
-                "critical_paths_artifact": str(artifact),
-                "critical_path_diversity": evidence_to_dict(diversity_evidence),
-                "critical_path_summary": [critical_path_summary(path) for path in paths[:5]],
-            },
+            details=details,
         )
         return paths
 
@@ -646,17 +655,23 @@ class CountingVivadoSession:
             )
             raise
         artifact = self._critical_paths_artifact(paths, diversity_evidence)
+        details = {
+            "contest_clock": contest_to_dict(metrics),
+            "requested_path_count": max_paths,
+            "returned_path_count": len(paths),
+            "critical_path_diversity": evidence_to_dict(diversity_evidence),
+            "critical_path_summary": [critical_path_summary(path) for path in paths[:5]],
+        }
+        if artifact is None:
+            details["critical_paths_artifact"] = {
+                "omitted_by_diagnostics_policy": True
+            }
+        else:
+            details["critical_paths_artifact"] = str(artifact)
         self._timeline.event(
             "vivado.contest_clock_and_critical_paths",
             duration_sec=time.perf_counter() - started,
-            details={
-                "contest_clock": contest_to_dict(metrics),
-                "requested_path_count": max_paths,
-                "returned_path_count": len(paths),
-                "critical_paths_artifact": str(artifact),
-                "critical_path_diversity": evidence_to_dict(diversity_evidence),
-                "critical_path_summary": [critical_path_summary(path) for path in paths[:5]],
-            },
+            details=details,
         )
         return metrics, paths
 
@@ -946,7 +961,9 @@ class CountingVivadoSession:
         )
         return result
 
-    def _critical_paths_artifact(self, paths: Iterable[Any], diversity_evidence: Any = None) -> Path:
+    def _critical_paths_artifact(self, paths: Iterable[Any], diversity_evidence: Any = None) -> Path | None:
+        if not self._diagnostics_policy.benchmark.include_per_call_artifacts:
+            return None
         index = len([event for event in self._timeline.events if event["event_type"].startswith("vivado.critical")]) + 1
         artifact = self._timeline.timeline_json.parent / f"critical_paths_{index:04d}.json"
         write_json_atomic(
@@ -968,9 +985,11 @@ class CountingRwWorker:
         inner: RwWorkerClient,
         timeline: TimelineLogger,
         failure_dcp_preserver: FailureDcpPreserver | None = None,
+        diagnostics_policy: RunDiagnosticsPolicy | None = None,
     ) -> None:
         self._inner = inner
         self._timeline = timeline
+        self._diagnostics_policy = diagnostics_policy or RunDiagnosticsPolicy.from_profile("benchmark")
         self._failure_dcp_preserver = failure_dcp_preserver or FailureDcpPreserver(
             root=None,
             timeline=timeline,
@@ -1185,15 +1204,20 @@ class CountingRwWorker:
             len(self.detour_move_plan_calls),
             result,
         )
-        call["result_artifact"] = str(artifact)
+        if artifact is not None:
+            call["result_artifact"] = str(artifact)
+        details = {
+            **call,
+            "detour_move_plan_call_count": len(self.detour_move_plan_calls),
+        }
+        if _include_raw_tool_response(self._diagnostics_policy):
+            details["result"] = result
+        else:
+            details["result_summary"] = _raw_payload_omitted_summary(result)
         self._timeline.event(
             "rapidwright.detour_move.plan.end",
             duration_sec=call["duration_sec"],
-            details={
-                **call,
-                "detour_move_plan_call_count": len(self.detour_move_plan_calls),
-                "result": result,
-            },
+            details=details,
         )
         return response
 
@@ -1283,15 +1307,20 @@ class CountingRwWorker:
             len(self.detour_move_apply_calls),
             result,
         )
-        call["result_artifact"] = str(artifact)
+        if artifact is not None:
+            call["result_artifact"] = str(artifact)
+        details = {
+            **call,
+            "detour_move_apply_call_count": len(self.detour_move_apply_calls),
+        }
+        if _include_raw_tool_response(self._diagnostics_policy):
+            details["result"] = result
+        else:
+            details["result_summary"] = _raw_payload_omitted_summary(result)
         self._timeline.event(
             "rapidwright.detour_move.apply.end",
             duration_sec=call["duration_sec"],
-            details={
-                **call,
-                "detour_move_apply_call_count": len(self.detour_move_apply_calls),
-                "result": result,
-            },
+            details=details,
         )
         return response
 
@@ -1300,7 +1329,9 @@ class CountingRwWorker:
         kind: str,
         index: int,
         result: dict[str, Any],
-    ) -> Path:
+    ) -> Path | None:
+        if not self._diagnostics_policy.benchmark.include_per_call_artifacts:
+            return None
         artifact = self._timeline.timeline_json.parent / (
             f"rw_detour_move_{kind}_{index:04d}.json"
         )
@@ -1312,7 +1343,9 @@ def event_count_summary(
     vivado: CountingVivadoSession | None,
     rw_worker: CountingRwWorker | None,
     failure_dcp_preserver: FailureDcpPreserver | None = None,
+    diagnostics_policy: RunDiagnosticsPolicy | None = None,
 ) -> dict[str, Any]:
+    diagnostics_policy = diagnostics_policy or RunDiagnosticsPolicy.from_profile("benchmark")
     open_paths = [] if vivado is None else [str(path) for path in vivado.open_checkpoint_paths]
     save_paths = [] if vivado is None else [str(path) for path in vivado.save_checkpoint_paths]
     candidate_scratch_open_paths = sorted(set(open_paths).intersection(save_paths))
@@ -1321,41 +1354,55 @@ def event_count_summary(
         if failure_dcp_preserver is not None
         else ([] if vivado is None else vivado.preserved_candidate_paths)
     )
-    return {
+    full_detail = diagnostics_policy.benchmark.include_per_call_artifacts
+    result = {
         "vivado_open_checkpoint_count": 0 if vivado is None else len(vivado.open_checkpoint_paths),
-        "vivado_open_checkpoint_paths": open_paths,
+        "vivado_open_checkpoint_paths": open_paths if full_detail else [],
         "vivado_save_checkpoint_count": 0 if vivado is None else len(vivado.save_checkpoint_paths),
-        "vivado_save_checkpoint_paths": save_paths,
+        "vivado_save_checkpoint_paths": save_paths if full_detail else [],
         "preserved_candidate_count": len(preserved_paths),
-        "preserved_candidate_paths": [str(path) for path in preserved_paths],
+        "preserved_candidate_paths": [str(path) for path in preserved_paths] if full_detail else [],
         "vivado_physopt_call_count": 0 if vivado is None else len(vivado.physopt_calls),
-        "vivado_physopt_calls": [] if vivado is None else vivado.physopt_calls,
+        "vivado_physopt_calls": [] if vivado is None else (
+            vivado.physopt_calls if full_detail else [_compact_tool_call(call) for call in vivado.physopt_calls]
+        ),
         "vivado_route_repair_call_count": 0 if vivado is None else len(vivado.route_repair_calls),
-        "vivado_route_repair_calls": [] if vivado is None else vivado.route_repair_calls,
+        "vivado_route_repair_calls": [] if vivado is None else (
+            vivado.route_repair_calls if full_detail else [_compact_tool_call(call) for call in vivado.route_repair_calls]
+        ),
         "vivado_current_edif_export_count": 0 if vivado is None else len(vivado.current_edif_exports),
         "vivado_path_edif_export_count": 0 if vivado is None else len(vivado.path_edif_exports),
         "rw_reload_count": 0 if rw_worker is None else len(rw_worker.reload_paths),
-        "rw_reload_paths": [] if rw_worker is None else [str(path) for path in rw_worker.reload_paths],
+        "rw_reload_paths": [] if rw_worker is None or not full_detail else [str(path) for path in rw_worker.reload_paths],
         "rw_selective_reroute_call_count": (
             0 if rw_worker is None else len(rw_worker.selective_reroute_calls)
         ),
         "rw_selective_reroute_calls": (
-            [] if rw_worker is None else rw_worker.selective_reroute_calls
+            [] if rw_worker is None else (
+                rw_worker.selective_reroute_calls if full_detail else [_compact_tool_call(call) for call in rw_worker.selective_reroute_calls]
+            )
         ),
         "rw_detour_move_plan_call_count": (
             0 if rw_worker is None else len(rw_worker.detour_move_plan_calls)
         ),
         "rw_detour_move_plan_calls": (
-            [] if rw_worker is None else rw_worker.detour_move_plan_calls
+            [] if rw_worker is None else (
+                rw_worker.detour_move_plan_calls if full_detail else [_compact_detour_call(call) for call in rw_worker.detour_move_plan_calls]
+            )
         ),
         "rw_detour_move_apply_call_count": (
             0 if rw_worker is None else len(rw_worker.detour_move_apply_calls)
         ),
         "rw_detour_move_apply_calls": (
-            [] if rw_worker is None else rw_worker.detour_move_apply_calls
+            [] if rw_worker is None else (
+                rw_worker.detour_move_apply_calls if full_detail else [_compact_detour_call(call) for call in rw_worker.detour_move_apply_calls]
+            )
         ),
         "candidate_scratch_open_paths": candidate_scratch_open_paths,
     }
+    if not full_detail:
+        result["per_call_details"] = "compact"
+    return result
 
 
 def empty_tool_call_summary() -> dict[str, Any]:
@@ -1382,6 +1429,68 @@ def empty_tool_call_summary() -> dict[str, Any]:
         "rw_detour_move_apply_calls": [],
         "candidate_scratch_open_paths": [],
     }
+
+
+def _include_raw_tool_response(diagnostics_policy: RunDiagnosticsPolicy) -> bool:
+    return (
+        diagnostics_policy.tool.include_rw_raw_responses
+        or diagnostics_policy.benchmark.include_per_call_artifacts
+    )
+
+
+def _raw_payload_omitted_summary(payload: Mapping[str, Any]) -> dict[str, Any]:
+    return {
+        "omitted_by_diagnostics_policy": True,
+        "key_count": len(payload),
+        "status": payload.get("status"),
+        "rejection_reason": payload.get("rejection_reason"),
+        "failure_reason_code": payload.get("failure_reason_code"),
+    }
+
+
+def _compact_tool_call(call: Mapping[str, Any]) -> dict[str, Any]:
+    keep = (
+        "action_id",
+        "candidate_id",
+        "duration_sec",
+        "failure_reason_code",
+        "path_group",
+        "physopt_mode",
+        "preset_name",
+        "proof_digest",
+        "rejection_reason",
+        "repair_mode",
+        "scope_digest",
+        "status",
+        "timeout_sec",
+    )
+    return {key: call.get(key) for key in keep if key in call}
+
+
+def _compact_detour_call(call: Mapping[str, Any]) -> dict[str, Any]:
+    keep = (
+        "action_id",
+        "candidate_id",
+        "candidate_object_pool_count",
+        "duration_sec",
+        "failure_reason_code",
+        "impacted_net_count",
+        "iteration",
+        "moved_cell_count",
+        "movement_type",
+        "placement_bucket_summary",
+        "plan_digest",
+        "proof_digest",
+        "rejected_counts_by_reason",
+        "rejection_reason",
+        "repair_net_count",
+        "scope_digest",
+        "status",
+        "target_bel",
+        "target_cell",
+        "target_site",
+    )
+    return {key: call.get(key) for key in keep if key in call}
 
 
 def thread_budget_to_dict(thread_budget: object | None) -> dict[str, int] | None:

@@ -17,6 +17,7 @@ class PlanningRequest:
     action_specs: tuple[Mapping[str, Any], ...] = ()
     previous_attempts: tuple[Mapping[str, Any], ...] = ()
     remaining_seconds: float | None = None
+    feature_provider: Any | None = field(default=None, repr=False, compare=False)
 
     def to_json_dict(self) -> dict[str, Any]:
         return {

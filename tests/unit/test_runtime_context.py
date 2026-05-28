@@ -7,6 +7,7 @@ import unittest
 
 from fpl26_agent.actions import build_default_action_registry
 from fpl26_agent.config import PathConfig, load_config
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.planning import NullPlanner
 from fpl26_agent.resources import ResourcePlan
 from fpl26_agent.runtime.context import RunBudget, RunContext, RunIdentity, RunPaths
@@ -84,12 +85,33 @@ class RuntimeContextTests(unittest.TestCase):
             self.assertEqual(context.checkpoint_manager.official_output, official_output.resolve())
             self.assertEqual(context.checkpoint_manager.scratch_root, config.paths.scratch_root.resolve())
             self.assertEqual(context.budget.max_iterations, 1)
+            self.assertEqual(context.diagnostics_policy.profile, "production")
             payload = context.to_json_dict()
             self.assertTrue(payload["has_vivado_session"])
             self.assertTrue(payload["has_rw_worker"])
             self.assertTrue(payload["has_action_registry"])
             self.assertTrue(payload["has_planner"])
             self.assertEqual(payload["resource_plan"]["vivado_max_threads_effective"], 4)
+            self.assertEqual(payload["diagnostics_policy"]["profile"], "production")
+
+    def test_run_context_preserves_supplied_diagnostics_policy(self) -> None:
+        with tempfile.TemporaryDirectory() as tmp:
+            root = Path(tmp)
+            policy = RunDiagnosticsPolicy.from_profile("benchmark")
+            context = RunContext.from_config(
+                identity=RunIdentity(run_id="run_002"),
+                config=_config(root),
+                input_dcp=root / "input.dcp",
+                official_output=root / "scenario" / "official_output.dcp",
+                max_iterations=0,
+                diagnostics_policy=policy,
+            )
+
+            self.assertIs(context.diagnostics_policy, policy)
+            self.assertEqual(
+                context.to_json_dict()["diagnostics_policy"]["profile"],
+                "benchmark",
+            )
 
 
 def _config(root: Path):

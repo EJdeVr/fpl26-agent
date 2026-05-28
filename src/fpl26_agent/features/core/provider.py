@@ -7,6 +7,7 @@ from pathlib import Path
 from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.features import contracts
 from fpl26_agent.features.core.cache import FeatureCacheAccess, FeatureStageCache
 from fpl26_agent.features.core.design_state import (
@@ -83,6 +84,7 @@ class FeatureProvider:
     cache: FeatureStageCache | None = field(default=None, repr=False)
     lifecycle: Any | None = field(default=None, repr=False)
     design_state: FeatureDesignState | None = None
+    diagnostics_policy: RunDiagnosticsPolicy | None = field(default=None, repr=False)
     _cache_accesses: list[FeatureCacheAccess] = field(
         default_factory=list,
         init=False,
@@ -93,6 +95,10 @@ class FeatureProvider:
         init=False,
         repr=False,
     )
+
+    def __post_init__(self) -> None:
+        if self.diagnostics_policy is None:
+            self.diagnostics_policy = RunDiagnosticsPolicy.production()
 
     def get_full_production_result(self) -> "FeatureEvidenceExtractionResult":
         result = self._get_clean_design_result()
@@ -300,6 +306,7 @@ class FeatureProvider:
             previous_attempts=(),
             vivado_congestion_report_path=self.vivado_congestion_report_path,
             timeline=self.timeline,
+            diagnostics_policy=self.diagnostics_policy,
         )
 
     def _cached_view(

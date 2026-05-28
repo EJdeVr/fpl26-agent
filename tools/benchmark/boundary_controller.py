@@ -1,0 +1,373 @@
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from fpl26_agent.actions import ActionRegistry
+from fpl26_agent.features.core.provider import FeatureProvider
+from fpl26_agent.planner_boundary import (
+    ActionGateway,
+    BoundaryPhysoptRequest,
+    FeatureGateway,
+    PlannerBoundaryDispatcher,
+    PlannerBoundaryResponse,
+    decode_planner_boundary_request,
+)
+from fpl26_agent.planner_boundary.requests import request_kind
+from fpl26_agent.planning import PlannerDecision, PlanningRequest
+
+
+BOUNDARY_CONTROLLER = "planner_boundary"
+BOUNDARY_PLANNER = "boundary"
+
+_REQUEST_KIND_ALIASES = {
+    "get_most_critical_group": "get_most_critical_group_features",
+    "propose_physopt": "propose_physopt",
+}
+
+
+def normalize_boundary_requests(
+    requests: object,
+    *,
+    scenario_id: str,
+) -> tuple[Mapping[str, Any], ...]:
+    if requests in (None, ()):
+        return ()
+    if not isinstance(requests, list):
+        raise ValueError(f"Scenario {scenario_id!r} requests must be a list")
+    normalized: list[Mapping[str, Any]] = []
+    proposed_actions: list[str] = []
+    for index, item in enumerate(requests):
+        if not isinstance(item, Mapping):
+            raise ValueError(
+                f"Scenario {scenario_id!r} request {index} must be a mapping"
+            )
+        payload = _normalize_request_payload(item)
+        request = decode_planner_boundary_request(payload)
+        if isinstance(request, BoundaryPhysoptRequest):
+            proposed_actions.append(request.action_id)
+        normalized.append(payload)
+    if len(proposed_actions) > 1:
+        raise ValueError(
+            f"Scenario {scenario_id!r} supports at most one propose_physopt request"
+        )
+    return tuple(normalized)
+
+
+def boundary_action_id(requests: Sequence[Mapping[str, Any]]) -> str | None:
+    for payload in requests:
+        request = decode_planner_boundary_request(payload)
+        if isinstance(request, BoundaryPhysoptRequest):
+            return request.action_id
+    return None
+
+
+def has_action_request(requests: Sequence[Mapping[str, Any]]) -> bool:
+    return boundary_action_id(requests) is not None
+
+
+def validate_boundary_action_requests(
+    requests: Sequence[Mapping[str, Any]],
+    *,
+    action_registry: ActionRegistry,
+    scenario_id: str,
+) -> None:
+    for index, payload in enumerate(requests):
+        request = decode_planner_boundary_request(payload)
+        if not isinstance(request, BoundaryPhysoptRequest):
+            continue
+        try:
+            _validate_physopt_action(
+                request.action_id,
+                action_registry=action_registry,
+            )
+        except ValueError as exc:
+            raise ValueError(
+                f"Scenario {scenario_id!r} boundary request {index} failed "
+                f"action-registry validation: {exc}"
+            ) from exc
+
+
+def dry_run_boundary_trace(
+    requests: Sequence[Mapping[str, Any]],
+    *,
+    action_registry: ActionRegistry,
+) -> tuple[dict[str, Any], ...]:
+    trace: list[dict[str, Any]] = []
+    for index, payload in enumerate(requests):
+        request = decode_planner_boundary_request(payload)
+        record = _request_trace_base(index, request)
+        record.update(
+            {
+                "dry_run": True,
+                "handled_by": _gateway_name(request),
+                "dispatcher": "PlannerBoundaryDispatcher",
+                "ok": True,
+            }
+        )
+        if isinstance(request, BoundaryPhysoptRequest):
+            try:
+                _validate_physopt_action(
+                    request.action_id,
+                    action_registry=action_registry,
+                )
+            except ValueError as exc:
+                record.update(
+                    {
+                        "ok": False,
+                        "validation_source": "ActionRegistry",
+                        "error": str(exc),
+                    }
+                )
+            else:
+                record.update(
+                    {
+                        "action_id": request.action_id,
+                        "target": _target_dict(request),
+                        "validation_source": "ActionRegistry",
+                        "validation_status": "passed",
+                        "planned_action_status": "requires_feature_provider",
+                    }
+                )
+        trace.append(record)
+    return tuple(trace)
+
+
+@dataclass
+class BoundaryScenarioPlanner:
+    requests: tuple[Mapping[str, Any], ...]
+    action_registry: ActionRegistry
+    boundary_request_trace: tuple[dict[str, Any], ...] = field(
+        default_factory=tuple,
+        init=False,
+    )
+
+    def choose(self, request: PlanningRequest) -> PlannerDecision:
+        provider = getattr(request, "feature_provider", None)
+        if provider is None:
+            return PlannerDecision.invalid(
+                "planner-boundary scenario requires a runtime FeatureProvider",
+                raw_response={
+                    "controller": BOUNDARY_CONTROLLER,
+                    "boundary_request_trace": [],
+                },
+            )
+        dispatcher = PlannerBoundaryDispatcher(
+            FeatureGateway(provider),
+            actions=ActionGateway(provider, self.action_registry),
+        )
+        trace: list[dict[str, Any]] = []
+        selected: PlannerBoundaryResponse | None = None
+        for index, payload in enumerate(self.requests):
+            boundary_request = decode_planner_boundary_request(payload)
+            response = dispatcher.handle(boundary_request)
+            trace.append(_response_trace(index, boundary_request, response))
+            if not response.ok:
+                self.boundary_request_trace = tuple(trace)
+                return PlannerDecision.invalid(
+                    _response_error_summary(response),
+                    raw_response={
+                        "controller": BOUNDARY_CONTROLLER,
+                        "boundary_request_trace": list(trace),
+                    },
+                )
+            if response.planned_action is not None:
+                selected = response
+        self.boundary_request_trace = tuple(trace)
+        if selected is None or selected.planned_action is None:
+            return PlannerDecision.stop(
+                "planner_boundary_requests_completed_no_action",
+                raw_response={
+                    "controller": BOUNDARY_CONTROLLER,
+                    "boundary_request_trace": list(trace),
+                },
+            )
+        return PlannerDecision.choose_action(
+            selected.planned_action,
+            reason="planner_boundary_physopt_action",
+            raw_response={
+                "controller": BOUNDARY_CONTROLLER,
+                "boundary_request_trace": list(trace),
+            },
+        )
+
+
+def boundary_trace_from_planner(planner: object) -> tuple[dict[str, Any], ...]:
+    trace = getattr(planner, "boundary_request_trace", ())
+    if not isinstance(trace, tuple):
+        return ()
+    return tuple(dict(item) for item in trace if isinstance(item, Mapping))
+
+
+def execute_feature_boundary_requests_from_result(
+    *,
+    requests: Sequence[Mapping[str, Any]],
+    result: object,
+    action_registry: ActionRegistry,
+    benchmark_id: str,
+    scenario_id: str,
+    target_clock: str,
+) -> tuple[dict[str, Any], ...]:
+    measurement = getattr(result, "final_measurement", None)
+    feature_result = getattr(measurement, "feature_extraction_result", None)
+    if feature_result is None:
+        return (
+            {
+                "controller": BOUNDARY_CONTROLLER,
+                "ok": False,
+                "error": "runtime measurement did not expose feature evidence result",
+            },
+        )
+    provider = FeatureProvider(
+        benchmark_id=benchmark_id,
+        iteration=0,
+        target_clock=target_clock,
+        checkpoint_identity=getattr(measurement, "checkpoint_identity", {}),
+        vivado_session=None,
+        rw_worker=None,
+        extraction_fn=lambda **_: feature_result,
+    )
+    dispatcher = PlannerBoundaryDispatcher(
+        FeatureGateway(provider),
+        actions=ActionGateway(provider, action_registry),
+    )
+    trace: list[dict[str, Any]] = []
+    for index, payload in enumerate(requests):
+        boundary_request = decode_planner_boundary_request(payload)
+        if isinstance(boundary_request, BoundaryPhysoptRequest):
+            trace.append(
+                {
+                    **_request_trace_base(index, boundary_request),
+                    "ok": False,
+                    "error": "measure-only feature_extraction cannot execute action requests",
+                }
+            )
+            continue
+        response = dispatcher.handle(boundary_request)
+        trace.append(_response_trace(index, boundary_request, response))
+    return tuple(trace)
+
+
+def _normalize_request_payload(item: Mapping[str, Any]) -> dict[str, Any]:
+    payload = dict(item)
+    request_type = payload.pop("type", None)
+    if request_type is not None:
+        if "kind" in payload and payload["kind"] != request_type:
+            raise ValueError("boundary request must not specify conflicting type and kind")
+        payload["kind"] = _REQUEST_KIND_ALIASES.get(str(request_type), str(request_type))
+    elif "kind" in payload:
+        payload["kind"] = _REQUEST_KIND_ALIASES.get(str(payload["kind"]), str(payload["kind"]))
+    else:
+        raise ValueError("boundary request requires type or kind")
+    return payload
+
+
+def _validate_physopt_action(
+    action_id: str,
+    *,
+    action_registry: ActionRegistry,
+) -> None:
+    action_registry.validate_action_id(action_id)
+    spec = action_registry.get_spec(action_id)
+    if not spec.executable:
+        raise ValueError(f"action {action_id!r} is not executable")
+    if "physopt" not in set(spec.tags):
+        raise ValueError(f"action {action_id!r} is not a physopt action")
+    action_registry.get_action(action_id)
+
+
+def _response_trace(
+    index: int,
+    boundary_request: object,
+    response: PlannerBoundaryResponse,
+) -> dict[str, Any]:
+    record = {
+        **_request_trace_base(index, boundary_request),
+        "handled_by": _gateway_name(boundary_request),
+        "dispatcher": "PlannerBoundaryDispatcher",
+        "response_kind": response.kind,
+        "ok": response.ok,
+        "evidence_refs": list(response.evidence_refs),
+        "cache_status": (
+            None if response.cache_status is None else dict(response.cache_status)
+        ),
+        "errors": [error.to_json_dict() for error in response.errors],
+    }
+    group_ids = _group_ids_from_response(response)
+    if group_ids:
+        record["feature_provider_group_ids"] = group_ids
+        record["group_id_source"] = "FeatureProvider"
+    if isinstance(boundary_request, BoundaryPhysoptRequest):
+        record["action_id"] = boundary_request.action_id
+        record["target"] = _target_dict(boundary_request)
+        record["validation_source"] = "ActionGateway/ActionRegistry"
+        if response.planned_action is not None:
+            planned = response.planned_action.to_json_dict()
+            record["planned_action"] = planned
+            params = planned.get("params")
+            if isinstance(params, Mapping):
+                target_ids = params.get("target_path_group_ids")
+                if isinstance(target_ids, Sequence) and not isinstance(
+                    target_ids,
+                    (str, bytes, bytearray),
+                ):
+                    record["feature_provider_group_ids"] = list(target_ids)
+                    record["group_id_source"] = "FeatureProvider"
+    return record
+
+
+def _request_trace_base(index: int, request: object) -> dict[str, Any]:
+    return {
+        "controller": BOUNDARY_CONTROLLER,
+        "request_index": index,
+        "request_kind": request_kind(request),
+        "request_class": type(request).__name__,
+        "raw_tcl_accepted": False,
+    }
+
+
+def _gateway_name(request: object) -> str:
+    if isinstance(request, BoundaryPhysoptRequest):
+        return "ActionGateway"
+    return "FeatureGateway"
+
+
+def _target_dict(request: BoundaryPhysoptRequest) -> dict[str, Any]:
+    return {
+        "mode": request.target.mode,
+        "group_ids": list(request.target.group_ids),
+    }
+
+
+def _group_ids_from_response(response: PlannerBoundaryResponse) -> list[str]:
+    payload = response.payload
+    if not isinstance(payload, Mapping):
+        return []
+    groups = payload.get("candidate_path_groups")
+    if isinstance(groups, Sequence) and not isinstance(groups, (str, bytes, bytearray)):
+        result = []
+        for group in groups:
+            if isinstance(group, Mapping):
+                group_id = group.get("candidate_group_id") or group.get("group_id")
+                if isinstance(group_id, str) and group_id:
+                    result.append(group_id)
+        if result:
+            return result
+    for key in ("candidate_group_id", "group_id", "id"):
+        value = payload.get(key)
+        if isinstance(value, str) and value:
+            return [value]
+    group = payload.get("group")
+    if isinstance(group, Mapping):
+        for key in ("candidate_group_id", "group_id", "id"):
+            value = group.get(key)
+            if isinstance(value, str) and value:
+                return [value]
+    return []
+
+
+def _response_error_summary(response: PlannerBoundaryResponse) -> str:
+    if not response.errors:
+        return "planner-boundary request failed"
+    return "; ".join(error.message for error in response.errors)

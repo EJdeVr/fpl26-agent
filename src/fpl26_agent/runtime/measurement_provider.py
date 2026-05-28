@@ -6,6 +6,7 @@ from pathlib import Path
 from typing import Any
 
 from fpl26_agent.config import FeatureExtractionConfig, PolicyThresholds
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.feature_extraction_limits import validate_feature_extraction_limit
 from fpl26_agent.features.core.cache import FeatureStageCache
 from fpl26_agent.features.core.design_state import FeatureDesignState
@@ -48,8 +49,11 @@ class MeasurementProvider:
     design_state: FeatureDesignState | None = None
     feature_provider: FeatureProvider | None = None
     extraction_fn: ExtractionFunction | None = None
+    diagnostics_policy: RunDiagnosticsPolicy | None = None
 
     def __post_init__(self) -> None:
+        if self.diagnostics_policy is None:
+            self.diagnostics_policy = RunDiagnosticsPolicy.production()
         self._resolved_feature_config = _resolve_feature_evidence_config(
             feature_extraction=self.feature_extraction,
             thresholds=self.thresholds,
@@ -76,6 +80,7 @@ class MeasurementProvider:
         worker_features = _worker_features(
             feature_result,
             critical_path_count=len(critical_paths),
+            diagnostics_policy=self.diagnostics_policy,
         )
         return CurrentMeasurement(
             checkpoint_identity=self.checkpoint_identity,
@@ -117,6 +122,7 @@ class MeasurementProvider:
                 cache=self.feature_cache,
                 lifecycle=self.lifecycle,
                 design_state=self.design_state,
+                diagnostics_policy=self.diagnostics_policy,
             )
         return self.feature_provider
 
@@ -169,8 +175,9 @@ def _worker_features(
     feature_result: Any,
     *,
     critical_path_count: int,
+    diagnostics_policy: RunDiagnosticsPolicy,
 ) -> dict[str, Any]:
-    return {
+    worker_features = {
         "producer": FEATURE_EVIDENCE_PRODUCER,
         "source_of_truth": "evidence_first_feature_extraction",
         "legacy_flat_feature_source": False,
@@ -182,5 +189,14 @@ def _worker_features(
             derived_path_count=critical_path_count,
         ),
         "artifact_names": sorted(feature_result.artifacts.keys()),
-        "operation_log": [dict(entry) for entry in feature_result.operation_log],
     }
+    if diagnostics_policy.feature.include_operation_timeline:
+        worker_features["operation_log"] = [
+            dict(entry) for entry in feature_result.operation_log
+        ]
+    else:
+        worker_features["operation_log_summary"] = {
+            "omitted_by_diagnostics_policy": True,
+            "operation_count": len(tuple(feature_result.operation_log)),
+        }
+    return worker_features

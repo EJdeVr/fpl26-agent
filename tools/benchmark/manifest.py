@@ -7,6 +7,24 @@ from typing import Any, Mapping
 
 import yaml
 
+from fpl26_agent.diagnostics.policy import VALID_DIAGNOSTICS_PROFILES
+try:
+    from .boundary_controller import (
+        BOUNDARY_CONTROLLER,
+        BOUNDARY_PLANNER,
+        boundary_action_id,
+        has_action_request,
+        normalize_boundary_requests,
+    )
+except ImportError:  # pragma: no cover - direct script loading path
+    from boundary_controller import (
+        BOUNDARY_CONTROLLER,
+        BOUNDARY_PLANNER,
+        boundary_action_id,
+        has_action_request,
+        normalize_boundary_requests,
+    )
+
 
 POLICY_SCENARIO = "policy"
 FEATURE_EXTRACTION_SCENARIO = "feature_extraction"
@@ -36,12 +54,16 @@ class ScenarioSpec:
     id: str
     planner: str = "current-policy"
     runtime: str = "loop"
+    controller: str | None = None
     action_id: str | None = None
     max_iterations: int | None = None
     actions: tuple[Mapping[str, Any], ...] = ()
+    requests: tuple[Mapping[str, Any], ...] = ()
 
     @property
     def controller_scenario(self) -> str:
+        if self.controller == BOUNDARY_CONTROLLER:
+            return BOUNDARY_CONTROLLER
         if self.id == FEATURE_EXTRACTION_SCENARIO:
             return FEATURE_EXTRACTION_SCENARIO
         return self.action_id or POLICY_SCENARIO
@@ -55,6 +77,7 @@ class RunSettings:
     compile_worker: str
     save_output_dcp: bool
     save_scratch_dcps: bool
+    diagnostics_profile: str
 
 
 @dataclass(frozen=True)
@@ -107,6 +130,21 @@ def manifest_bool(value: object, *, default: bool) -> bool:
     raise ValueError(f"Expected boolean manifest value, got {value!r}")
 
 
+def manifest_diagnostics_profile(value: object, *, default: str) -> str:
+    if value is None:
+        profile = default
+    elif isinstance(value, str):
+        profile = value
+    else:
+        raise ValueError(f"Expected string diagnostics_profile, got {value!r}")
+    if profile not in VALID_DIAGNOSTICS_PROFILES:
+        raise ValueError(
+            "diagnostics_profile must be one of: "
+            + ", ".join(sorted(VALID_DIAGNOSTICS_PROFILES))
+        )
+    return profile
+
+
 def run_settings_from_inputs(
     args: argparse.Namespace,
     manifest: Mapping[str, Any],
@@ -131,6 +169,10 @@ def run_settings_from_inputs(
             run_options.get("save_scratch_dcps"),
             default=args.save_scratch_dcps,
         ),
+        diagnostics_profile=manifest_diagnostics_profile(
+            run_options.get("diagnostics_profile"),
+            default=args.diagnostics_profile,
+        ),
     )
 
 
@@ -154,6 +196,16 @@ def benchmark_specs_from_inputs(
         if path_filter is not None and not isinstance(path_filter, str):
             raise ValueError(f"Benchmark {benchmark_id!r} filter must be a string")
         specs.append(BenchmarkSpec(id=benchmark_id, path_filter=path_filter))
+    if args.filter:
+        needle = str(args.filter).lower()
+        specs = [
+            spec
+            for spec in specs
+            if needle in spec.id.lower()
+            or (spec.path_filter is not None and needle in spec.path_filter.lower())
+        ]
+        if not specs:
+            raise ValueError(f"Unknown manifest benchmark filter: {args.filter}")
     return tuple(specs)
 
 
@@ -169,10 +221,15 @@ def scenario_specs_from_inputs(
                 planner=args.planner,
                 runtime=args.runtime,
             )
-            for scenario in parse_scenarios(args.scenarios)
+            for scenario in parse_scenarios(
+                args.scenarios or ",".join(DEFAULT_SCENARIOS)
+            )
         )
     if not isinstance(raw_scenarios, list) or not raw_scenarios:
         raise ValueError("Manifest 'scenarios' must be a non-empty list")
+    requested_manifest_scenarios: set[str] | None = None
+    if getattr(args, "scenarios", None):
+        requested_manifest_scenarios = set(parse_manifest_scenario_filter(args.scenarios))
     specs: list[ScenarioSpec] = []
     for item in raw_scenarios:
         if not isinstance(item, Mapping):
@@ -180,6 +237,14 @@ def scenario_specs_from_inputs(
         scenario_id = item.get("id")
         if not isinstance(scenario_id, str) or not scenario_id:
             raise ValueError("Each manifest scenario requires a non-empty string 'id'")
+        if requested_manifest_scenarios is not None and scenario_id not in requested_manifest_scenarios:
+            continue
+        controller = item.get("controller")
+        if controller is not None:
+            if controller != BOUNDARY_CONTROLLER:
+                raise ValueError(
+                    f"Scenario {scenario_id!r} controller must be {BOUNDARY_CONTROLLER!r}"
+                )
         planner = item.get(
             "planner",
             "null" if scenario_id == FEATURE_EXTRACTION_SCENARIO else "current-policy",
@@ -188,16 +253,47 @@ def scenario_specs_from_inputs(
             planner = "null"
         if not isinstance(planner, str) or not planner:
             raise ValueError(f"Scenario {scenario_id!r} planner must be a string")
+        if planner == BOUNDARY_PLANNER and controller != BOUNDARY_CONTROLLER:
+            raise ValueError(
+                f"Scenario {scenario_id!r} planner 'boundary' requires controller {BOUNDARY_CONTROLLER!r}"
+            )
         runtime = item.get("runtime", "loop")
         if runtime not in {"compat", "loop"}:
             raise ValueError(
                 f"Scenario {scenario_id!r} runtime must be one of: compat, loop"
             )
+        requests = normalize_boundary_requests(
+            item.get("requests", ()),
+            scenario_id=scenario_id,
+        )
+        if requests and controller != BOUNDARY_CONTROLLER:
+            raise ValueError(
+                f"Scenario {scenario_id!r} requests require controller {BOUNDARY_CONTROLLER!r}"
+            )
+        if controller == BOUNDARY_CONTROLLER and runtime != "loop":
+            raise ValueError(
+                f"Scenario {scenario_id!r} planner-boundary controller requires runtime 'loop'"
+            )
+        if controller == BOUNDARY_CONTROLLER and not requests:
+            raise ValueError(
+                f"Scenario {scenario_id!r} planner-boundary controller requires requests"
+            )
         action_id = item.get("action_id")
         if action_id is not None and not isinstance(action_id, str):
             raise ValueError(f"Scenario {scenario_id!r} action_id must be a string")
+        boundary_action = boundary_action_id(requests)
+        if action_id is not None and boundary_action is not None and action_id != boundary_action:
+            raise ValueError(
+                f"Scenario {scenario_id!r} action_id must match propose_physopt action_id"
+            )
+        if action_id is None:
+            action_id = boundary_action
         actions = item.get("actions", ())
         action_records = normalize_manifest_actions(actions, scenario_id=scenario_id)
+        if controller == BOUNDARY_CONTROLLER and action_records:
+            raise ValueError(
+                f"Scenario {scenario_id!r} planner-boundary scenarios must not define actions"
+            )
         if scenario_id == FEATURE_EXTRACTION_SCENARIO:
             if runtime != "loop":
                 raise ValueError("feature_extraction scenario requires runtime 'loop'")
@@ -205,6 +301,13 @@ def scenario_specs_from_inputs(
                 raise ValueError("feature_extraction scenario requires planner 'null'")
             if action_id is not None or action_records:
                 raise ValueError("feature_extraction scenario must not define actions")
+            if has_action_request(requests):
+                raise ValueError("feature_extraction scenario must not propose actions")
+        elif controller == BOUNDARY_CONTROLLER and boundary_action is not None:
+            if planner != BOUNDARY_PLANNER:
+                raise ValueError(
+                    f"Scenario {scenario_id!r} propose_physopt requests require planner 'boundary'"
+                )
         max_iterations = item.get("max_iterations")
         if scenario_id == FEATURE_EXTRACTION_SCENARIO and max_iterations is None:
             max_iterations = 0
@@ -214,11 +317,18 @@ def scenario_specs_from_inputs(
                 id=scenario_id,
                 planner=planner,
                 runtime=str(runtime),
+                controller=controller,
                 action_id=action_id,
                 max_iterations=max_iterations,
                 actions=action_records,
+                requests=requests,
             )
         )
+    if requested_manifest_scenarios is not None:
+        found = {spec.id for spec in specs}
+        missing = sorted(requested_manifest_scenarios - found)
+        if missing:
+            raise ValueError(f"Unknown manifest scenario(s): {', '.join(missing)}")
     return tuple(specs)
 
 
@@ -311,4 +421,11 @@ def parse_scenarios(value: str) -> tuple[str, ...]:
     unknown = sorted(set(scenarios) - allowed)
     if unknown:
         raise ValueError(f"Unknown scenario(s): {', '.join(unknown)}")
+    return scenarios
+
+
+def parse_manifest_scenario_filter(value: str) -> tuple[str, ...]:
+    scenarios = tuple(item.strip() for item in value.split(",") if item.strip())
+    if not scenarios:
+        raise ValueError("At least one scenario is required")
     return scenarios

@@ -1,11 +1,12 @@
 from __future__ import annotations
 
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 import time
 from typing import Any
 
 from fpl26_agent.config import AgentConfig, PolicyThresholds
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.resources import ResourcePlan
 from fpl26_agent.validation.checkpoint_manager import CheckpointManager
 
@@ -160,6 +161,9 @@ class RunContext:
     planner: Any | None = None
     feature_cache: Any | None = None
     measurement_provider_factory: Any | None = None
+    diagnostics_policy: RunDiagnosticsPolicy = field(
+        default_factory=RunDiagnosticsPolicy.production,
+    )
 
     @classmethod
     def from_config(
@@ -177,6 +181,7 @@ class RunContext:
         planner: Any | None = None,
         feature_cache: Any | None = None,
         measurement_provider_factory: Any | None = None,
+        diagnostics_policy: RunDiagnosticsPolicy | None = None,
         worker_home: str | Path | None = None,
         preserved_candidate_root: str | Path | None = None,
     ) -> RunContext:
@@ -208,6 +213,11 @@ class RunContext:
             planner=planner,
             feature_cache=feature_cache,
             measurement_provider_factory=measurement_provider_factory,
+            diagnostics_policy=(
+                diagnostics_policy
+                if diagnostics_policy is not None
+                else RunDiagnosticsPolicy.production()
+            ),
         )
 
     def to_json_dict(self) -> dict[str, Any]:
@@ -234,4 +244,5 @@ class RunContext:
             "has_measurement_provider_factory": (
                 self.measurement_provider_factory is not None
             ),
+            "diagnostics_policy": self.diagnostics_policy.to_dict(),
         }

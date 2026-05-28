@@ -57,3 +57,11 @@ The Phase 14 prompt repeats the same manifest-plus-CLI examples for one-DCP runt
 ## Phase 15 cache-reuse benchmark command
 
 The Phase 15 prompt repeats the same manifest-plus-CLI examples for one-DCP runtime-loop smokes. The current example manifest still owns benchmark and scenario selections, so Phase 15 verification uses direct CLI selection without `--manifest` to run exactly one dry-run `physopt.runtime`, one dry-run `feature_extraction`, and one real one-DCP `physopt.runtime`. This changes only verification command selection; production benchmark control flow is unchanged.
+
+## Phase 16 diagnostics-policy benchmark command
+
+The Phase 16 prompt repeats the same manifest-plus-CLI examples for one-DCP runtime-loop smokes. The current example manifest still owns benchmark and scenario selections, so Phase 16 verification uses direct CLI selection without `--manifest` to run exactly one dry-run `physopt.runtime`, one dry-run `feature_extraction`, and one real one-DCP `physopt.runtime`. This changes only verification command selection; production benchmark control flow is unchanged.
+
+## Phase 17 diagnostics-gating benchmark command
+
+The Phase 17 dry-run examples also combine the example manifest with one-DCP CLI selections. The current manifest still owns its configured benchmark/scenario selections, so exact one-DCP verification uses direct CLI selections without `--manifest` when necessary. This changes only verification command selection; diagnostics-profile plumbing and production benchmark control flow are unchanged.

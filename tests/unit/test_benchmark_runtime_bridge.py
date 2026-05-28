@@ -65,6 +65,82 @@ class BenchmarkRuntimeBridgeTests(unittest.TestCase):
         self.assertEqual(scenario_iterations(None, scenario), 0)
         self.assertEqual(runtime_planner_for_scenario(scenario).__class__.__name__, "NullPlanner")
 
+    def test_boundary_planner_uses_provider_group_for_most_critical_physopt(self) -> None:
+        scenario = ScenarioSpec(
+            id="physopt_runtime_most_critical",
+            runtime="loop",
+            planner="boundary",
+            controller="planner_boundary",
+            action_id="physopt.runtime",
+            requests=(
+                {"kind": "list_path_groups"},
+                {
+                    "kind": "propose_physopt",
+                    "action_id": "physopt.runtime",
+                    "target": {"mode": "most_critical_group"},
+                },
+            ),
+            max_iterations=1,
+        )
+        planner = runtime_planner_for_scenario(
+            scenario,
+            action_registry=build_default_action_registry(),
+        )
+
+        decision = planner.choose(
+            SimpleNamespace(
+                iteration_index=1,
+                benchmark_id="bench",
+                scenario_id=scenario.id,
+                feature_provider=_FakeBoundaryFeatureProvider(),
+            )
+        )
+
+        self.assertEqual(decision.kind, "action")
+        self.assertEqual(decision.action.action_id, "physopt.runtime")
+        self.assertEqual(
+            decision.action.params["target_path_group_ids"],
+            ["PG_AUTO_0"],
+        )
+        self.assertEqual(decision.action.source, "planner_boundary")
+        trace = decision.raw_response["boundary_request_trace"]
+        self.assertEqual(trace[-1]["validation_source"], "ActionGateway/ActionRegistry")
+        self.assertEqual(trace[-1]["group_id_source"], "FeatureProvider")
+
+    def test_boundary_planner_rejects_unknown_explicit_group(self) -> None:
+        scenario = ScenarioSpec(
+            id="physopt_groups",
+            runtime="loop",
+            planner="boundary",
+            controller="planner_boundary",
+            action_id="physopt.runtime",
+            requests=(
+                {
+                    "kind": "propose_physopt",
+                    "action_id": "physopt.runtime",
+                    "target": {
+                        "mode": "groups",
+                        "group_ids": ["PG_AUTO_UNKNOWN"],
+                    },
+                },
+            ),
+            max_iterations=1,
+        )
+        planner = runtime_planner_for_scenario(
+            scenario,
+            action_registry=build_default_action_registry(),
+        )
+
+        decision = planner.choose(
+            SimpleNamespace(
+                iteration_index=1,
+                feature_provider=_FakeBoundaryFeatureProvider(),
+            )
+        )
+
+        self.assertEqual(decision.kind, "invalid")
+        self.assertIn("unknown candidate group", decision.reason)
+
     def test_measure_only_scenario_allows_zero_candidates(self) -> None:
         classification = classify_control_loop_safety(
             scenario=FEATURE_EXTRACTION_SCENARIO,
@@ -119,3 +195,37 @@ class BenchmarkRuntimeBridgeTests(unittest.TestCase):
 
 if __name__ == "__main__":
     unittest.main()
+
+
+class _FakeBoundaryFeatureProvider:
+    def get_global_features(self):
+        return {"schema_version": "fake_global"}
+
+    def get_group_index(self):
+        return {
+            "candidate_path_groups": [
+                {
+                    "candidate_group_id": "PG_AUTO_0",
+                    "generated_path_group_name": "pg_auto_provider",
+                }
+            ],
+            "current_most_critical_group_id": "PG_AUTO_0",
+        }
+
+    def get_group_features(self, group_id):
+        return {
+            "candidate_group_id": group_id,
+            "summary": {"source": "fake_provider"},
+        }
+
+    def get_most_critical_group_features(self):
+        return self.get_group_features("PG_AUTO_0")
+
+    def get_overlap_summary(self):
+        return {"pair_count": 0}
+
+    def get_overlap_features(self, left_group_id, right_group_id):
+        return {"left_group_id": left_group_id, "right_group_id": right_group_id}
+
+    def get_runtime_scope(self, group_ids):
+        return {"group_ids": list(group_ids)}

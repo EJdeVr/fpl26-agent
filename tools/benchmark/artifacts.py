@@ -4,6 +4,7 @@ import json
 from pathlib import Path
 from typing import Any, Iterable, Mapping
 
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.runtime.compat import RunSummary
 from fpl26_agent.utils.json_io import write_json_atomic
 
@@ -21,16 +22,27 @@ def write_scenario_contract_files(
     record: dict[str, Any],
     *,
     result: RunSummary | None,
+    diagnostics_policy: RunDiagnosticsPolicy | None = None,
 ) -> None:
+    diagnostics_policy = diagnostics_policy or RunDiagnosticsPolicy.from_profile("benchmark")
     paths.output_root.mkdir(parents=True, exist_ok=True)
     paths.artifact_root.mkdir(parents=True, exist_ok=True)
     write_json_atomic(paths.scenario_summary_json, record)
-    write_jsonl(paths.timeline_jsonl, events)
+    write_jsonl(
+        paths.timeline_jsonl,
+        timeline_records(events, diagnostics_policy=diagnostics_policy),
+    )
     write_jsonl(paths.candidates_jsonl, record.get("candidate_results") or [])
     write_json_atomic(paths.metrics_before_json, metrics_before_record(result))
     write_json_atomic(paths.metrics_after_json, metrics_after_record(result))
-    write_jsonl(paths.planner_trace_jsonl, planner_trace_records(record, result))
-    write_json_atomic(paths.tool_calls_json, record.get("event_counts") or empty_tool_call_summary())
+    write_jsonl(
+        paths.planner_trace_jsonl,
+        planner_trace_records(record, result, diagnostics_policy=diagnostics_policy),
+    )
+    write_json_atomic(
+        paths.tool_calls_json,
+        record.get("event_counts") or empty_tool_call_summary(),
+    )
 
 
 def write_jsonl(path: Path, records: Iterable[Mapping[str, Any]]) -> None:
@@ -69,10 +81,16 @@ def metrics_after_record(result: RunSummary | None) -> dict[str, Any]:
 def planner_trace_records(
     record: Mapping[str, Any],
     result: RunSummary | None,
+    *,
+    diagnostics_policy: RunDiagnosticsPolicy | None = None,
 ) -> list[dict[str, Any]]:
+    diagnostics_policy = diagnostics_policy or RunDiagnosticsPolicy.from_profile("benchmark")
+    if not diagnostics_policy.runtime.include_planner_trace:
+        return compact_planner_trace_records(record, result)
     trace = [
         {
             "trace_type": "scenario_selection",
+            "controller": record.get("controller"),
             "planner": record.get("planner"),
             "runtime": record.get("runtime"),
             "scenario": record.get("scenario"),
@@ -82,6 +100,9 @@ def planner_trace_records(
         }
     ]
     trace.extend(dict(decision) for decision in record.get("planner_decisions") or [])
+    for item in record.get("boundary_request_trace") or []:
+        if isinstance(item, Mapping):
+            trace.append({"trace_type": "boundary_request", **dict(item)})
     if result is None:
         reason = "planner_stopped_before_runtime" if record.get("stop_reason") == "planner_no_action" else "dry_run_or_runtime_not_completed"
         trace.append(
@@ -127,7 +148,14 @@ def planner_trace_records(
     return trace
 
 
-def write_scenario_summary(path: Path, events: list[dict[str, Any]], record: dict[str, Any]) -> None:
+def write_scenario_summary(
+    path: Path,
+    events: list[dict[str, Any]],
+    record: dict[str, Any],
+    *,
+    diagnostics_policy: RunDiagnosticsPolicy | None = None,
+) -> None:
+    diagnostics_policy = diagnostics_policy or RunDiagnosticsPolicy.from_profile("benchmark")
     path.parent.mkdir(parents=True, exist_ok=True)
     durations = duration_totals(events)
     with path.open("w", encoding="utf-8", newline="\n") as handle:
@@ -136,6 +164,8 @@ def write_scenario_summary(path: Path, events: list[dict[str, Any]], record: dic
         handle.write(f"- Input DCP: `{record['input_dcp']}`\n")
         handle.write(f"- Official output: `{record['official_output']}`\n")
         handle.write(f"- DCP retention: `{json.dumps(json_ready(record.get('dcp_retention')), sort_keys=True)}`\n")
+        if record.get("controller"):
+            handle.write(f"- Controller: `{record.get('controller')}`\n")
         handle.write(f"- DCP cleanup: `{json.dumps(json_ready(record.get('dcp_cleanup')), sort_keys=True)}`\n")
         handle.write(f"- Timeline: `{record['timeline_md']}`\n")
         handle.write(f"- Candidates: `{record['candidate_count']}`\n")
@@ -158,6 +188,27 @@ def write_scenario_summary(path: Path, events: list[dict[str, Any]], record: dic
                 "promote_count",
             ):
                 handle.write(f"- `{key}`: `{json.dumps(json_ready(tool_state.get(key)), sort_keys=True)}`\n")
+        boundary_trace = record.get("boundary_request_trace") or []
+        if boundary_trace:
+            handle.write("\n## Planner Boundary Requests\n\n")
+            handle.write("| # | Request | Class | Handler | OK | Group Source | Action |\n")
+            handle.write("|---:|---|---|---|---|---|---|\n")
+            for item in boundary_trace:
+                if not isinstance(item, Mapping):
+                    continue
+                action = item.get("action_id")
+                planned = item.get("planned_action")
+                if isinstance(planned, Mapping):
+                    action = planned.get("action_id") or action
+                handle.write(
+                    f"| {item.get('request_index')} | "
+                    f"`{item.get('request_kind')}` | "
+                    f"`{item.get('request_class')}` | "
+                    f"`{item.get('handled_by')}` | "
+                    f"`{item.get('ok')}` | "
+                    f"`{item.get('group_id_source') or ''}` | "
+                    f"`{action or ''}` |\n"
+                )
         handle.write("\n## Timing Buckets\n\n")
         handle.write("| Bucket | Duration(s) |\n")
         handle.write("|---|---:|\n")
@@ -178,6 +229,9 @@ def write_scenario_summary(path: Path, events: list[dict[str, Any]], record: dic
         handle.write("\n## Detour Movement Calls\n\n")
         plan_calls = record["event_counts"]["rw_detour_move_plan_calls"]
         apply_calls = record["event_counts"]["rw_detour_move_apply_calls"]
+        if not diagnostics_policy.benchmark.include_per_call_artifacts:
+            plan_calls = []
+            apply_calls = []
         if not plan_calls and not apply_calls:
             handle.write("No detour movement worker calls were issued.\n")
         else:
@@ -187,6 +241,155 @@ def write_scenario_summary(path: Path, events: list[dict[str, Any]], record: dic
                 handle.write(detour_call_markdown_row("plan", call))
             for call in apply_calls:
                 handle.write(detour_call_markdown_row("apply", call))
+
+
+def timeline_records(
+    events: list[dict[str, Any]],
+    *,
+    diagnostics_policy: RunDiagnosticsPolicy,
+) -> list[dict[str, Any]]:
+    if diagnostics_policy.benchmark.include_case_timeline:
+        return [dict(event) for event in events]
+    return [
+        {
+            "event_index": event.get("event_index"),
+            "event_type": event.get("event_type"),
+            "timestamp_utc": event.get("timestamp_utc"),
+            "elapsed_since_dcp_start_sec": event.get("elapsed_since_dcp_start_sec"),
+            "duration_sec": event.get("duration_sec"),
+            "status": event.get("status"),
+            "error_class": event.get("error_class"),
+            "diagnostics": "details_omitted_by_policy",
+        }
+        for event in events
+    ]
+
+
+def compact_planner_trace_records(
+    record: Mapping[str, Any],
+    result: RunSummary | None,
+) -> list[dict[str, Any]]:
+    trace = [
+        {
+            "trace_type": "scenario_selection",
+            "controller": record.get("controller"),
+            "planner": record.get("planner"),
+            "runtime": record.get("runtime"),
+            "scenario": record.get("scenario"),
+            "action_id": record.get("action_id"),
+            "selected_action_id": (
+                (record.get("selected_action_spec") or {}).get("action_id")
+                if isinstance(record.get("selected_action_spec"), Mapping)
+                else None
+            ),
+            "dry_run": record.get("dry_run", False),
+        }
+    ]
+    for decision in record.get("planner_decisions") or []:
+        if not isinstance(decision, Mapping):
+            continue
+        compact = {
+            "trace_type": decision.get("trace_type", "planner_decision"),
+            "planner": decision.get("planner"),
+            "runtime": decision.get("runtime"),
+            "decision_kind": decision.get("decision_kind"),
+            "action_id": decision.get("action_id"),
+            "reason": decision.get("reason"),
+        }
+        raw_decision = decision.get("decision")
+        if isinstance(raw_decision, Mapping):
+            compact["decision_kind"] = raw_decision.get("kind")
+            action = raw_decision.get("action")
+            if isinstance(action, Mapping):
+                compact["action_id"] = action.get("action_id")
+        trace.append(compact)
+    for item in record.get("boundary_request_trace") or []:
+        if not isinstance(item, Mapping):
+            continue
+        compact_boundary = {
+            "trace_type": "boundary_request",
+            "controller": item.get("controller"),
+            "request_index": item.get("request_index"),
+            "request_kind": item.get("request_kind"),
+            "request_class": item.get("request_class"),
+            "handled_by": item.get("handled_by"),
+            "ok": item.get("ok"),
+            "group_id_source": item.get("group_id_source"),
+            "action_id": item.get("action_id"),
+            "raw_tcl_accepted": item.get("raw_tcl_accepted"),
+        }
+        planned = item.get("planned_action")
+        if isinstance(planned, Mapping):
+            compact_boundary["planned_action_id"] = planned.get("action_id")
+            compact_boundary["planned_params"] = dict(planned.get("params") or {})
+        trace.append(compact_boundary)
+    if result is None:
+        trace.append(
+            {
+                "trace_type": "planner_result",
+                "available": False,
+                "reason": (
+                    "planner_stopped_before_runtime"
+                    if record.get("stop_reason") == "planner_no_action"
+                    else "dry_run_or_runtime_not_completed"
+                ),
+            }
+        )
+        return trace
+    trace.append(
+        {
+            "trace_type": "runtime_result_summary",
+            "candidate_count": result.candidate_count,
+            "promoted_count": result.promoted_count,
+            "stop_reason": result.stop_reason,
+            "catalog_mode": result.catalog_mode,
+        }
+    )
+    planner_records = (
+        result.artifacts.get("planner_records", ())
+        if isinstance(result.artifacts, Mapping)
+        else ()
+    )
+    for item in planner_records:
+        if isinstance(item, Mapping):
+            compact_item = dict(item)
+            compact_item.pop("decision", None)
+            compact_item.pop("prepared_action", None)
+            compact_item.pop("execution", None)
+            trace.append(compact_item)
+    return trace
+
+
+def project_planner_decisions(
+    decisions: Iterable[Mapping[str, Any]],
+    *,
+    diagnostics_policy: RunDiagnosticsPolicy,
+) -> list[dict[str, Any]]:
+    if diagnostics_policy.runtime.include_planner_trace:
+        return [dict(decision) for decision in decisions]
+    projected: list[dict[str, Any]] = []
+    for decision in decisions:
+        compact = {
+            "trace_type": decision.get("trace_type", "planner_decision"),
+            "planner": decision.get("planner"),
+            "runtime": decision.get("runtime"),
+            "scenario": decision.get("scenario"),
+            "available_action_count": decision.get("available_action_count"),
+            "compatibility_action_filter": decision.get("compatibility_action_filter"),
+        }
+        raw_decision = decision.get("decision")
+        if isinstance(raw_decision, Mapping):
+            compact["decision_kind"] = raw_decision.get("kind")
+            action = raw_decision.get("action")
+            if isinstance(action, Mapping):
+                compact["action_id"] = action.get("action_id")
+            compact["reason"] = raw_decision.get("reason")
+        else:
+            compact["decision_kind"] = decision.get("decision_kind")
+            compact["action_id"] = decision.get("action_id")
+            compact["reason"] = decision.get("reason")
+        projected.append({key: value for key, value in compact.items() if value is not None})
+    return projected
 
 
 def duration_totals(events: list[dict[str, Any]]) -> dict[str, float]:

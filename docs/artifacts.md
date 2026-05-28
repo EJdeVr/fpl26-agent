@@ -57,6 +57,8 @@ Per-scenario files:
 
 Each per-scenario output also records DCP cleanup evidence and checkpoint identity information when available.
 
+Planner-boundary scenarios also record compact `controller` and `boundary_request_trace` fields in `summary.json`, `summary.md`, and `planner_trace.jsonl`. These fields show decoded request classes, dispatcher/gateway handling, FeatureProvider group provenance, ActionGateway/ActionRegistry validation, raw-Tcl rejection status, and the planned action returned to the runtime loop.
+
 ## Feature Extraction Artifacts
 
 The production feature extractor publishes stable artifact contracts for:
@@ -110,15 +112,17 @@ Use retention only when debugging or preserving a candidate for manual Vivado/Ra
 
 ## Logs And Traces
 
-`timeline.jsonl` records benchmark events and tool-call timing.
+`timeline.jsonl` records benchmark events and tool-call timing. Under the production diagnostics profile it is compact and may replace verbose event details with bounded omission summaries.
 
-`planner_trace.jsonl` records scenario selection, planner decisions, runtime-loop iteration traces, action preparation, and action execution evidence.
+`planner_trace.jsonl` records scenario selection, planner decisions, runtime-loop iteration traces, action preparation, and action execution evidence. Under the production diagnostics profile it keeps compact action identity, validated params, candidate identity, and outcome evidence while omitting full planner decisions and full prepared/execution records.
 
 `tool_calls.json` records summarized event counts. It is diagnostic evidence, not a promotion authority.
 
 Correctness evidence is not optional debug output. Checkpoint identity, lifecycle state, contest-clock metrics, validated action params, candidate records, recipe provenance/certificates, promotion-gate results, equivalence records, and final official checkpoint identity must remain available when the corresponding action path runs.
 
-Verbose observability evidence is different: raw Tcl text, full critical-path dumps, full branch/PIP/node records, raw Java reports, raw worker payloads, and long stdout tails should remain out of default planner-facing summaries unless a focused debug artifact or retention mode explicitly requests them. This checkout does not yet contain a separate run-level diagnostics-policy package; the current split is enforced by artifact contracts, compact feature views, and benchmark DCP retention flags.
+Verbose observability evidence is different: raw Tcl text, full critical-path dumps, full branch/PIP/node records, raw Java reports, raw worker payloads, and long stdout tails remain out of production-profile artifacts unless a debug or benchmark diagnostics profile explicitly requests them. The current split is enforced by artifact contracts, compact feature views, benchmark DCP retention flags, and the run-level diagnostics policy boundary.
+
+`ArtifactRetentionPolicy` is the production-level retention policy object. The benchmark still exposes the existing `--save-output-dcp` and `--save-scratch-dcps` controls, which map to the corresponding retention-policy fields without changing default cleanup behavior.
 
 ## What Not To Store
 

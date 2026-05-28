@@ -38,6 +38,7 @@ class BenchmarkManifestTests(unittest.TestCase):
                     "output_dir": str(root / "manifest_outputs"),
                     "compile_worker": "never",
                     "save_output_dcp": True,
+                    "diagnostics_profile": "production",
                 }
             }
             settings = run_settings_from_inputs(
@@ -47,6 +48,7 @@ class BenchmarkManifestTests(unittest.TestCase):
                     compile_worker="auto",
                     save_output_dcp=False,
                     save_scratch_dcps=True,
+                    diagnostics_profile="benchmark",
                     max_iterations=7,
                 ),
                 manifest,
@@ -58,6 +60,22 @@ class BenchmarkManifestTests(unittest.TestCase):
             self.assertEqual(settings.compile_worker, "never")
             self.assertTrue(settings.save_output_dcp)
             self.assertTrue(settings.save_scratch_dcps)
+            self.assertEqual(settings.diagnostics_profile, "production")
+
+    def test_manifest_benchmarks_can_be_filtered_by_cli_filter(self) -> None:
+        manifest = {
+            "benchmarks": [
+                {"id": "vexriscv_re-place_2025.1", "filter": "vexriscv_re-place_2025.1"},
+                {"id": "amd_mini-isp_2025.1", "filter": "amd_mini-isp_2025.1"},
+            ]
+        }
+
+        specs = benchmark_specs_from_inputs(
+            _args(filter="vexriscv_re-place_2025.1"),
+            manifest,
+        )
+
+        self.assertEqual([spec.id for spec in specs], ["vexriscv_re-place_2025.1"])
 
     def test_scenario_specs_preserve_runtime_planner_action_and_iterations(self) -> None:
         manifest = {
@@ -137,18 +155,101 @@ class BenchmarkManifestTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "requires action_id"):
             scenario_specs_from_inputs(_args(), manifest)
 
+    def test_boundary_manifest_scenarios_decode_requests(self) -> None:
+        manifest = {
+            "scenarios": [
+                {
+                    "id": FEATURE_EXTRACTION_SCENARIO,
+                    "runtime": "loop",
+                    "planner": "null",
+                    "controller": "planner_boundary",
+                    "requests": [
+                        {"type": "get_global_features"},
+                        {"type": "list_path_groups"},
+                        {"type": "get_most_critical_group"},
+                        {"type": "get_overlap_summary"},
+                    ],
+                    "max_iterations": 0,
+                },
+                {
+                    "id": "physopt_runtime_most_critical",
+                    "runtime": "loop",
+                    "planner": "boundary",
+                    "controller": "planner_boundary",
+                    "requests": [
+                        {"type": "get_global_features"},
+                        {"type": "list_path_groups"},
+                        {"type": "get_most_critical_group"},
+                        {
+                            "type": "propose_physopt",
+                            "action_id": "physopt.runtime",
+                            "target": {"mode": "most_critical_group"},
+                        },
+                    ],
+                    "max_iterations": 1,
+                },
+            ]
+        }
+
+        feature, physopt = scenario_specs_from_inputs(_args(), manifest)
+
+        self.assertEqual(feature.controller, "planner_boundary")
+        self.assertEqual(feature.requests[2]["kind"], "get_most_critical_group_features")
+        self.assertEqual(physopt.planner, "boundary")
+        self.assertEqual(physopt.action_id, "physopt.runtime")
+        self.assertEqual(physopt.requests[-1]["kind"], "propose_physopt")
+
+    def test_manifest_scenario_filter_selects_manifest_ids(self) -> None:
+        manifest = {
+            "scenarios": [
+                {"id": "first", "planner": "null", "max_iterations": 1},
+                {"id": "second", "planner": "null", "max_iterations": 1},
+            ]
+        }
+
+        scenarios = scenario_specs_from_inputs(_args(scenarios="second"), manifest)
+
+        self.assertEqual([scenario.id for scenario in scenarios], ["second"])
+
+    def test_boundary_manifest_rejects_raw_or_direct_action_fields(self) -> None:
+        forbidden_requests = [
+            {"type": "propose_physopt", "action_id": "physopt.runtime", "target": {"mode": "global"}, "vivado_tcl": "puts bad"},
+            {"type": "propose_physopt", "action_id": "physopt.runtime", "target": {"mode": "global"}, "params": {}},
+            {"type": "propose_physopt", "action_id": "physopt.runtime", "target": {"mode": "groups"}},
+            {"type": "unknown_request"},
+        ]
+        for request in forbidden_requests:
+            with self.subTest(request=request):
+                with self.assertRaises(ValueError):
+                    scenario_specs_from_inputs(
+                        _args(),
+                        {
+                            "scenarios": [
+                                {
+                                    "id": "bad_boundary",
+                                    "runtime": "loop",
+                                    "planner": "boundary",
+                                    "controller": "planner_boundary",
+                                    "requests": [request],
+                                    "max_iterations": 1,
+                                }
+                            ]
+                        },
+                    )
+
 
 def _args(**overrides):
     defaults = {
         "filter": None,
         "planner": "current-policy",
         "runtime": "loop",
-        "scenarios": "physopt.runtime",
+        "scenarios": None,
         "output_dir": Path("tools/benchmark/outputs"),
         "work_dir": Path("tools/benchmark/_work"),
         "compile_worker": "auto",
         "save_output_dcp": False,
         "save_scratch_dcps": False,
+        "diagnostics_profile": "benchmark",
         "max_iterations": None,
     }
     defaults.update(overrides)

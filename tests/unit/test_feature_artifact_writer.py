@@ -3,6 +3,7 @@ from __future__ import annotations
 from copy import deepcopy
 import unittest
 
+from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.features import contracts
 import fpl26_agent.features.extraction as extraction
 from fpl26_agent.features.artifacts import manifests
@@ -133,6 +134,34 @@ class FeatureArtifactWriterTests(unittest.TestCase):
             sources["rapidwright_mapping_report"]["nested"]["value"],
             "mapping",
         )
+
+    def test_production_policy_omits_raw_feature_diagnostics(self) -> None:
+        sources = _artifact_sources(evidence_feature_snapshot_object())
+        sources["branch_extraction_report"] = _ToDict(
+            {
+                "schema_version": "branches",
+                "segments": [{"pips": ["PIP_A"], "nodes": ["NODE_A"]}],
+            }
+        )
+        sources["generated_tcl"] = _ToDict(
+            {
+                "schema_version": "generated",
+                "groups": [{"generated_tcl_text": "group_path -name {PG_AUTO_0}"}],
+            }
+        )
+
+        artifacts = build_production_feature_artifacts(
+            **sources,
+            final_feature_matrix_builder=lambda snapshot: {"matrix": ["ok"]},
+            diagnostics_policy=RunDiagnosticsPolicy.production(),
+        )
+
+        branch_payload = artifacts[contracts.PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT]
+        tcl_payload = artifacts[contracts.GENERATED_PATH_GROUP_TCL_ARTIFACT]
+        self.assertNotIn("segments", branch_payload)
+        self.assertTrue(branch_payload["segments_omitted_by_diagnostics_policy"])
+        self.assertNotIn("group_path -name", str(tcl_payload))
+        self.assertIn("generated_tcl_text_omitted_by_diagnostics_policy", str(tcl_payload))
 
     def test_extraction_delegates_artifact_assembly_to_writer(self) -> None:
         self.assertIn(
