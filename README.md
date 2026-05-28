@@ -6,14 +6,15 @@ The installed CLI and general benchmark harness both run `fpl26_agent.runtime.lo
 
 ## Repository Shape
 
-- `src/fpl26_agent/runtime/` - final runtime loop, context, results, measurement, and tool-state tracking
-- `src/fpl26_agent/features/` - evidence extraction, core feature types, compact feature views, and artifact contracts
+- `src/fpl26_agent/runtime/` - runtime loop, context, results, `MeasurementProvider`, measurement compatibility API, and tool-state tracking
+- `src/fpl26_agent/features/` - evidence extraction, `FeatureProvider`, feature-stage cache/design state, compact feature views, and artifact contracts
+- `src/fpl26_agent/planner_boundary/` - structured feature/action request boundary for controller-style planners and benchmarks
 - `src/fpl26_agent/planning/` - pure planner interfaces plus null/scripted planners
 - `src/fpl26_agent/actions/` - action metadata registry and executable action objects
 - `src/fpl26_agent/sessions/` - persistent Vivado and RapidWright process clients
 - `src/fpl26_agent/validation/` - fast gate, promotion gate, equivalence, checkpoint lifecycle, certificates
 - `src/fpl26_agent/recipes/` - deterministic tool-facing recipe implementations
-- `java/rw_worker/` - RapidWright worker services for checkpoint loading, feature support, physical analysis, and local edit helpers
+- `java/rw_worker/` - RapidWright worker services for checkpoint loading, candidate-group enrichment, physical analysis, and local edit helpers
 - `tools/benchmark/` - general control-loop benchmark and restructuring safety harness
 - `docs/` - current architecture docs, API references, source material, and preserved legacy development docs
 
@@ -38,7 +39,7 @@ Optional flags:
 
 This path validates arguments, loads config, starts persistent Vivado and RapidWright sessions, builds a `RunContext`, measures the current best, asks the selected local planner for a bounded registered action, executes through the action registry, and promotes only through the promotion gate.
 
-The current checkout still routes runtime measurement through `runtime.measurement.measure_current_best(...)`, which calls the production feature extractor directly. The Phase 1-3 feature core and view modules are present, but standalone `FeatureProvider`, `MeasurementProvider`, planner-boundary, and run-level diagnostics-policy packages are not implemented here.
+The default runtime-loop path constructs `MeasurementProvider`, which owns current-best measurement and exposes a `FeatureProvider` for cached feature views and planner context. The public `runtime.measurement.measure_current_best(...)` function remains as a compatibility API and test seam, but the loop uses the provider directly when no custom measurement function is supplied. Controller-style planner-boundary scenarios use structured Python requests over `FeatureProvider` and `ActionGateway`; they do not call recipes, Vivado, RapidWright, checkpoints, or raw Tcl directly.
 
 ## Benchmark Path
 

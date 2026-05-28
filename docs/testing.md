@@ -19,6 +19,12 @@ python tools\benchmark\run_recipe_portfolio_benchmark.py --manifest tools\benchm
 python tools\benchmark\run_recipe_portfolio_benchmark.py --runtime loop --planner null --filter vexriscv_re-place_2025.1 --scenarios feature_extraction --max-dcps 1 --max-iterations 0 --dry-run
 ```
 
+Planner-boundary dry smoke:
+
+```powershell
+python tools\benchmark\run_recipe_portfolio_benchmark.py --manifest tools\benchmark\benchmark_manifest.example.yaml --filter vexriscv_re-place_2025.1 --scenarios feature_extraction,physopt_runtime_most_critical --max-dcps 1 --dry-run
+```
+
 Real benchmark smoke, outside restrictive sandboxes:
 
 ```powershell
@@ -71,5 +77,6 @@ When Vivado, Java/RapidWright, and public benchmark DCPs are available, prove at
 - one scripted `physopt.runtime` runtime-loop smoke on `vexriscv_re-place_2025.1`
 - one scripted `physopt.runtime` runtime-loop smoke on `amd_mini-isp_2025.1`
 - one feature-only general benchmark smoke when validating feature extraction/measurement docs
+- one planner-boundary manifest smoke when validating controller-boundary docs
 
 Each real smoke should inspect the scenario output for required JSON/Markdown artifacts and for planner/action/promotion evidence.

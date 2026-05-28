@@ -28,7 +28,7 @@ class RuntimeMeasurementTests(unittest.TestCase):
         rw_worker = FakeRwWorker(events)
 
         with mock.patch(
-            "fpl26_agent.runtime.measurement.extract_feature_evidence",
+            "fpl26_agent.features.extraction.extract_feature_evidence",
             side_effect=_extractor(events),
         ) as extractor:
             measurement = measure_current_best(
@@ -67,7 +67,7 @@ class RuntimeMeasurementTests(unittest.TestCase):
         rw_worker = FakeRwWorker(events)
 
         with mock.patch(
-            "fpl26_agent.runtime.measurement.extract_feature_evidence",
+            "fpl26_agent.features.extraction.extract_feature_evidence",
             side_effect=_extractor(events),
         ):
             measurement = measure_current_best(

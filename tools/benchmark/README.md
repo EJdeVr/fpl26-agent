@@ -51,7 +51,13 @@ python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planne
 Use a one-iteration smoke on small DCPs when Vivado, RapidWright, and the benchmark inputs are available:
 
 ```powershell
-python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --max-dcps 1
+python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter vexriscv_re-place_2025.1 --scenarios physopt.runtime --max-dcps 1 --max-iterations 1 --compile-worker always
+```
+
+Use the manifest for controller-boundary proof:
+
+```powershell
+python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --filter vexriscv_re-place_2025.1 --scenarios feature_extraction,physopt_runtime_most_critical --max-dcps 1 --compile-worker always
 ```
 
 The manifest targets `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1` with scripted `physopt.runtime` actions, planner-boundary physopt requests, and no-action/null-planner scenarios for artifact-shape checks. Ad hoc CLI scenarios may use `feature_extraction`, `policy`, or any executable physopt action, including `physopt.routing_opt`, `physopt.hold_fix`, and the other directive-specific presets.

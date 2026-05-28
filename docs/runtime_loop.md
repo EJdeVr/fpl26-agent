@@ -70,8 +70,9 @@ Feature extraction still assembles the full evidence snapshot and artifact bundl
 - generated path-group index and current-most-critical group view
 - one-group feature view
 - overlap summary and represented pair-overlap views
+- runtime scope view for validated execution-scope data
 
-`features.llm_matrix` remains the compatibility module used by `final_feature_matrix_from_snapshot(...)`. The runtime loop does not treat the view modules as execution authorities and they do not run Vivado, RapidWright, or feature extraction.
+`features.llm_matrix.build_llm_feature_matrix(...)` builds the compact `final_feature_matrix.json` projection from the evidence snapshot by composing the current feature views. The runtime loop does not treat the view modules as execution authorities and they do not run Vivado, RapidWright, or feature extraction.
 
 The default planner request now includes a compact provider-backed `planning_context` with global features, group index, most-critical group features, overlap summary, and previous-attempt overlay when available. It also carries a small `snapshot_summary` and keeps the legacy `feature_snapshot` dictionary for existing scripted planner compatibility. Default planning context does not expose raw generated Tcl; runtime-scope Tcl remains requestable only through the runtime-scope feature view.
 

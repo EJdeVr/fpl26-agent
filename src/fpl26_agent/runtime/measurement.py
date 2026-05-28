@@ -14,7 +14,6 @@ from fpl26_agent.features.extraction import (
     EvidenceFeatureSnapshot,
     FeatureEvidenceExtractionConfig,
     FeatureEvidenceExtractionResult,
-    extract_feature_evidence,
 )
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
@@ -71,7 +70,6 @@ def measure_current_best(
         lifecycle=lifecycle,
         design_state=design_state,
         diagnostics_policy=diagnostics_policy,
-        extraction_fn=extract_feature_evidence,
     )
     return provider.get_current_measurement(previous_attempts=previous_attempts)
 

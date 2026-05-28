@@ -25,7 +25,7 @@ class MainTests(unittest.TestCase):
         output_dcp.unlink(missing_ok=True)
 
         with patch(
-            "fpl26_agent.runtime.measurement.extract_feature_evidence",
+            "fpl26_agent.features.extraction.extract_feature_evidence",
             side_effect=fake_extract_feature_evidence,
         ):
             with self.assertLogs("fpl26_agent.main", level="INFO") as logs:

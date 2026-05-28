@@ -8,6 +8,7 @@ from fpl26_agent.features import contracts
 import fpl26_agent.features.extraction as extraction
 from fpl26_agent.features.artifacts import manifests
 from fpl26_agent.features.artifacts.writer import build_production_feature_artifacts
+from fpl26_agent.features.llm_matrix import build_llm_feature_matrix
 from tests.evidence_fixtures import (
     candidate_path_group_snapshot,
     evidence_feature_snapshot_object,
@@ -55,7 +56,7 @@ class FeatureArtifactWriterTests(unittest.TestCase):
 
         artifacts = build_production_feature_artifacts(
             **sources,
-            final_feature_matrix_builder=extraction.final_feature_matrix_from_snapshot,
+            final_feature_matrix_builder=build_llm_feature_matrix,
         )
 
         self.assertEqual(
@@ -88,7 +89,7 @@ class FeatureArtifactWriterTests(unittest.TestCase):
         )
         self.assertEqual(
             artifacts[contracts.FINAL_FEATURE_MATRIX_ARTIFACT],
-            extraction.final_feature_matrix_from_snapshot(snapshot),
+            build_llm_feature_matrix(snapshot),
         )
         self.assertEqual(
             artifacts[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT],

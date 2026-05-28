@@ -11,10 +11,8 @@ from fpl26_agent.config import load_config
 from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.features import contracts
 from fpl26_agent.features.core import FeatureDesignState, FeatureStageCache
-from fpl26_agent.features.extraction import (
-    FeatureEvidenceExtractionConfig,
-    final_feature_matrix_from_snapshot,
-)
+from fpl26_agent.features.extraction import FeatureEvidenceExtractionConfig
+from fpl26_agent.features.llm_matrix import build_llm_feature_matrix
 from fpl26_agent.features.vivado_timing import (
     VivadoCriticalPathExport,
     VivadoCriticalPathRecord,
@@ -61,7 +59,7 @@ def test_measure_current_best_delegates_through_measurement_provider(monkeypatch
 
     assert result is sentinel
     assert delegated["init"]["benchmark_id"] == "delegates"
-    assert delegated["init"]["extraction_fn"].__name__ == "extract_feature_evidence"
+    assert "extraction_fn" not in delegated["init"]
     assert delegated["init"]["diagnostics_policy"] is None
     assert delegated["previous_attempts"] == (_previous_attempt(1),)
 
@@ -314,9 +312,7 @@ def _feature_result(label: str) -> SimpleNamespace:
         feature_snapshot=snapshot,
         artifacts={
             contracts.GLOBAL_CONTEXT_ARTIFACT: deepcopy(snapshot.global_context),
-            contracts.FINAL_FEATURE_MATRIX_ARTIFACT: final_feature_matrix_from_snapshot(
-                snapshot
-            ),
+            contracts.FINAL_FEATURE_MATRIX_ARTIFACT: build_llm_feature_matrix(snapshot),
             contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT: snapshot.to_dict(),
             contracts.VIVADO_CRITICAL_PATHS_ARTIFACT: vivado_export.to_dict(),
         },

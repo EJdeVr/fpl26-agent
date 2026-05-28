@@ -18,7 +18,6 @@ from fpl26_agent.features.extraction import (
     _attach_feature_extraction_limits,
     _validate_evidence_bundle,
     extract_feature_evidence,
-    final_feature_matrix_from_snapshot,
 )
 
 from tests.evidence_fixtures import (
@@ -261,7 +260,7 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
             ),
         )
 
-        matrix = final_feature_matrix_from_snapshot(snapshot)
+        matrix = build_llm_feature_matrix(snapshot)
 
         self.assertEqual(
             set(matrix),
@@ -432,7 +431,7 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
             ),
         )
 
-        relationships = final_feature_matrix_from_snapshot(snapshot)[
+        relationships = build_llm_feature_matrix(snapshot)[
             "candidate_path_group_snapshot"
         ]["cross_group_context"]["relationships_from_criticality_rank_1"]
 

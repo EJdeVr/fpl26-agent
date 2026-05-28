@@ -20,13 +20,33 @@ def java_worker_sources() -> str:
     )
 
 
+@lru_cache(maxsize=1)
+def candidate_group_sources() -> str:
+    return "\n".join(
+        java_source(filename)
+        for filename in (
+            "CandidateGroupFeatureService.java",
+            "CandidateGroupInputParser.java",
+            "CandidateGroupModels.java",
+            "CandidateGroupJsonWriter.java",
+            "CandidateGroupEnrichmentEngine.java",
+            "CandidateGroupMapper.java",
+            "PlacementGeometryService.java",
+            "FanoutFeatureService.java",
+            "RouteBranchFeatureService.java",
+            "RoutePressureService.java",
+            "CongestionOverlapService.java",
+        )
+    )
+
+
 def java_source(*relative_parts: str) -> str:
     return JAVA_RW_ROOT.joinpath(*relative_parts).read_text(encoding="utf-8")
 
 
 class WorkerFeatureSourceTests(unittest.TestCase):
     def test_candidate_group_feature_service_accepts_new_predicate_group_kinds(self) -> None:
-        source = java_source("CandidateGroupFeatureService.java")
+        source = candidate_group_sources()
 
         self.assertNotIn('"exact_startpoint_to_endpoint"', source)
         self.assertIn('"critical_path_branch_cluster"', source)
@@ -38,6 +58,58 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("candidate group selector is no longer supported", source)
         self.assertIn("Unsupported candidate group_kind", source)
         self.assertNotIn("through_branch_split", source)
+
+    def test_candidate_group_feature_services_own_phase20_boundaries(self) -> None:
+        facade_source = java_source("CandidateGroupFeatureService.java")
+        engine_source = java_source("CandidateGroupEnrichmentEngine.java")
+        mapper_source = java_source("CandidateGroupMapper.java")
+        geometry_source = java_source("PlacementGeometryService.java")
+        fanout_source = java_source("FanoutFeatureService.java")
+        route_branch_source = java_source("RouteBranchFeatureService.java")
+        route_pressure_source = java_source("RoutePressureService.java")
+        overlap_source = java_source("CongestionOverlapService.java")
+        writer_source = java_source("CandidateGroupJsonWriter.java")
+        branch_extraction_source = java_source("PathGroupBranchExtractionService.java")
+
+        self.assertIn("public String enrichCandidatePathGroups(", facade_source)
+        for moved_name in (
+            "mapGroup(",
+            "computePlacementGeometry",
+            "computeFanout",
+            "computeRouteBranches",
+            "computeRoutePressure",
+            "computeCongestionAndPressureOverlap",
+            "appendGroup(",
+        ):
+            self.assertNotIn(moved_name, facade_source)
+
+        self.assertIn("CandidateGroupMapper", engine_source)
+        self.assertIn("PlacementGeometryService", engine_source)
+        self.assertIn("FanoutFeatureService", engine_source)
+        self.assertIn("RouteBranchFeatureService", engine_source)
+        self.assertIn("RoutePressureService", engine_source)
+        self.assertIn("CongestionOverlapService", engine_source)
+        self.assertNotIn("StringBuilder", engine_source)
+
+        self.assertIn("GroupMapping mapGroup", mapper_source)
+        self.assertIn("resolvePin(Design design, String pinName)", mapper_source)
+        self.assertIn("includeNetRoute", mapper_source)
+        self.assertIn("computeEndpointMix", geometry_source)
+        self.assertIn("computeClbHeadroom", geometry_source)
+        self.assertIn("clb_site_headroom_in_expanded_bbox", writer_source)
+        self.assertIn("computeHotNetEvidence", fanout_source)
+        self.assertIn("sinkClusterScore", fanout_source)
+        self.assertIn("computeRouteBranchEvidence", route_branch_source)
+        self.assertIn("routedBranchWalk", route_branch_source)
+        self.assertIn("RoutePressureCacheKey", route_pressure_source)
+        self.assertIn("copyForCacheHit", route_pressure_source)
+        self.assertIn("computeRoutePressure", route_pressure_source)
+        self.assertIn("OverlapResult compute(", overlap_source)
+        self.assertIn("VivadoOverlapArea", overlap_source)
+        self.assertIn("appendGroup", writer_source)
+        self.assertIn("appendRoutePressureSummary", writer_source)
+        self.assertIn("rapidwright_path_group_branch_extraction_v1", branch_extraction_source)
+        self.assertNotIn("CandidateGroupEnrichmentEngine", branch_extraction_source)
 
     def test_path_group_branch_extraction_rpc_uses_seed_segments_and_net_scoped_routes(self) -> None:
         server_source = java_source("RwWorkerServer.java")
@@ -4601,6 +4673,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ff_driver_source = java_source("edit", "ff", "FfDriverFanoutReplication.java")
         server_source = java_source("RwWorkerServer.java")
         candidate_group_feature_source = java_source("CandidateGroupFeatureService.java")
+        candidate_group_split_source = candidate_group_sources()
         sandbox_production_source = "\n".join((sandbox_source, selector_source, service_source))
         for stale_name in (
             "physical_diff_probe_union",
@@ -4622,8 +4695,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("clusteredReplicationPlan(request.paramsJson, timingContext)", server_source)
         self.assertIn("detourMovePlan(request.paramsJson, timingContext)", server_source)
         self.assertIn("public String enrichCandidatePathGroups(", candidate_group_feature_source)
-        self.assertIn("candidate_group_count", candidate_group_feature_source)
-        self.assertNotIn('requiredArrayField(paramsJson, "contest_critical_paths")', candidate_group_feature_source)
+        self.assertIn("candidate_group_count", candidate_group_split_source)
+        self.assertNotIn('requiredArrayField(paramsJson, "contest_critical_paths")', candidate_group_split_source)
         self.assertIn("SandboxSelectionContext", selector_source)
         self.assertIn("SandboxRunner", selector_source)
         self.assertIn("new SandboxRequest(", selector_source)
@@ -4854,7 +4927,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             / "TimingGraphService.java"
         ).read_text(encoding="utf-8")
 
-        candidate_source = java_source("CandidateGroupFeatureService.java")
+        candidate_source = candidate_group_sources()
 
         self.assertIn("endpointCellNames", candidate_source)
         self.assertIn("endpointPinNames", candidate_source)
@@ -5064,7 +5137,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             / "rw"
             / "TimingGraphService.java"
         ).read_text(encoding="utf-8")
-        candidate_source = java_source("CandidateGroupFeatureService.java")
+        candidate_source = candidate_group_sources()
 
         self.assertIn("CLB_HEADROOM_EXPANSION_TILES", candidate_source)
         self.assertIn("cellBbox.expanded(expansionTiles)", candidate_source)
@@ -5072,7 +5145,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("available_clb_like_sites", candidate_source)
         self.assertIn("occupied_clb_like_sites", candidate_source)
         self.assertIn("design.getSiteInstFromSite(site)", candidate_source)
-        self.assertIn("private BBox expanded(int margin)", candidate_source)
+        self.assertIn("BBox expanded(int margin)", candidate_source)
 
     def test_shared_dominance_and_hot_net_severity_are_worker_features(self) -> None:
         timing_source = (
@@ -5087,7 +5160,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             / "rw"
             / "TimingGraphService.java"
         ).read_text(encoding="utf-8")
-        candidate_source = java_source("CandidateGroupFeatureService.java")
+        candidate_source = candidate_group_sources()
 
         self.assertIn("maxPathCount(netPathIds)", timing_source)
         self.assertIn("maxPathCount(cellPathIds)", timing_source)

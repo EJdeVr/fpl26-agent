@@ -68,7 +68,7 @@ class FeatureProviderCacheError(RuntimeError):
 
 @dataclass
 class FeatureProvider:
-    """Lazy compatibility facade over the current production extraction pipeline."""
+    """Lazy provider over the current production extraction pipeline."""
 
     benchmark_id: str
     iteration: int
@@ -411,14 +411,14 @@ def _artifacts_with_overlay(
     *,
     overlay_snapshot: "EvidenceFeatureSnapshot",
 ) -> dict[str, Any]:
-    from fpl26_agent.features.extraction import final_feature_matrix_from_snapshot
+    from fpl26_agent.features.llm_matrix import build_llm_feature_matrix
 
     overlay_artifacts = deepcopy(dict(artifacts))
     overlay_artifacts[contracts.GLOBAL_CONTEXT_ARTIFACT] = deepcopy(
         overlay_snapshot.global_context
     )
     overlay_artifacts[contracts.FINAL_FEATURE_MATRIX_ARTIFACT] = (
-        final_feature_matrix_from_snapshot(overlay_snapshot)
+        build_llm_feature_matrix(overlay_snapshot)
     )
     overlay_artifacts[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT] = (
         overlay_snapshot.to_dict()

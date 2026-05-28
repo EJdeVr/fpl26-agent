@@ -4677,6 +4677,9 @@ def _exercise_route_pressure_cache_smoke(
 ) -> dict[str, Any]:
     requests: list[dict[str, Any]] = []
     first_regions: list[Any] | None = None
+    smoke_max_route_pressure_regions = (
+        extraction_config.rw_max_route_pressure_regions + 1
+    )
     for request_index in range(1, 3):
         response = rw_worker.enrich_path_group_predicates(
             checkpoint=checkpoint_identity,
@@ -4732,9 +4735,7 @@ def _exercise_route_pressure_cache_smoke(
             rw_route_pressure_window_height_tiles=(
                 extraction_config.rw_route_pressure_window_height_tiles
             ),
-            rw_max_route_pressure_regions=(
-                extraction_config.rw_max_route_pressure_regions
-            ),
+            rw_max_route_pressure_regions=smoke_max_route_pressure_regions,
             rw_max_overlap_regions_per_group=(
                 extraction_config.rw_max_overlap_regions_per_group
             ),
@@ -4759,12 +4760,29 @@ def _exercise_route_pressure_cache_smoke(
             raise FeatureExtractionBenchmarkError(
                 "route pressure cache smoke pressure regions changed between requests"
             )
-        if pressure_summary.get("cache_status") != "hit":
+        if request_index == 1:
+            if pressure_summary.get("cache_lookup_status") != "miss":
+                raise FeatureExtractionBenchmarkError(
+                    "route pressure cache smoke did not observe cache miss on "
+                    "request 1: "
+                    f"{pressure_summary.get('cache_lookup_status')!r}"
+                )
+            if pressure_summary.get("cache_status") != "computed":
+                raise FeatureExtractionBenchmarkError(
+                    "route pressure cache smoke did not compute on request 1: "
+                    f"{pressure_summary.get('cache_status')!r}"
+                )
+        elif pressure_summary.get("cache_status") != "hit":
             raise FeatureExtractionBenchmarkError(
                 "route pressure cache smoke did not observe cache hit on request "
                 f"{request_index}: {pressure_summary.get('cache_status')!r}"
             )
-        if pressure_summary.get("cache_reused") is not True:
+        if request_index == 1:
+            if pressure_summary.get("cache_reused") is not False:
+                raise FeatureExtractionBenchmarkError(
+                    "route pressure cache smoke request 1 unexpectedly reused cache"
+                )
+        elif pressure_summary.get("cache_reused") is not True:
             raise FeatureExtractionBenchmarkError(
                 "route pressure cache smoke cache_reused was not true"
             )
@@ -4802,6 +4820,15 @@ def _exercise_route_pressure_cache_smoke(
         "status": "ok",
         "source": "production RapidWright enrich_path_group_predicates",
         "request_count": len(requests),
+        "cache_probe_config": {
+            "rw_route_pressure_window_width_tiles": (
+                extraction_config.rw_route_pressure_window_width_tiles
+            ),
+            "rw_route_pressure_window_height_tiles": (
+                extraction_config.rw_route_pressure_window_height_tiles
+            ),
+            "rw_max_route_pressure_regions": smoke_max_route_pressure_regions,
+        },
         "cache_hit_count": sum(1 for item in requests if item["cache_status"] == "hit"),
         "cache_miss_count": sum(
             1 for item in requests if item["cache_lookup_status"] == "miss"

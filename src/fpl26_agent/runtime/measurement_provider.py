@@ -32,7 +32,7 @@ ExtractionFunction = Callable[..., FeatureEvidenceExtractionResult]
 
 @dataclass
 class MeasurementProvider:
-    """Compatibility measurement facade over FeatureProvider."""
+    """Measurement provider facade over FeatureProvider."""
 
     vivado_session: Any
     rw_worker: Any

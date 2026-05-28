@@ -29,10 +29,7 @@ from fpl26_agent.features.evidence_flags import (
     add_derived_evidence_flags,
 )
 from fpl26_agent.features.global_context import build_global_context
-from fpl26_agent.features.llm_matrix import (
-    build_llm_candidate_path_group_snapshot,
-    build_llm_global_context,
-)
+from fpl26_agent.features.llm_matrix import build_llm_feature_matrix
 from fpl26_agent.features.path_group_anchor_resolution import (
     PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA,
     PathGroupBranchAnchorResolution,
@@ -671,22 +668,6 @@ class EvidenceFeatureSnapshot:
         }
 
 
-def final_feature_matrix_from_snapshot(
-    snapshot: EvidenceFeatureSnapshot,
-) -> dict[str, Any]:
-    """Return the compact LLM-facing feature payload, without producer/debug fields."""
-
-    try:
-        return {
-            "global_context": build_llm_global_context(snapshot),
-            "candidate_path_group_snapshot": build_llm_candidate_path_group_snapshot(
-                snapshot
-            ),
-        }
-    except ValueError as exc:
-        raise FeatureEvidenceExtractionError(str(exc)) from exc
-
-
 @dataclass(frozen=True)
 class FeatureEvidenceExtractionResult:
     feature_snapshot: EvidenceFeatureSnapshot
@@ -1055,7 +1036,7 @@ def extract_feature_evidence(
             rapidwright_enrichment_report=rapidwright_enrichment_report,
             cross_group_context_diagnostics=cross_group_context_diagnostics,
             derived_evidence_flags_diagnostics=derived_evidence_flags_diagnostics,
-            final_feature_matrix_builder=final_feature_matrix_from_snapshot,
+            final_feature_matrix_builder=build_llm_feature_matrix,
             diagnostics_policy=diagnostics_policy,
         )
     return FeatureEvidenceExtractionResult(

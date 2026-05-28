@@ -48,7 +48,9 @@ The primary runtime loop is `fpl26_agent.runtime.loop.run_optimizer_loop(...)`.
 11. Remeasure after promotion.
 12. Return a `RuntimeRunResult` and write benchmark artifacts when run through the benchmark harness.
 
-`FeatureProvider` and `MeasurementProvider` are compatibility layers over the existing production extraction path. The runtime loop uses them for measurement and compact planner-facing context, while runtime control flow, action execution, promotion/rejection, rollback, and remeasurement authority remain in `runtime.loop`. Provider cache identity is derived from `CheckpointLifecycle` through `FeatureDesignState`; previous attempts are overlaid on planner-facing views and do not participate in expensive design-feature cache keys. Promotion changes lifecycle generation/checkpoint identity and naturally causes a cache miss for the new design.
+`MeasurementProvider` is the runtime-facing measurement facade. It owns current-best feature extraction access, derives contest-clock metrics and critical paths from the evidence-first Vivado critical-path export, runs the fast gate, and exposes the underlying `FeatureProvider` to the runtime loop. `runtime.measurement.measure_current_best(...)` remains as a public compatibility API and injection seam, but the default loop path constructs `MeasurementProvider` directly.
+
+`FeatureProvider` is the lazy provider over the production extraction path. It exposes full production results, compact global/group/overlap/runtime-scope/planning views, feature artifacts, and cache access records. Provider cache identity is derived from `CheckpointLifecycle` through `FeatureDesignState`; previous attempts are overlaid on planner-facing views and do not participate in expensive design-feature cache keys. Promotion changes lifecycle generation/checkpoint identity and naturally causes a cache miss for the new design.
 
 `RunDiagnosticsPolicy` is run-level rather than feature-only. It separates verbose observability switches from artifact retention controls while keeping correctness evidence non-optional. Production profile artifacts use compact planner/action/tool/feature summaries; debug and benchmark profiles can enable bulkier traces and per-call diagnostics without changing runtime execution authority.
 
@@ -68,7 +70,7 @@ The boundary stops at a validated `PlannedAction`. Runtime action validation, pr
 
 ## Java/RapidWright Worker
 
-The current Java worker entry point is `RwWorkerServer`. Top-level worker services include `CheckpointService`, `GeometryService`, `TimingGraphService`, `CandidateGroupFeatureService`, `PathGroupBranchExtractionService`, and `EditService`. Edit implementation is further split under `edit/` and sandbox support under `sandbox/`. RapidWright remains an analysis/edit helper; Vivado remains signoff truth for timing, legality, repair, hold, pulse-width, and promotion.
+The current Java worker entry point is `RwWorkerServer`. Top-level worker services include `CheckpointService`, `GeometryService`, `TimingGraphService`, `CandidateGroupFeatureService`, `PathGroupBranchExtractionService`, and `EditService`. Candidate-group enrichment is split behind the thin `CandidateGroupFeatureService` facade into `CandidateGroupInputParser`, `CandidateGroupModels`, `CandidateGroupJsonWriter`, `CandidateGroupEnrichmentEngine`, `CandidateGroupMapper`, `PlacementGeometryService`, `FanoutFeatureService`, `RouteBranchFeatureService`, `RoutePressureService`, and `CongestionOverlapService`. Edit implementation is further split under `edit/` and sandbox support under `sandbox/`. RapidWright remains an analysis/edit helper; Vivado remains signoff truth for timing, legality, repair, hold, pulse-width, and promotion.
 
 ## Historical Material
 

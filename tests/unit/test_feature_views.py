@@ -488,20 +488,23 @@ class FeatureViewModuleTests(unittest.TestCase):
         group_projector.assert_called_once()
         overlap_projector.assert_called_once()
 
-    def test_final_feature_matrix_remains_compatible(self) -> None:
-        from fpl26_agent.features.extraction import final_feature_matrix_from_snapshot
+    def test_llm_feature_matrix_builds_current_payload(self) -> None:
         from fpl26_agent.features.llm_matrix import build_llm_feature_matrix
         from tests.evidence_fixtures import evidence_feature_snapshot_object
 
         snapshot = evidence_feature_snapshot_object()
 
-        final_matrix = final_feature_matrix_from_snapshot(snapshot)
+        final_matrix = build_llm_feature_matrix(snapshot)
 
-        self.assertEqual(final_matrix, build_llm_feature_matrix(snapshot))
         self.assertEqual(
             set(final_matrix),
             {"global_context", "candidate_path_group_snapshot"},
         )
+
+    def test_removed_final_matrix_wrapper_stays_removed(self) -> None:
+        from fpl26_agent.features import extraction
+
+        self.assertFalse(hasattr(extraction, "final_feature_matrix_from_snapshot"))
 
 
 def _two_group_snapshot_with_relationship() -> dict:
