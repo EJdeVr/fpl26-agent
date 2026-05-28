@@ -5,6 +5,7 @@ from typing import Any
 
 from fpl26_agent.features.views.common import (
     FeatureViewProjectionError,
+    candidate_path_group_snapshot_payload,
     copy_json_like,
     mapping,
     mapping_or_empty,
@@ -12,7 +13,6 @@ from fpl26_agent.features.views.common import (
     positive_int_or_fallback,
     project_mapping_fields,
     sequence,
-    snapshot_payload,
     string,
 )
 
@@ -65,7 +65,9 @@ def build_path_group_index_view(
 ) -> dict[str, Any]:
     """Project a compact index over emitted generated path groups."""
 
-    candidate_snapshot = _candidate_snapshot(snapshot_or_candidate_path_group_snapshot)
+    candidate_snapshot = candidate_path_group_snapshot_payload(
+        snapshot_or_candidate_path_group_snapshot
+    )
     groups = sequence(
         candidate_snapshot.get("candidate_path_groups"),
         "candidate_path_groups",
@@ -130,19 +132,6 @@ def build_most_critical_path_group_view(
     raise FeatureViewProjectionError(
         f"current_most_critical_group_id {group_id!r} does not match an emitted group"
     )
-
-
-def _candidate_snapshot(
-    snapshot_or_candidate_path_group_snapshot: Mapping[str, Any] | Any,
-) -> Mapping[str, Any]:
-    payload = snapshot_payload(snapshot_or_candidate_path_group_snapshot)
-    if "candidate_path_group_snapshot" in payload:
-        return mapping(
-            payload.get("candidate_path_group_snapshot"),
-            "candidate_path_group_snapshot",
-        )
-    return mapping(payload, "candidate_path_group_snapshot")
-
 
 def _project_group_index_entry(
     group: Mapping[str, Any],

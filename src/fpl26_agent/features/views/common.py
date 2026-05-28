@@ -19,6 +19,18 @@ def snapshot_payload(snapshot: Mapping[str, Any] | Any) -> Mapping[str, Any]:
     return payload
 
 
+def candidate_path_group_snapshot_payload(
+    snapshot_or_candidate_path_group_snapshot: Mapping[str, Any] | Any,
+) -> Mapping[str, Any]:
+    payload = snapshot_payload(snapshot_or_candidate_path_group_snapshot)
+    if "candidate_path_group_snapshot" in payload:
+        return mapping(
+            payload.get("candidate_path_group_snapshot"),
+            "candidate_path_group_snapshot",
+        )
+    return mapping(payload, "candidate_path_group_snapshot")
+
+
 def mapping(value: Any, field_name: str) -> Mapping[str, Any]:
     if not isinstance(value, Mapping):
         raise FeatureViewProjectionError(f"{field_name} must be a mapping")
