@@ -3480,7 +3480,9 @@ def run_one_case(
         record["physopt_integration_smoke"] = physopt_integration_smoke
     if route_pressure_cache_smoke is not None:
         record["route_pressure_cache_smoke"] = route_pressure_cache_smoke
-    write_json_atomic(artifact_paths[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT], record)
+    final_extraction_path = artifact_paths[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT]
+    if not final_extraction_path.exists():
+        write_json_atomic(final_extraction_path, record)
     return record
 
 

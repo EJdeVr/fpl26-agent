@@ -16,6 +16,7 @@ from fpl26_agent.feature_extraction_limits import (
     validate_feature_extraction_limit,
 )
 from fpl26_agent.features import contracts
+from fpl26_agent.features.artifacts.writer import build_production_feature_artifacts
 from fpl26_agent.features.cross_group import (
     CROSS_GROUP_MAX_DIAGNOSTIC_NET_SAMPLES_DEFAULT,
     CROSS_GROUP_MAX_SHARED_NETS_DEFAULT,
@@ -40,7 +41,6 @@ from fpl26_agent.features.path_group_anchor_resolution import (
 from fpl26_agent.features.path_group_branch_extraction import (
     PATH_GROUP_BRANCH_EXTRACTION_SCHEMA,
     PathGroupBranchExtractionReport,
-    extract_path_group_seed_branches,
 )
 from fpl26_agent.features.path_group_creation import (
     GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER,
@@ -51,6 +51,14 @@ from fpl26_agent.features.path_group_creation import (
     PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA,
     PathGroupBranchClustering,
 )
+from fpl26_agent.features.path_groups.branch_extraction import (
+    extract_path_group_branches,
+)
+from fpl26_agent.features.path_groups.generated_tcl import (
+    cheap_resolve_generated_path_groups,
+    render_generated_path_groups_tcl,
+)
+from fpl26_agent.features.path_groups.seed_pool import export_failing_seed_pool
 from fpl26_agent.features.rapidwright_mapping import (
     PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_SCHEMA,
     RAPIDWRIGHT_ENRICHMENT_SCHEMA,
@@ -92,8 +100,6 @@ from fpl26_agent.features.vivado_path_groups import (
     GENERATED_PATH_GROUP_TCL_SCHEMA,
     GeneratedPathGroupResolutionExport,
     GeneratedPathGroupTclExport,
-    cheap_resolve_generated_path_groups,
-    render_generated_path_groups_tcl,
 )
 from fpl26_agent.features.vivado_timing import (
     PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
@@ -107,7 +113,6 @@ from fpl26_agent.features.vivado_timing import (
     TIMING_PATH_SEGMENT_FALLBACK_LIMIT_DEFAULT,
     VivadoCriticalPathExport,
     VivadoPathGroupSeedPoolExport,
-    export_path_group_seed_pool,
 )
 from fpl26_agent.types import CheckpointIdentity
 
@@ -748,7 +753,7 @@ def extract_feature_evidence(
             ),
         },
     ):
-        seed_pool_export = export_path_group_seed_pool(
+        seed_pool_export = export_failing_seed_pool(
             vivado_session,
             target_clock,
             seed_pool_size=extraction_config.path_group_seed_pool_size,
@@ -765,7 +770,7 @@ def extract_feature_evidence(
         "extract_path_group_branches",
         {"failing_seed_count": len(seed_pool_export.paths)},
     ):
-        branch_extraction_report = extract_path_group_seed_branches(
+        branch_extraction_report = extract_path_group_branches(
             rw_worker,
             checkpoint=checkpoint_identity,
             seed_pool_export=seed_pool_export,
@@ -1033,44 +1038,23 @@ def extract_feature_evidence(
         candidate_path_group_snapshot=candidate_snapshot,
     )
     with timed_operation("build_artifact_payloads"):
-        artifacts = {
-            contracts.VIVADO_CRITICAL_PATHS_ARTIFACT: seed_pool_export.to_dict(),
-            contracts.PATH_GROUP_SEED_POOL_ARTIFACT: seed_pool_export.to_dict(),
-            contracts.PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT: (
-                branch_extraction_report.to_dict()
-            ),
-            contracts.PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT: (
-                anchor_resolution.to_dict()
-            ),
-            contracts.PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT: (
-                path_group_clustering.to_dict()
-            ),
-            contracts.GENERATED_PATH_GROUP_TCL_ARTIFACT: generated_tcl.to_dict(),
-            contracts.GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT: (
-                tcl_resolution.to_dict()
-            ),
-            contracts.PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT: (
-                _copy_json_like(seed_clustering_checkpoint)
-            ),
-            contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT: _copy_json_like(candidate_snapshot),
-            contracts.GLOBAL_CONTEXT_ARTIFACT: _copy_json_like(global_context_payload),
-            contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT: _copy_json_like(
-                rapidwright_mapping_report
-            ),
-            contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT: _copy_json_like(
-                rapidwright_enrichment_report
-            ),
-            contracts.CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT: _copy_json_like(
-                cross_group_context_diagnostics
-            ),
-            contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT: _copy_json_like(
-                derived_evidence_flags_diagnostics
-            ),
-            contracts.FINAL_FEATURE_MATRIX_ARTIFACT: (
-                final_feature_matrix_from_snapshot(feature_snapshot)
-            ),
-        }
-        artifacts[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT] = feature_snapshot.to_dict()
+        artifacts = build_production_feature_artifacts(
+            feature_snapshot=feature_snapshot,
+            seed_pool_export=seed_pool_export,
+            branch_extraction_report=branch_extraction_report,
+            anchor_resolution=anchor_resolution,
+            path_group_clustering=path_group_clustering,
+            generated_tcl=generated_tcl,
+            tcl_resolution=tcl_resolution,
+            seed_clustering_checkpoint=seed_clustering_checkpoint,
+            candidate_snapshot=candidate_snapshot,
+            global_context_payload=global_context_payload,
+            rapidwright_mapping_report=rapidwright_mapping_report,
+            rapidwright_enrichment_report=rapidwright_enrichment_report,
+            cross_group_context_diagnostics=cross_group_context_diagnostics,
+            derived_evidence_flags_diagnostics=derived_evidence_flags_diagnostics,
+            final_feature_matrix_builder=final_feature_matrix_from_snapshot,
+        )
     return FeatureEvidenceExtractionResult(
         feature_snapshot=feature_snapshot,
         artifacts=artifacts,

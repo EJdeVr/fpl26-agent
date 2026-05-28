@@ -20,6 +20,8 @@
   Owns the evidence-first extraction flow shared by runtime measurement and feature-only benchmark scenarios. Vivado provides timing truth and validation; RapidWright provides bounded physical, routing, fanout, blocker, pressure, cross-group, and derived evidence hints.
 - Feature core/views: `src/fpl26_agent/features/core/` and `src/fpl26_agent/features/views/`
   Provide Phase 1-3 restructure primitives: `DesignEvidenceBundle`, lifecycle-derived feature design state, deterministic fingerprints, and separately callable compact feature views for global context, generated path-group index, most-critical group, one group, overlap summary, and represented pair overlap.
+- Feature artifacts: `src/fpl26_agent/features/artifacts/`
+  Owns the feature artifact manifest facade and production extraction-result payload assembly. The extractor still orchestrates stages and delegates artifact payload construction here.
 - Validation: `src/fpl26_agent/validation/`
   Owns checkpoint lifecycle, fast gate, promotion gate, logical equivalence, recipe certificates, and rollback behavior.
 - History and artifacts: `src/fpl26_agent/history/`
@@ -42,7 +44,7 @@ The primary runtime loop is `fpl26_agent.runtime.loop.run_optimizer_loop(...)`.
 11. Remeasure after promotion.
 12. Return a `RuntimeRunResult` and write benchmark artifacts when run through the benchmark harness.
 
-This checkout does not yet contain the final-target `FeatureProvider`, `MeasurementProvider`, `planner_boundary`, `ActionGateway`, `diagnostics`, or `features/artifacts` packages named in the restructure plan. Runtime measurement still calls the production feature extractor through `measure_current_best(...)`; the feature view modules are projection services over existing evidence rather than cache/provider authorities.
+This checkout does not yet contain the final-target `FeatureProvider`, `MeasurementProvider`, `planner_boundary`, `ActionGateway`, or `diagnostics` packages named in the restructure plan. Runtime measurement still calls the production feature extractor through `measure_current_best(...)`; the feature view modules are projection services over existing evidence rather than cache/provider authorities.
 
 ## Authority Boundaries
 
