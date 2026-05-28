@@ -19,6 +19,7 @@ from fpl26_agent.features.contracts import (
 
 _LAZY_EXPORTS = {
     "EvidenceFeatureSnapshot": "fpl26_agent.features.extraction",
+    "FeatureProvider": "fpl26_agent.features.core.provider",
     "FeatureEvidenceExtractionConfig": "fpl26_agent.features.extraction",
     "FeatureEvidenceExtractionResult": "fpl26_agent.features.extraction",
     "extract_feature_evidence": "fpl26_agent.features.extraction",
@@ -60,6 +61,7 @@ __all__ = [
     "EvidenceFeatureSnapshot",
     "FeatureEvidenceExtractionConfig",
     "FeatureEvidenceExtractionResult",
+    "FeatureProvider",
     "LLM_CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION",
     "LLM_GLOBAL_CONTEXT_SCHEMA_VERSION",
     "build_llm_candidate_path_group_snapshot",

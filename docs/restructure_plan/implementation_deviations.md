@@ -21,3 +21,15 @@ The Phase 5 prompt requested inspecting generated group, generated Tcl, and Tcl 
 ## Phase 6 path-group artifact inspection
 
 The Phase 6 prompt requested inspecting generated path-group artifact files after the general `feature_extraction` benchmark. The current general benchmark still does not materialize standalone feature artifact files in its per-scenario `artifacts/` directory, so the general benchmark was used for controller measure-only proof and the focused real `tools/feature_extraction/feature_extraction_benchmark.py` smoke was used for file-level proof. That focused run verified the generated group snapshot, `path_group_generated_tcl.json`, and `path_group_tcl_resolution.json` after the path-group creation module split.
+
+## Phase 7 anchor artifact inspection
+
+The Phase 7 prompt requested inspecting `path_group_anchor_resolution.json` and generated path-group artifact files after the general `feature_extraction` benchmark. The current general benchmark still records feature evidence through runtime summaries and does not materialize standalone feature artifact files in its per-scenario `artifacts/` directory. The general benchmark was used for controller measure-only proof, and the focused real `tools/feature_extraction/feature_extraction_benchmark.py` smoke was used for file-level proof that `path_group_anchor_resolution.json`, generated group snapshots, generated Tcl, and Tcl resolution artifacts remain present and compatible after the anchor-resolution split.
+
+## Phase 8 enrichment artifact inspection
+
+The Phase 8 prompt requested inspecting RapidWright predicate payload, enrichment, cross-group, derived-flag, and final-matrix artifacts. The current general benchmark records feature evidence through runtime summaries and does not materialize standalone feature artifact files in its per-scenario `artifacts/` directory. The general benchmark was used for controller/runtime proof, and the focused real `tools/feature_extraction/feature_extraction_benchmark.py` smoke was used for file-level proof that the RapidWright payload/enrichment artifacts, cross-group context, derived evidence flags, and final feature matrix remain present and compatible after the Phase 8 split.
+
+## Phase 9 provider artifact inspection
+
+The Phase 9 prompt requested inspecting `final_feature_matrix.json`, `candidate_path_group_snapshot.json`, `global_context.json`, and generated path-group artifacts after the general `feature_extraction` benchmark. The current general benchmark records the real measure-only control path but still does not materialize standalone feature artifact files in its per-scenario output directory. The corrected real general benchmark was used for one-DCP controller proof (`feature_extraction`, `stop_reason=measure_only`, zero candidates), and the focused real `tools/feature_extraction/feature_extraction_benchmark.py` smoke was used for file-level proof that final matrix, snapshot, global context, generated Tcl, Tcl resolution, and related feature artifacts remain present and compatible after adding `FeatureProvider`.
