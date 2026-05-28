@@ -59,7 +59,29 @@ Each per-scenario output also records DCP cleanup evidence and checkpoint identi
 
 ## Feature Extraction Artifacts
 
-The focused feature extraction benchmark writes one case directory with Prompt 0 contract files under `artifacts/`, including `global_context.json`, `candidate_path_group_snapshot.json`, diagnostics, and `final_feature_extraction.json`. It also writes `final_feature_matrix.json` as the compact LLM-facing feature payload: `feature_snapshot.to_dict()` with `global_context` and the final `candidate_path_group_snapshot`, without benchmark logs, producer statuses, tool startup records, or intermediate reports. RapidWright route-branch evaluation limits and route-geometry net-PIP/branch-walk limits are visible in `rapidwright_enrichment.json`, `candidate_path_group_snapshot.json`, `final_feature_extraction.json`, and `final_feature_matrix.json` so capped or partial route evidence is not mistaken for complete evidence. With `--exercise-runtime-measurement`, it also writes `runtime_measurement_summary.json` as an extra artifact showing runtime `feature_snapshot.to_dict()` with the evidence-first `global_context` and `candidate_path_group_snapshot` shape.
+The production feature extractor publishes stable artifact contracts for:
+
+- `schema_contracts.json`
+- `vivado_critical_paths.json`
+- `path_group_seed_pool_export.json`
+- `path_group_branch_extraction.json`
+- `path_group_anchor_resolution.json`
+- `path_group_object_fallback_clusters.json`
+- `path_group_generated_tcl.json`
+- `path_group_tcl_resolution.json`
+- `path_group_seed_clustering_checkpoint.json`
+- `candidate_path_group_snapshot.json`
+- `global_context.json`
+- `rapidwright_mapping_report.json`
+- `rapidwright_enrichment.json`
+- `cross_group_context_diagnostics.json`
+- `derived_evidence_flags_diagnostics.json`
+- `final_feature_matrix.json`
+- `final_feature_extraction.json`
+
+The focused feature extraction benchmark writes one case directory with these contract files under `artifacts/`. The general benchmark `feature_extraction` scenario is the controller/runtime proof path and records feature-snapshot summaries through the normal per-scenario benchmark artifacts.
+
+`final_feature_matrix.json` is the compact planner-facing feature payload with `global_context` and the final `candidate_path_group_snapshot`, without benchmark logs, producer statuses, tool startup records, or intermediate reports. RapidWright route-branch evaluation limits and route-geometry net-PIP/branch-walk limits are visible in `rapidwright_enrichment.json`, `candidate_path_group_snapshot.json`, `final_feature_extraction.json`, and `final_feature_matrix.json` so capped or partial route evidence is not mistaken for complete evidence. With `--exercise-runtime-measurement`, the focused harness also writes `runtime_measurement_summary.json` as an extra artifact showing runtime `feature_snapshot.to_dict()` with the evidence-first `global_context` and `candidate_path_group_snapshot` shape.
 
 With `--exercise-physopt-integration`, the same harness writes `physopt_integration_smoke.json` and `post_physopt_feature_extraction.json`. The smoke artifact records selected `target_path_group_ids`, generated `group_path` commands, the exact scoped `phys_opt_design ... -path_groups {pg_...}` command, local/global timing report paths, `report_phys_opt`, promotion outcome, and the compact previous-attempt record that is fed into the next feature snapshot.
 
@@ -93,6 +115,10 @@ Use retention only when debugging or preserving a candidate for manual Vivado/Ra
 `planner_trace.jsonl` records scenario selection, planner decisions, runtime-loop iteration traces, action preparation, and action execution evidence.
 
 `tool_calls.json` records summarized event counts. It is diagnostic evidence, not a promotion authority.
+
+Correctness evidence is not optional debug output. Checkpoint identity, lifecycle state, contest-clock metrics, validated action params, candidate records, recipe provenance/certificates, promotion-gate results, equivalence records, and final official checkpoint identity must remain available when the corresponding action path runs.
+
+Verbose observability evidence is different: raw Tcl text, full critical-path dumps, full branch/PIP/node records, raw Java reports, raw worker payloads, and long stdout tails should remain out of default planner-facing summaries unless a focused debug artifact or retention mode explicitly requests them. This checkout does not yet contain a separate run-level diagnostics-policy package; the current split is enforced by artifact contracts, compact feature views, and benchmark DCP retention flags.
 
 ## What Not To Store
 

@@ -10,7 +10,7 @@ The planner package lives in `src/fpl26_agent/planning/`.
 
 - iteration index
 - optional benchmark and scenario IDs
-- feature snapshot or snapshot summary
+- feature snapshot or compact feature summary
 - current metrics
 - compact action specs from `ActionRegistry`
 - previous attempts
@@ -39,6 +39,8 @@ Planner implementations should be pure and easy to test. They should not import 
 
 Normal planner requests receive executable action specs only. Metadata-only preset entries are for diagnostics and compatibility views, not for planner choice.
 
+Feature projections are available through `fpl26_agent.features.views` for global features, path-group indexes, most-critical group data, one-group summaries, and overlap summaries. The runtime still builds planner requests from the current measurement result; this checkout does not include a separate external `planner_boundary` or `FeatureProvider` package.
+
 ## Current Planners
 
 `NullPlanner` always returns:
@@ -58,18 +60,19 @@ A future LLM planner should implement `ActionPlanner`.
 The safe integration point is:
 
 1. Receive `PlanningRequest`.
-2. Present a compact feature snapshot and `ActionSpec` list.
+2. Present a compact feature view or snapshot summary and `ActionSpec` list.
 3. Ask the model for a bounded action choice.
 4. Parse a structured response into `PlannerDecision`.
 5. Let Python validate action ID and params against `ActionRegistry`.
 
-This repository does not currently implement live LLM calls, an OpenRouter client, prompt templates, or network policy. When added, remote LLM access must use OpenRouter with `OPENROUTER_API_KEY` and must not contact any other LLM service.
+This repository does not currently implement live LLM calls, an OpenRouter client, prompt templates, network policy, or external planner-boundary request/response modules. When added, remote LLM access must use OpenRouter with `OPENROUTER_API_KEY` and must not contact any other LLM service.
 
 ## Hard Boundary
 
 No planner may emit:
 
 - arbitrary Tcl
+- generated path-group Tcl
 - arbitrary RapidWright edit scripts
 - direct checkpoint mutations
 - new action IDs not present in the registry

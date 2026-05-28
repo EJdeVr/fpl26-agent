@@ -7,11 +7,13 @@ The installed CLI and general benchmark harness both run `fpl26_agent.runtime.lo
 ## Repository Shape
 
 - `src/fpl26_agent/runtime/` - final runtime loop, context, results, measurement, and tool-state tracking
+- `src/fpl26_agent/features/` - evidence extraction, core feature types, compact feature views, and artifact contracts
 - `src/fpl26_agent/planning/` - pure planner interfaces plus null/scripted planners
 - `src/fpl26_agent/actions/` - action metadata registry and executable action objects
 - `src/fpl26_agent/sessions/` - persistent Vivado and RapidWright process clients
 - `src/fpl26_agent/validation/` - fast gate, promotion gate, equivalence, checkpoint lifecycle, certificates
 - `src/fpl26_agent/recipes/` - deterministic tool-facing recipe implementations
+- `java/rw_worker/` - RapidWright worker services for checkpoint loading, feature support, physical analysis, and local edit helpers
 - `tools/benchmark/` - general control-loop benchmark and restructuring safety harness
 - `docs/` - current architecture docs, API references, source material, and preserved legacy development docs
 
@@ -36,12 +38,20 @@ Optional flags:
 
 This path validates arguments, loads config, starts persistent Vivado and RapidWright sessions, builds a `RunContext`, measures the current best, asks the selected local planner for a bounded registered action, executes through the action registry, and promotes only through the promotion gate.
 
+The current checkout still routes runtime measurement through `runtime.measurement.measure_current_best(...)`, which calls the production feature extractor directly. The Phase 1-3 feature core and view modules are present, but standalone `FeatureProvider`, `MeasurementProvider`, planner-boundary, and run-level diagnostics-policy packages are not implemented here.
+
 ## Benchmark Path
 
 Dry run without FPGA tools:
 
 ```powershell
 python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --dry-run
+```
+
+Feature-only controller smoke without FPGA tools:
+
+```powershell
+python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner null --filter vexriscv_re-place_2025.1 --scenarios feature_extraction --max-dcps 1 --max-iterations 0 --dry-run
 ```
 
 Light real smoke, when Vivado, RapidWright, and DCP inputs are available:

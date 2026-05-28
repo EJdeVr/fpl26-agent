@@ -16,6 +16,7 @@ Benchmark smoke:
 
 ```powershell
 python tools\benchmark\run_recipe_portfolio_benchmark.py --manifest tools\benchmark\benchmark_manifest.example.yaml --dry-run
+python tools\benchmark\run_recipe_portfolio_benchmark.py --runtime loop --planner null --filter vexriscv_re-place_2025.1 --scenarios feature_extraction --max-dcps 1 --max-iterations 0 --dry-run
 ```
 
 Real benchmark smoke, outside restrictive sandboxes:
@@ -41,6 +42,7 @@ Rewrite or keep tests that protect:
 - Vivado and RapidWright protocols
 - benchmark artifact contracts
 - schema/golden compatibility
+- compact feature-view compatibility
 
 ## Tests That Can Be Retired
 
@@ -68,5 +70,6 @@ When Vivado, Java/RapidWright, and public benchmark DCPs are available, prove at
 - dry benchmark artifact contract
 - one scripted `physopt.runtime` runtime-loop smoke on `vexriscv_re-place_2025.1`
 - one scripted `physopt.runtime` runtime-loop smoke on `amd_mini-isp_2025.1`
+- one feature-only general benchmark smoke when validating feature extraction/measurement docs
 
 Each real smoke should inspect the scenario output for required JSON/Markdown artifacts and for planner/action/promotion evidence.

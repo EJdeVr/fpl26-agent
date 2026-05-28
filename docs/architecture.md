@@ -17,7 +17,9 @@
 - RapidWright worker: `src/fpl26_agent/sessions/rw_worker_client.py` and `java/rw_worker/`
   Persistent Java worker over line-delimited JSON for checkpoint loading, feature extraction support, physical analysis, and local edit helpers.
 - Feature extraction: `src/fpl26_agent/features/`
-  Owns the evidence-first extraction flow shared by runtime measurement and the focused feature extraction benchmark. Vivado provides timing truth and validation; RapidWright provides bounded physical, routing, fanout, blocker, pressure, cross-group, and derived evidence hints.
+  Owns the evidence-first extraction flow shared by runtime measurement and feature-only benchmark scenarios. Vivado provides timing truth and validation; RapidWright provides bounded physical, routing, fanout, blocker, pressure, cross-group, and derived evidence hints.
+- Feature core/views: `src/fpl26_agent/features/core/` and `src/fpl26_agent/features/views/`
+  Provide Phase 1-3 restructure primitives: `DesignEvidenceBundle`, lifecycle-derived feature design state, deterministic fingerprints, and separately callable compact feature views for global context, generated path-group index, most-critical group, one group, overlap summary, and represented pair overlap.
 - Validation: `src/fpl26_agent/validation/`
   Owns checkpoint lifecycle, fast gate, promotion gate, logical equivalence, recipe certificates, and rollback behavior.
 - History and artifacts: `src/fpl26_agent/history/`
@@ -40,17 +42,23 @@ The primary runtime loop is `fpl26_agent.runtime.loop.run_optimizer_loop(...)`.
 11. Remeasure after promotion.
 12. Return a `RuntimeRunResult` and write benchmark artifacts when run through the benchmark harness.
 
+This checkout does not yet contain the final-target `FeatureProvider`, `MeasurementProvider`, `planner_boundary`, `ActionGateway`, `diagnostics`, or `features/artifacts` packages named in the restructure plan. Runtime measurement still calls the production feature extractor through `measure_current_best(...)`; the feature view modules are projection services over existing evidence rather than cache/provider authorities.
+
 ## Authority Boundaries
 
 Vivado is the only authority for signoff timing and legality. RapidWright evidence can guide action choice or generate a candidate, but it is never final proof that a candidate is legal or faster.
 
 The promotion gate is the only path that may make a candidate durable as the official output. Improvement without equivalence is failure, and equivalence without contest-clock Fmax improvement is also not a promoted optimization.
 
-## LLM-Ready Shape
+## Planner Boundary Status
 
-The repository is structured so a future LLM policy can implement `planning.ActionPlanner`. That planner would receive feature snapshots and registered action specs, then return a schema-checked `PlannerDecision`.
+The implemented planner seam is `planning.ActionPlanner`. Planners receive a `PlanningRequest` containing the feature snapshot or compact summaries, metrics, previous attempts, remaining budget, and executable action specs. They return a schema-checked `PlannerDecision`.
 
-No current code implements live LLM calls. No planner may emit arbitrary Tcl, arbitrary RapidWright edits, or free-form ECO plans. All tool mutation must flow through registered action objects and deterministic recipes.
+No current code implements live LLM calls or a separate external `planner_boundary` package. No planner may emit arbitrary Tcl, arbitrary RapidWright edits, generated path-group Tcl, or free-form ECO plans. All tool mutation must flow through registered action objects and deterministic recipes.
+
+## Java/RapidWright Worker
+
+The current Java worker entry point is `RwWorkerServer`. Top-level worker services include `CheckpointService`, `GeometryService`, `TimingGraphService`, `CandidateGroupFeatureService`, `PathGroupBranchExtractionService`, and `EditService`. Edit implementation is further split under `edit/` and sandbox support under `sandbox/`. RapidWright remains an analysis/edit helper; Vivado remains signoff truth for timing, legality, repair, hold, pulse-width, and promotion.
 
 ## Historical Material
 

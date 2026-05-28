@@ -4,7 +4,9 @@ The general benchmark harness is `tools/benchmark/run_recipe_portfolio_benchmark
 
 It is the restructuring safety harness and the primary proof path for the current runtime loop. Keep it working after every cleanup seam.
 
-The focused feature extraction smoke harness is `tools/feature_extraction/feature_extraction_benchmark.py`. It is separate from the recipe portfolio benchmark and exercises the production evidence extractor used by runtime measurement. It has no dry-run mode; it starts real Vivado and RapidWright sessions, exports the failing setup seed pool, recovers RapidWright branch evidence, resolves legal emit-through objects, builds seed-only generated path groups, cheap-resolves the generated Tcl objects, and then writes global context, RapidWright enrichment, cross-group context, derived evidence flags, `final_feature_matrix.json`, and `final_feature_extraction.json`. Candidate groups come only from failing Vivado seed paths: clustered groups use bounded `-from/-through/-to` predicates around shared branch/object bottlenecks, and exact seed-boundary fallback groups use `-from/-to` and are marked `no_through_fallback`. Discovery does not mutate Vivado timing constraints. The benchmark summary exposes failing seed count, generated group count, current-most-critical group ID, clustered/fallback counts, branch resolution counts, generated Tcl resolution status, RapidWright payload caps, route-geometry/fanout/pressure budgets, and final matrix paths. Use `--exercise-route-pressure-cache` for a focused production-path smoke that writes `route_pressure_cache_smoke.json` with two same-checkpoint route-pressure cache hits.
+The general benchmark `feature_extraction` scenario is the controller-compatible feature-only smoke. It requires `runtime=loop`, `planner=null`, and `max_iterations=0`; it measures the design through the same runtime loop and measurement path used by production behavior, then stops with measure-only evidence.
+
+The focused feature extraction smoke harness is `tools/feature_extraction/feature_extraction_benchmark.py`. It is developer/stage tooling, not the production controller proof path. It still exercises the production evidence extractor used by runtime measurement. It has no dry-run mode; it starts real Vivado and RapidWright sessions, exports the failing setup seed pool, recovers RapidWright branch evidence, resolves legal emit-through objects, builds seed-only generated path groups, cheap-resolves the generated Tcl objects, and then writes global context, RapidWright enrichment, cross-group context, derived evidence flags, `final_feature_matrix.json`, and `final_feature_extraction.json`. Candidate groups come only from failing Vivado seed paths: clustered groups use bounded `-from/-through/-to` predicates around shared branch/object bottlenecks, and exact seed-boundary fallback groups use `-from/-to` and are marked `no_through_fallback`. Discovery does not mutate Vivado timing constraints. The benchmark summary exposes failing seed count, generated group count, current-most-critical group ID, clustered/fallback counts, branch resolution counts, generated Tcl resolution status, RapidWright payload caps, route-geometry/fanout/pressure budgets, and final matrix paths. Use `--exercise-route-pressure-cache` for a focused production-path smoke that writes `route_pressure_cache_smoke.json` with two same-checkpoint route-pressure cache hits.
 
 Use `--exercise-runtime-measurement` when verifying the runtime seam. It writes `runtime_measurement_summary.json` beside the normal artifacts and proves that `measure_current_best(...).feature_snapshot.to_dict()` serializes the evidence-first `global_context` plus `candidate_path_group_snapshot` bundle.
 
@@ -44,6 +46,16 @@ Both runtime engines use the same production runtime loop. The difference is onl
 - `current-policy`: compatibility label; forced runtime-loop scenarios are translated to scripted action decisions
 
 Use `scripted` for normal one-action smoke proof.
+
+## Feature-Only Scenario
+
+Use the general benchmark feature-only scenario for controller/runtime measurement proof without action execution:
+
+```powershell
+python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner null --filter vexriscv_re-place_2025.1 --scenarios feature_extraction --max-dcps 1 --max-iterations 0 --dry-run
+```
+
+Without `--dry-run`, the same command starts Vivado and Java/RapidWright and must be run outside restrictive sandboxes. A successful real feature-only smoke should reach `stop_reason=measure_only`, produce zero candidates, and still record normal measurement and feature-snapshot summaries.
 
 ## Dry Run
 

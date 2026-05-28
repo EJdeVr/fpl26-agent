@@ -9,6 +9,8 @@ The current implementation supports two runtime engine labels:
 
 The output contract should remain stable throughout the migration.
 
+The `feature_extraction` scenario is the controller-compatible feature-only path. It requires `runtime: loop`, `planner: null`, and `max_iterations: 0`; the runtime measures the design and stops without attempting a candidate. The focused `tools/feature_extraction/feature_extraction_benchmark.py` harness is developer/stage tooling rather than the controller proof path.
+
 Each benchmark invocation creates one timestamped run directory under the configured
 output root, for example `tools/benchmark/outputs/20260525T132421941918Z/`.
 The aggregate records and summary live in that same directory as
@@ -38,6 +40,12 @@ Dry run mode validates manifest parsing and writes the benchmark artifact shape 
 python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --dry-run
 ```
 
+Feature-only dry run:
+
+```powershell
+python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner null --filter vexriscv_re-place_2025.1 --scenarios feature_extraction --max-dcps 1 --max-iterations 0 --dry-run
+```
+
 ## Light real smoke
 
 Use a one-iteration smoke on small DCPs when Vivado, RapidWright, and the benchmark inputs are available:
@@ -46,7 +54,7 @@ Use a one-iteration smoke on small DCPs when Vivado, RapidWright, and the benchm
 python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --max-dcps 1
 ```
 
-The manifest targets `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1` with a scripted `physopt.runtime` action plus a no-tool null-planner scenario for artifact-shape checks. Ad hoc CLI scenarios may use any executable physopt action, including `physopt.routing_opt`, `physopt.hold_fix`, and the other directive-specific presets.
+The manifest targets `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1` with scripted `physopt.runtime` actions plus no-action/null-planner scenarios for artifact-shape checks. Ad hoc CLI scenarios may use `feature_extraction`, `policy`, or any executable physopt action, including `physopt.routing_opt`, `physopt.hold_fix`, and the other directive-specific presets.
 
 By default, real benchmark runs delete bulky DCP bundles after recording checkpoint identities and JSON/Markdown evidence. Use `--save-output-dcp` to keep per-scenario `official_output.dcp`; use `--save-scratch-dcps` to keep scratch, lifecycle working-best, and preserved forensic candidate DCPs. The manifest equivalents are `run.save_output_dcp` and `run.save_scratch_dcps`.
 

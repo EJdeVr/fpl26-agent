@@ -61,7 +61,9 @@ The runtime loop can execute:
 
 All are Vivado-only physical-optimization actions implemented by `PhysOptAction`. They wrap `PhysoptPortfolioRecipe` rather than duplicating Tcl behavior. `physopt.runtime` and `physopt.explore` are legacy aliases for routing-only and placement+routing physopt.
 
-Path groups are optional. With no path-group params, the recipe runs global `phys_opt_design <directive>`. Use `target_path_group_ids` for bounded generated `pg_...` candidate groups from the current evidence-first `candidate_path_group_snapshot`; use `vivado_path_groups` for existing Vivado path group names. These two fields are mutually exclusive. Planner-supplied Tcl is never execution authority; when present as provenance, it must match the deterministic command for the selected directive and path-group scope.
+Path groups are optional. With no path-group params, the recipe runs global `phys_opt_design <directive>`. Use `target_path_group_ids` for generated candidate group IDs from the current evidence-first `candidate_path_group_snapshot`; use `vivado_path_groups` for existing Vivado path group names. These two fields are mutually exclusive. Planner-supplied Tcl is never execution authority; when present as provenance, it must match the deterministic command for the selected directive and path-group scope.
+
+The final-target planner-boundary and action-gateway packages are not implemented in this checkout. The current hard boundary is still enforced by `PlanningRequest`, `PlannerDecision`, `ActionRegistry.validate_params(...)`, and executable `Action` objects.
 
 Other configured presets may exist as metadata-only entries when requested explicitly. They are not exposed to planners by default, and `registry.get_action(action_id)` raises for unsupported metadata-only actions.
 
@@ -82,4 +84,4 @@ Do not add action-specific branches to `runtime.loop` unless the branch is truly
 
 ## LLM Safety
 
-Future LLM policy must consume registry specs and return only registered action IDs with schema-valid params. It must not invent Tcl, arbitrary RapidWright edits, or new action families at runtime.
+Future LLM policy must consume registry specs and return only registered action IDs with schema-valid params. It must not invent Tcl, generated path-group Tcl, arbitrary RapidWright edits, or new action families at runtime.
