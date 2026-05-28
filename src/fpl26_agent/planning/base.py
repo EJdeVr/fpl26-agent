@@ -12,6 +12,7 @@ class PlanningRequest:
     scenario_id: str | None = None
     feature_snapshot: Mapping[str, Any] | None = None
     snapshot_summary: Mapping[str, Any] | None = None
+    planning_context: Mapping[str, Any] | None = None
     current_metrics: Mapping[str, Any] | None = None
     action_specs: tuple[Mapping[str, Any], ...] = ()
     previous_attempts: tuple[Mapping[str, Any], ...] = ()
@@ -24,6 +25,9 @@ class PlanningRequest:
             "scenario_id": self.scenario_id,
             "feature_snapshot": None if self.feature_snapshot is None else dict(self.feature_snapshot),
             "snapshot_summary": None if self.snapshot_summary is None else dict(self.snapshot_summary),
+            "planning_context": (
+                None if self.planning_context is None else dict(self.planning_context)
+            ),
             "current_metrics": None if self.current_metrics is None else dict(self.current_metrics),
             "action_specs": [dict(spec) for spec in self.action_specs],
             "previous_attempts": [dict(attempt) for attempt in self.previous_attempts],

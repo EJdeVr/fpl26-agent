@@ -1,10 +1,13 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from copy import deepcopy
+from dataclasses import dataclass, field, is_dataclass, replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import TYPE_CHECKING, Any
 
+from fpl26_agent.features import contracts
 from fpl26_agent.features.core.cache import FeatureCacheAccess, FeatureStageCache
 from fpl26_agent.features.core.design_state import (
     FeatureDesignState,
@@ -92,8 +95,17 @@ class FeatureProvider:
     )
 
     def get_full_production_result(self) -> "FeatureEvidenceExtractionResult":
+        result = self._get_clean_design_result()
+        if self.previous_attempts:
+            return overlay_previous_attempts(
+                result,
+                previous_attempts=self.previous_attempts,
+            )
+        return result
+
+    def _get_clean_design_result(self) -> "FeatureEvidenceExtractionResult":
         if self._result is None:
-            if self._cache_enabled():
+            if self._design_cache_enabled():
                 key = self._stage_key(
                     stage=FULL_PRODUCTION_RESULT_STAGE,
                     schema_version=FULL_PRODUCTION_RESULT_SCHEMA_VERSION,
@@ -239,7 +251,34 @@ class FeatureProvider:
         self,
         request: FeatureViewRequest,
     ) -> FeatureViewResponse:
-        return build_planning_context_view(self, request)
+        response = build_planning_context_view(self, request)
+        if not self.previous_attempts:
+            return response
+        return replace(
+            response,
+            previous_attempts=tuple(dict(attempt) for attempt in self.previous_attempts),
+        )
+
+    def record_attempt_overlay(self, previous_attempt_record: Mapping[str, Any]) -> None:
+        self.previous_attempts = (
+            *tuple(dict(attempt) for attempt in self.previous_attempts),
+            dict(previous_attempt_record),
+        )
+
+    def set_attempt_overlay(
+        self,
+        previous_attempts: Sequence[Mapping[str, Any]],
+    ) -> None:
+        self.previous_attempts = tuple(dict(attempt) for attempt in previous_attempts)
+
+    def refresh_design_state(self) -> None:
+        if self.lifecycle is not None:
+            self.design_state = FeatureDesignState.from_lifecycle(
+                lifecycle=self.lifecycle,
+                target_clock=self.target_clock,
+            )
+        self.previous_attempts = ()
+        self._result = None
 
     def get_cache_accesses(self) -> tuple[FeatureCacheAccess, ...]:
         return tuple(self._cache_accesses)
@@ -258,7 +297,7 @@ class FeatureProvider:
             vivado_session=self.vivado_session,
             rw_worker=self.rw_worker,
             config=self.config,
-            previous_attempts=self.previous_attempts,
+            previous_attempts=(),
             vivado_congestion_report_path=self.vivado_congestion_report_path,
             timeline=self.timeline,
         )
@@ -272,7 +311,7 @@ class FeatureProvider:
         dependency_values: Sequence[Any],
         compute: Callable[[], Any],
     ) -> Any:
-        if not self._cache_enabled():
+        if self.previous_attempts or not self._design_cache_enabled():
             return compute()
         key = self._stage_key(
             stage=stage,
@@ -303,8 +342,8 @@ class FeatureProvider:
             dependency_fingerprints=dependency_fingerprints,
         )
 
-    def _cache_enabled(self) -> bool:
-        return self.cache is not None and not self.previous_attempts
+    def _design_cache_enabled(self) -> bool:
+        return self.cache is not None
 
     def _require_cache_design_state(self) -> FeatureDesignState:
         if self.design_state is not None:
@@ -317,3 +356,64 @@ class FeatureProvider:
         raise FeatureProviderCacheError(
             "FeatureProvider cache requires lifecycle-derived or explicit design_state"
         )
+
+
+def overlay_previous_attempts(
+    feature_result: Any,
+    *,
+    previous_attempts: Sequence[Mapping[str, Any]],
+) -> Any:
+    if not previous_attempts:
+        return feature_result
+    overlay_snapshot = _snapshot_with_previous_attempts(
+        feature_result.feature_snapshot,
+        previous_attempts=previous_attempts,
+    )
+    overlay_artifacts = _artifacts_with_overlay(
+        feature_result.artifacts,
+        overlay_snapshot=overlay_snapshot,
+    )
+    if is_dataclass(feature_result) and not isinstance(feature_result, type):
+        return replace(
+            feature_result,
+            feature_snapshot=overlay_snapshot,
+            artifacts=overlay_artifacts,
+        )
+    if isinstance(feature_result, SimpleNamespace):
+        values = vars(feature_result).copy()
+        values["feature_snapshot"] = overlay_snapshot
+        values["artifacts"] = overlay_artifacts
+        return SimpleNamespace(**values)
+    raise TypeError("feature_result must be a dataclass instance or SimpleNamespace")
+
+
+def _snapshot_with_previous_attempts(
+    feature_snapshot: "EvidenceFeatureSnapshot",
+    *,
+    previous_attempts: Sequence[Mapping[str, Any]],
+) -> "EvidenceFeatureSnapshot":
+    from fpl26_agent.features.global_context import _previous_attempts_payload
+
+    global_context = deepcopy(feature_snapshot.global_context)
+    global_context["previous_attempts"] = _previous_attempts_payload(previous_attempts)
+    return replace(feature_snapshot, global_context=global_context)
+
+
+def _artifacts_with_overlay(
+    artifacts: Mapping[str, Any],
+    *,
+    overlay_snapshot: "EvidenceFeatureSnapshot",
+) -> dict[str, Any]:
+    from fpl26_agent.features.extraction import final_feature_matrix_from_snapshot
+
+    overlay_artifacts = deepcopy(dict(artifacts))
+    overlay_artifacts[contracts.GLOBAL_CONTEXT_ARTIFACT] = deepcopy(
+        overlay_snapshot.global_context
+    )
+    overlay_artifacts[contracts.FINAL_FEATURE_MATRIX_ARTIFACT] = (
+        final_feature_matrix_from_snapshot(overlay_snapshot)
+    )
+    overlay_artifacts[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT] = (
+        overlay_snapshot.to_dict()
+    )
+    return overlay_artifacts

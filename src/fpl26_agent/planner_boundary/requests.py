@@ -1,8 +1,22 @@
 from __future__ import annotations
 
-from collections.abc import Sequence
+from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from typing import ClassVar, TypeAlias
+from typing import Any, ClassVar, Literal, TypeAlias
+
+
+_FORBIDDEN_ACTION_REQUEST_FIELDS = {
+    "checkpoint",
+    "checkpoint_path",
+    "generated_tcl",
+    "params",
+    "physopt_directive",
+    "physopt_mode",
+    "recipe_params",
+    "target_path_group_ids",
+    "vivado_path_groups",
+    "vivado_tcl",
+}
 
 
 @dataclass(frozen=True)
@@ -61,6 +75,52 @@ class GetRuntimeScope:
         object.__setattr__(self, "group_ids", group_ids)
 
 
+@dataclass(frozen=True)
+class PhysoptTarget:
+    mode: Literal["global", "most_critical_group", "groups"]
+    group_ids: tuple[str, ...] = ()
+
+    def __post_init__(self) -> None:
+        if self.mode not in {"global", "most_critical_group", "groups"}:
+            raise ValueError(
+                "target.mode must be one of: global, most_critical_group, groups"
+            )
+        group_ids = _group_ids(self.group_ids, field="target.group_ids")
+        if self.mode == "groups" and not group_ids:
+            raise ValueError("target.group_ids must not be empty for groups mode")
+        if self.mode in {"global", "most_critical_group"} and group_ids:
+            raise ValueError(
+                "target.group_ids must be empty for global and most_critical_group modes"
+            )
+        object.__setattr__(self, "group_ids", group_ids)
+
+
+@dataclass(frozen=True)
+class BoundaryPhysoptRequest:
+    action_id: str
+    target: PhysoptTarget
+    rationale: str = ""
+    evidence_refs: tuple[str, ...] = ()
+    kind: ClassVar[str] = "boundary_physopt_request"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.action_id, str) or not self.action_id.strip():
+            raise ValueError("action_id must be a non-empty string")
+        if not isinstance(self.target, PhysoptTarget):
+            raise ValueError("target must be a PhysoptTarget")
+        if not isinstance(self.rationale, str):
+            raise ValueError("rationale must be a string")
+        object.__setattr__(self, "action_id", self.action_id.strip())
+        object.__setattr__(
+            self,
+            "evidence_refs",
+            _non_empty_string_tuple(self.evidence_refs, field="evidence_refs"),
+        )
+
+
+ProposePhysopt = BoundaryPhysoptRequest
+
+
 PlannerBoundaryRequest: TypeAlias = (
     GetGlobalFeatures
     | ListPathGroups
@@ -69,6 +129,7 @@ PlannerBoundaryRequest: TypeAlias = (
     | GetOverlapSummary
     | GetOverlapFeatures
     | GetRuntimeScope
+    | BoundaryPhysoptRequest
 )
 
 
@@ -77,6 +138,84 @@ def request_kind(request: object) -> str:
     if isinstance(kind, str) and kind:
         return kind
     return type(request).__name__
+
+
+def decode_planner_boundary_request(payload: Mapping[str, Any]) -> PlannerBoundaryRequest:
+    if not isinstance(payload, Mapping):
+        raise ValueError("planner-boundary request payload must be a mapping")
+    kind = payload.get("kind")
+    if not isinstance(kind, str) or not kind:
+        raise ValueError("planner-boundary request kind must be a non-empty string")
+
+    if kind == GetGlobalFeatures.kind:
+        _reject_unknown_fields(payload, {"kind"})
+        return GetGlobalFeatures()
+    if kind == ListPathGroups.kind:
+        _reject_unknown_fields(payload, {"kind"})
+        return ListPathGroups()
+    if kind == GetMostCriticalGroupFeatures.kind:
+        _reject_unknown_fields(payload, {"kind"})
+        return GetMostCriticalGroupFeatures()
+    if kind == GetPathGroupFeatures.kind:
+        _reject_unknown_fields(payload, {"kind", "group_id"})
+        return GetPathGroupFeatures(group_id=payload.get("group_id"))
+    if kind == GetOverlapSummary.kind:
+        _reject_unknown_fields(payload, {"kind"})
+        return GetOverlapSummary()
+    if kind == GetOverlapFeatures.kind:
+        _reject_unknown_fields(payload, {"kind", "left_group_id", "right_group_id"})
+        return GetOverlapFeatures(
+            left_group_id=payload.get("left_group_id"),
+            right_group_id=payload.get("right_group_id"),
+        )
+    if kind == GetRuntimeScope.kind:
+        _reject_unknown_fields(payload, {"kind", "group_ids"})
+        return GetRuntimeScope(group_ids=payload.get("group_ids", ()))
+    if kind in {BoundaryPhysoptRequest.kind, "propose_physopt"}:
+        _reject_forbidden_action_fields(payload)
+        _reject_unknown_fields(
+            payload,
+            {"kind", "action_id", "target", "rationale", "evidence_refs"},
+        )
+        target = _decode_physopt_target(payload.get("target"))
+        return BoundaryPhysoptRequest(
+            action_id=payload.get("action_id"),
+            target=target,
+            rationale=payload.get("rationale", ""),
+            evidence_refs=payload.get("evidence_refs", ()),
+        )
+    raise ValueError(f"unsupported planner-boundary request kind {kind!r}")
+
+
+def _decode_physopt_target(payload: object) -> PhysoptTarget:
+    if not isinstance(payload, Mapping):
+        raise ValueError("target must be a mapping")
+    _reject_forbidden_action_fields(payload)
+    _reject_unknown_fields(payload, {"mode", "group_ids"}, field_prefix="target")
+    return PhysoptTarget(
+        mode=payload.get("mode"),
+        group_ids=payload.get("group_ids", ()),
+    )
+
+
+def _reject_unknown_fields(
+    payload: Mapping[str, Any],
+    allowed: set[str],
+    *,
+    field_prefix: str | None = None,
+) -> None:
+    unknown = sorted(str(key) for key in payload if key not in allowed)
+    if unknown:
+        prefix = "" if field_prefix is None else f"{field_prefix}."
+        raise ValueError(f"unknown field(s): {', '.join(prefix + key for key in unknown)}")
+
+
+def _reject_forbidden_action_fields(payload: Mapping[str, Any]) -> None:
+    forbidden = sorted(str(key) for key in payload if key in _FORBIDDEN_ACTION_REQUEST_FIELDS)
+    if forbidden:
+        raise ValueError(
+            "forbidden boundary action field(s): " + ", ".join(forbidden)
+        )
 
 
 def _group_ids(value: object, *, field: str) -> tuple[str, ...]:
@@ -97,3 +236,14 @@ def _group_id(value: object, field: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"{field} must be a non-empty string")
     return value.strip()
+
+
+def _non_empty_string_tuple(value: object, *, field: str) -> tuple[str, ...]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        raise ValueError(f"{field} must be a sequence of strings")
+    result: list[str] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{field}[{index}] must be a non-empty string")
+        result.append(item.strip())
+    return tuple(result)

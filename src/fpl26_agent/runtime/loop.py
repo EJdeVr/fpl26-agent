@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping
+from dataclasses import dataclass
 from pathlib import Path
 import time
 from typing import Any
@@ -13,11 +14,14 @@ from fpl26_agent.actions import (
     PreparedAction,
     build_default_action_registry,
 )
+from fpl26_agent.features.core.cache import FeatureStageCache
+from fpl26_agent.features.views.planning_view import FeatureViewRequest
 from fpl26_agent.history.candidate_store import CandidateStore
 from fpl26_agent.history.regression_log import RegressionLog
 from fpl26_agent.planning import NullPlanner, PlannerDecision, PlanningRequest
 from fpl26_agent.runtime.context import RunContext
 from fpl26_agent.runtime.measurement import CurrentMeasurement, measure_current_best
+from fpl26_agent.runtime.measurement_provider import MeasurementProvider
 from fpl26_agent.runtime.results import (
     ActionAttemptRecord,
     PromotionSummary,
@@ -53,6 +57,12 @@ CandidateStoreFactory = Callable[..., CandidateStore]
 RegressionLogFactory = Callable[..., RegressionLog]
 
 
+@dataclass(frozen=True)
+class _MeasuredContext:
+    measurement: CurrentMeasurement
+    feature_provider: Any | None = None
+
+
 def run_optimizer_loop(
     context: RunContext,
     *,
@@ -65,6 +75,9 @@ def run_optimizer_loop(
 
     started = time.perf_counter()
     registry = _action_registry(context)
+    feature_cache = (
+        context.feature_cache if context.feature_cache is not None else FeatureStageCache()
+    )
     planner = context.planner or NullPlanner()
     manager = context.checkpoint_manager
     initialization = manager.initialize_official()
@@ -97,7 +110,7 @@ def run_optimizer_loop(
             tool_state_snapshots.append(
                 _tool_state_record("initial_best_loaded", tool_state)
             )
-            current_measurement = _measure(
+            measured = _measure(
                 context=context,
                 measure_fn=measure_fn,
                 vivado_session=active_vivado,
@@ -106,8 +119,12 @@ def run_optimizer_loop(
                     loaded.rapidwright_checkpoint
                     or tool_state.lifecycle.feature_checkpoint_identity()
                 ),
+                tool_state=tool_state,
+                feature_cache=feature_cache,
                 previous_attempts=tuple(previous_attempt_records),
             )
+            current_measurement = measured.measurement
+            current_feature_provider = measured.feature_provider
             baseline_measurement = current_measurement
             final_measurement = current_measurement
             benchmark_id = current_measurement.feature_snapshot.benchmark_id
@@ -130,6 +147,7 @@ def run_optimizer_loop(
                     registry=registry,
                     iteration=iteration,
                     measurement=current_measurement,
+                    feature_provider=current_feature_provider,
                     previous_attempts=tuple(previous_attempt_records),
                 )
                 decision = planner.choose(request)
@@ -230,6 +248,10 @@ def run_optimizer_loop(
                 candidate_records.append(result.to_dict())
                 if result.previous_attempt_record is not None:
                     previous_attempt_records.append(result.previous_attempt_record)
+                    _record_attempt_overlay(
+                        current_feature_provider,
+                        result.previous_attempt_record,
+                    )
                 action_attempts.append(_attempt_from_candidate(result))
                 iterations.append(
                     RuntimeIteration(
@@ -249,14 +271,20 @@ def run_optimizer_loop(
                 if result.equivalence_artifact_path is not None:
                     equivalence_artifact_paths.append(result.equivalence_artifact_path)
                 if result.promoted or result.previous_attempt_record is not None:
-                    current_measurement = _measure(
+                    if result.promoted:
+                        _refresh_design_state(current_feature_provider)
+                    measured = _measure(
                         context=context,
                         measure_fn=measure_fn,
                         vivado_session=active_vivado,
                         rw_worker=active_rw,
                         checkpoint_identity=tool_state.lifecycle.feature_checkpoint_identity(),
+                        tool_state=tool_state,
+                        feature_cache=feature_cache,
                         previous_attempts=tuple(previous_attempt_records),
                     )
+                    current_measurement = measured.measurement
+                    current_feature_provider = measured.feature_provider
                     final_measurement = current_measurement
                     tool_state_snapshots.append(
                         _tool_state_record(
@@ -453,9 +481,28 @@ def _measure(
     vivado_session: Any,
     rw_worker: Any,
     checkpoint_identity: Any,
+    tool_state: ToolStateTracker,
+    feature_cache: FeatureStageCache,
     previous_attempts: tuple[Mapping[str, Any], ...] = (),
-) -> CurrentMeasurement:
-    return measure_fn(
+) -> _MeasuredContext:
+    if measure_fn is not measure_current_best:
+        return _MeasuredContext(
+            measurement=measure_fn(
+                vivado_session=vivado_session,
+                rw_worker=rw_worker,
+                checkpoint_identity=checkpoint_identity,
+                benchmark_id=context.identity.benchmark_id or context.paths.input_dcp.stem,
+                contest_clock=context.contest_clock,
+                feature_extraction=context.config.feature_extraction,
+                thresholds=context.policy_thresholds,
+                critical_path_count=context.config.feature_extraction.critical_path_count,
+                previous_attempts=previous_attempts,
+            ),
+            feature_provider=None,
+        )
+
+    provider_factory = context.measurement_provider_factory or MeasurementProvider
+    provider = provider_factory(
         vivado_session=vivado_session,
         rw_worker=rw_worker,
         checkpoint_identity=checkpoint_identity,
@@ -464,8 +511,37 @@ def _measure(
         feature_extraction=context.config.feature_extraction,
         thresholds=context.policy_thresholds,
         critical_path_count=context.config.feature_extraction.critical_path_count,
+        feature_cache=feature_cache,
+        lifecycle=tool_state.lifecycle,
+    )
+    measurement = provider.get_current_measurement(
         previous_attempts=previous_attempts,
     )
+    get_feature_provider = getattr(provider, "get_feature_provider", None)
+    feature_provider = get_feature_provider() if callable(get_feature_provider) else None
+    return _MeasuredContext(
+        measurement=measurement,
+        feature_provider=feature_provider,
+    )
+
+
+def _record_attempt_overlay(
+    feature_provider: Any | None,
+    previous_attempt_record: Mapping[str, Any],
+) -> None:
+    if feature_provider is None:
+        return
+    record_attempt_overlay = getattr(feature_provider, "record_attempt_overlay", None)
+    if callable(record_attempt_overlay):
+        record_attempt_overlay(previous_attempt_record)
+
+
+def _refresh_design_state(feature_provider: Any | None) -> None:
+    if feature_provider is None:
+        return
+    refresh_design_state = getattr(feature_provider, "refresh_design_state", None)
+    if callable(refresh_design_state):
+        refresh_design_state()
 
 
 def _planning_request(
@@ -474,18 +550,66 @@ def _planning_request(
     registry: ActionRegistry,
     iteration: int,
     measurement: CurrentMeasurement,
+    feature_provider: Any | None,
     previous_attempts: tuple[Mapping[str, Any], ...],
 ) -> PlanningRequest:
+    planning_context = _planning_context(feature_provider)
     return PlanningRequest(
         iteration_index=iteration,
         benchmark_id=context.identity.benchmark_id,
         scenario_id=context.identity.scenario_id,
         feature_snapshot=measurement.feature_snapshot.to_dict(),
+        snapshot_summary=_snapshot_summary(planning_context),
+        planning_context=planning_context,
         current_metrics=_metrics_dict(measurement),
         action_specs=registry.compact_specs(),
         previous_attempts=previous_attempts,
         remaining_seconds=context.budget.remaining_seconds(),
     )
+
+
+def _planning_context(feature_provider: Any | None) -> Mapping[str, Any] | None:
+    if feature_provider is None:
+        return None
+    context = feature_provider.get_planning_context(
+        FeatureViewRequest(
+            include_global=True,
+            include_group_index=True,
+            include_most_critical_group=True,
+            include_overlap_summary=True,
+        )
+    )
+    if hasattr(context, "to_dict"):
+        return context.to_dict()
+    if isinstance(context, Mapping):
+        return dict(context)
+    raise TypeError("feature provider planning context must be mapping-like")
+
+
+def _snapshot_summary(planning_context: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
+    if planning_context is None:
+        return None
+    summary: dict[str, Any] = {
+        "source": "feature_provider_planning_context",
+        "schema_version": planning_context.get("schema_version"),
+    }
+    group_index = planning_context.get("group_index")
+    if isinstance(group_index, Mapping):
+        groups = group_index.get("candidate_path_groups")
+        if isinstance(groups, list):
+            summary["candidate_group_count"] = len(groups)
+        current_group = group_index.get("current_most_critical_group_id")
+        if isinstance(current_group, str) and current_group:
+            summary["current_most_critical_group_id"] = current_group
+    global_features = planning_context.get("global_features")
+    if isinstance(global_features, Mapping):
+        timing = global_features.get("baseline_timing")
+        if isinstance(timing, Mapping):
+            summary["baseline_timing"] = dict(timing)
+    overlap_summary = planning_context.get("overlap_summary")
+    if isinstance(overlap_summary, Mapping):
+        summary["overlap_summary_available"] = True
+    return summary
 
 
 def _prepare_runtime_action(

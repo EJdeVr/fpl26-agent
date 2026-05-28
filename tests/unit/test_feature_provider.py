@@ -35,7 +35,7 @@ def test_feature_provider_memoizes_full_production_result() -> None:
     assert provider.get_full_production_bundle() is result
     assert len(calls) == 1
     assert calls[0]["benchmark_id"] == "bench"
-    assert calls[0]["previous_attempts"] == ({"action": "prior"},)
+    assert calls[0]["previous_attempts"] == ()
 
 
 def test_provider_views_match_existing_view_builders() -> None:
@@ -344,33 +344,29 @@ def test_provider_cache_uses_lifecycle_design_state_and_fails_closed() -> None:
         no_state.get_full_production_result()
 
 
-def test_previous_attempt_overlay_bypasses_design_cache_without_poisoning_it() -> None:
+def test_previous_attempt_overlay_reuses_design_cache_without_poisoning_it() -> None:
     from fpl26_agent.features.core.cache import FeatureStageCache
 
     cache = FeatureStageCache()
     cached_result = _feature_result()
-    overlay_result = _feature_result()
-    calls = {"cached": 0, "overlay": 0}
+    calls = 0
 
-    def cached_extraction(**_: Any) -> FeatureEvidenceExtractionResult:
-        calls["cached"] += 1
+    def extraction_fn(**_: Any) -> FeatureEvidenceExtractionResult:
+        nonlocal calls
+        calls += 1
         return cached_result
 
-    def overlay_extraction(**_: Any) -> FeatureEvidenceExtractionResult:
-        calls["overlay"] += 1
-        return overlay_result
-
     _provider(
-        cached_extraction,
+        extraction_fn,
         cache=cache,
         design_state=_design_state(),
         previous_attempts=(),
     ).get_full_production_result()
     overlay_provider = _provider(
-        overlay_extraction,
+        extraction_fn,
         cache=cache,
         design_state=_design_state(),
-        previous_attempts=({"action": "prior"},),
+        previous_attempts=(_previous_attempt(),),
     )
     second_cached = _provider(
         lambda **_: pytest.fail("design cache should still contain the clean result"),
@@ -379,10 +375,83 @@ def test_previous_attempt_overlay_bypasses_design_cache_without_poisoning_it() -
         previous_attempts=(),
     )
 
-    assert overlay_provider.get_full_production_result() is overlay_result
-    assert overlay_provider.get_cache_accesses() == ()
+    overlay = overlay_provider.get_full_production_result()
+    assert overlay is not cached_result
+    assert overlay.feature_snapshot.global_context["previous_attempts"] == [
+        _previous_attempt()
+    ]
+    assert cached_result.feature_snapshot.global_context["previous_attempts"] == []
+    assert [access.hit for access in overlay_provider.get_cache_accesses()] == [True]
     assert second_cached.get_full_production_result() is cached_result
-    assert calls == {"cached": 1, "overlay": 1}
+    assert calls == 1
+
+
+def test_previous_attempt_overlay_is_not_part_of_feature_stage_keys() -> None:
+    from fpl26_agent.features.core.cache import FeatureStageCache
+
+    cache = FeatureStageCache()
+    first = _provider(
+        lambda **_: _feature_result(),
+        cache=cache,
+        design_state=_design_state(),
+        previous_attempts=(),
+    )
+    first.get_full_production_result()
+    clean_key = first.get_cache_accesses()[0].key
+
+    overlay = _provider(
+        lambda **_: pytest.fail("previous attempts must not recompute design facts"),
+        cache=cache,
+        design_state=_design_state(),
+        previous_attempts=(_previous_attempt(),),
+    )
+    overlay.get_full_production_result()
+    overlay_key = overlay.get_cache_accesses()[0].key
+
+    assert overlay_key == clean_key
+    assert _previous_attempt()["action"] not in overlay_key.config_fingerprint
+    assert all(
+        _previous_attempt()["action"] not in fingerprint
+        for fingerprint in overlay_key.dependency_fingerprints
+    )
+
+
+def test_record_attempt_overlay_and_refresh_design_state() -> None:
+    from fpl26_agent.features.core.cache import FeatureStageCache
+    from fpl26_agent.features.views.planning_view import FeatureViewRequest
+
+    cache = FeatureStageCache()
+    calls = 0
+
+    def extraction_fn(**_: Any) -> FeatureEvidenceExtractionResult:
+        nonlocal calls
+        calls += 1
+        return _feature_result(feature_snapshot=_two_group_snapshot_object())
+
+    lifecycle = FakeLifecycle(generation_id=1, checkpoint=_checkpoint_identity())
+    provider = _provider(
+        extraction_fn,
+        cache=cache,
+        lifecycle=lifecycle,
+        previous_attempts=(),
+    )
+
+    provider.get_full_production_result()
+    provider.record_attempt_overlay(_previous_attempt())
+    overlay = provider.get_planning_context(
+        FeatureViewRequest(include_global=True)
+    ).to_dict()
+
+    assert calls == 1
+    assert overlay["previous_attempts"] == [_previous_attempt()]
+    assert provider.get_cache_accesses()[0].hit is False
+
+    lifecycle.generation_id = 2
+    provider.refresh_design_state()
+    provider.get_full_production_result()
+
+    assert calls == 2
+    assert provider.previous_attempts == ()
 
 
 def _provider(
@@ -404,9 +473,7 @@ def _provider(
         vivado_session=object(),
         rw_worker=object(),
         config=config,
-        previous_attempts=(
-            ({"action": "prior"},) if previous_attempts is None else previous_attempts
-        ),
+        previous_attempts=(() if previous_attempts is None else previous_attempts),
         extraction_fn=extraction_fn,
         cache=cache,
         lifecycle=lifecycle,
@@ -572,6 +639,27 @@ def _checkpoint_identity():
         byte_count=1234,
         sha256="abc123",
     )
+
+
+def _previous_attempt() -> dict[str, Any]:
+    return {
+        "schema_version": "previous_attempt_record_v1",
+        "iteration": 1,
+        "target_candidate_group_ids": ["PG_AUTO_0"],
+        "action": "physopt.runtime",
+        "accepted": False,
+        "global_wns_before_ns": -0.2,
+        "global_wns_after_ns": -0.19,
+        "global_tns_before_ns": -10.0,
+        "global_tns_after_ns": -9.0,
+        "per_group_result": [
+            {
+                "candidate_group_id": "PG_AUTO_0",
+                "worst_slack_before_ns": -0.2,
+                "worst_slack_after_ns": -0.19,
+            }
+        ],
+    }
 
 
 class FakeLifecycle:

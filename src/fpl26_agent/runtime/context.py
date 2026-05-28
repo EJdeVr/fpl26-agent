@@ -158,6 +158,8 @@ class RunContext:
     rw_worker: Any | None = None
     action_registry: Any | None = None
     planner: Any | None = None
+    feature_cache: Any | None = None
+    measurement_provider_factory: Any | None = None
 
     @classmethod
     def from_config(
@@ -173,6 +175,8 @@ class RunContext:
         rw_worker: Any | None = None,
         action_registry: Any | None = None,
         planner: Any | None = None,
+        feature_cache: Any | None = None,
+        measurement_provider_factory: Any | None = None,
         worker_home: str | Path | None = None,
         preserved_candidate_root: str | Path | None = None,
     ) -> RunContext:
@@ -202,6 +206,8 @@ class RunContext:
             rw_worker=rw_worker,
             action_registry=action_registry,
             planner=planner,
+            feature_cache=feature_cache,
+            measurement_provider_factory=measurement_provider_factory,
         )
 
     def to_json_dict(self) -> dict[str, Any]:
@@ -224,4 +230,8 @@ class RunContext:
             "has_rw_worker": self.rw_worker is not None,
             "has_action_registry": self.action_registry is not None,
             "has_planner": self.planner is not None,
+            "has_feature_cache": self.feature_cache is not None,
+            "has_measurement_provider_factory": (
+                self.measurement_provider_factory is not None
+            ),
         }

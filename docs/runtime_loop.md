@@ -15,6 +15,7 @@ It is the primary control-flow owner for the CLI and current optimizer smoke pat
 - persistent Vivado and RapidWright session objects
 - optional `ActionRegistry`
 - optional `ActionPlanner`
+- optional feature cache and measurement-provider factory test seam
 - `RunBudget`
 
 If no planner is supplied, the loop uses `NullPlanner`.
@@ -24,8 +25,8 @@ If no planner is supplied, the loop uses `NullPlanner`.
 1. Initialize the official checkpoint through `CheckpointManager.initialize_official()`.
 2. Enter persistent Vivado and RapidWright sessions.
 3. Load the initial working best through `ToolStateTracker.load_initial_best(...)`.
-4. Measure the loaded best with `measure_current_best(...)`.
-5. Build a `PlanningRequest` from the feature snapshot, current metrics, action specs, previous attempts, and remaining budget.
+4. Measure the loaded best through `MeasurementProvider`.
+5. Build a `PlanningRequest` from provider-backed compact planning context, the compatibility feature snapshot, current metrics, action specs, previous attempts, and remaining budget.
 6. Ask the planner for a `PlannerDecision`.
 7. Stop cleanly if the planner returns `stop`.
 8. Validate the selected `action_id` and params through `ActionRegistry`.
@@ -42,13 +43,17 @@ If no planner is supplied, the loop uses `NullPlanner`.
 
 ## Measurement
 
-`runtime.measurement.measure_current_best(...)` calls the production evidence extractor in `fpl26_agent.features.extraction` first, then derives contest-clock metrics and the compatibility `critical_paths` tuple from the evidence-first Vivado critical-path export. It no longer runs the legacy contest critical-path query on the default measurement path. The fast gate still runs as a separate legality check. The external attribute is still named `feature_snapshot`, but `feature_snapshot.to_dict()` now returns the evidence-first bundle with `global_context` and `candidate_path_group_snapshot`.
+`runtime.measurement_provider.MeasurementProvider` is the runtime-facing facade for current-best measurement. The runtime loop constructs it after `ToolStateTracker.load_initial_best(...)`, passing the active Vivado session, RapidWright worker, lifecycle-derived checkpoint identity, contest clock, feature extraction config, thresholds, benchmark identity, and a per-run feature stage cache.
+
+`runtime.measurement.measure_current_best(...)` remains the public compatibility wrapper and the default-compatible injection seam for tests. The loop still honors a custom `measure_fn`; when no override is supplied it uses `MeasurementProvider` directly.
+
+The provider calls the production evidence extractor in `fpl26_agent.features.extraction` first, then derives contest-clock metrics and the compatibility `critical_paths` tuple from the evidence-first Vivado critical-path export. It no longer runs the legacy contest critical-path query on the default measurement path. The fast gate still runs as a separate legality check. The external attribute is still named `feature_snapshot`, but `feature_snapshot.to_dict()` now returns the evidence-first bundle with `global_context` and `candidate_path_group_snapshot`.
 
 The evidence extractor uses Vivado for timing export, failing-seed path evidence, generated path-group Tcl resolution, hold evidence, blocker checks, and congestion reporting. It uses RapidWright for bounded physical/routing enrichment on the same checkpoint identity. Cross-group context and derived evidence flags are computed from that extracted evidence. Runtime measurement no longer uses the old flat RapidWright `get_feature_snapshot` response as its feature source of truth.
 
 Measurement is deliberately independent of planners, actions, recipes, benchmarks, and controller compatibility. The runtime may pass compact `previous_attempts` records into the extractor after physopt attempts; those records use stable `target_candidate_group_ids` and appear under `global_context.previous_attempts`.
 
-There is no separate `MeasurementProvider` package in this checkout. The runtime loop still receives a `measure_fn` dependency whose default is `measure_current_best(...)`.
+Previous-attempt records are planner overlay data. They are not part of the feature stage cache key. After a rejected or no-design-change attempt returns to the same lifecycle-derived clean best, the provider reuses cached design facts and applies the updated previous-attempt list as a copied overlay for measurement/planning compatibility. Promotions advance lifecycle generation/checkpoint identity, so provider-backed measurement naturally misses the old cache entry and recomputes for the new design.
 
 ## Feature Views
 
@@ -60,6 +65,8 @@ Feature extraction still assembles the full evidence snapshot and artifact bundl
 - overlap summary and represented pair-overlap views
 
 `features.llm_matrix` remains the compatibility module used by `final_feature_matrix_from_snapshot(...)`. The runtime loop does not treat the view modules as execution authorities and they do not run Vivado, RapidWright, or feature extraction.
+
+The default planner request now includes a compact provider-backed `planning_context` with global features, group index, most-critical group features, overlap summary, and previous-attempt overlay when available. It also carries a small `snapshot_summary` and keeps the legacy `feature_snapshot` dictionary for existing scripted planner compatibility. Default planning context does not expose raw generated Tcl; runtime-scope Tcl remains requestable only through the runtime-scope feature view.
 
 ## Candidate Authority
 

@@ -1,8 +1,14 @@
-"""Planner-boundary feature request types and dispatcher."""
+"""Planner-boundary request types, gateways, and dispatcher."""
 
+from fpl26_agent.planner_boundary.action_gateway import ActionGateway
 from fpl26_agent.planner_boundary.dispatcher import PlannerBoundaryDispatcher
 from fpl26_agent.planner_boundary.feature_gateway import FeatureGateway
+from fpl26_agent.planner_boundary.physopt_actions import (
+    BoundaryActionValidationError,
+    translate_physopt_target,
+)
 from fpl26_agent.planner_boundary.requests import (
+    BoundaryPhysoptRequest,
     GetGlobalFeatures,
     GetMostCriticalGroupFeatures,
     GetOverlapFeatures,
@@ -10,7 +16,10 @@ from fpl26_agent.planner_boundary.requests import (
     GetPathGroupFeatures,
     GetRuntimeScope,
     ListPathGroups,
+    PhysoptTarget,
     PlannerBoundaryRequest,
+    ProposePhysopt,
+    decode_planner_boundary_request,
 )
 from fpl26_agent.planner_boundary.responses import (
     PlannerBoundaryErrorDetail,
@@ -18,6 +27,9 @@ from fpl26_agent.planner_boundary.responses import (
 )
 
 __all__ = [
+    "ActionGateway",
+    "BoundaryActionValidationError",
+    "BoundaryPhysoptRequest",
     "FeatureGateway",
     "GetGlobalFeatures",
     "GetMostCriticalGroupFeatures",
@@ -26,8 +38,12 @@ __all__ = [
     "GetPathGroupFeatures",
     "GetRuntimeScope",
     "ListPathGroups",
+    "PhysoptTarget",
     "PlannerBoundaryDispatcher",
     "PlannerBoundaryErrorDetail",
     "PlannerBoundaryRequest",
     "PlannerBoundaryResponse",
+    "ProposePhysopt",
+    "decode_planner_boundary_request",
+    "translate_physopt_target",
 ]

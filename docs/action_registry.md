@@ -63,7 +63,7 @@ All are Vivado-only physical-optimization actions implemented by `PhysOptAction`
 
 Path groups are optional. With no path-group params, the recipe runs global `phys_opt_design <directive>`. Use `target_path_group_ids` for generated candidate group IDs from the current evidence-first `candidate_path_group_snapshot`; use `vivado_path_groups` for existing Vivado path group names. These two fields are mutually exclusive. Planner-supplied Tcl is never execution authority; when present as provenance, it must match the deterministic command for the selected directive and path-group scope.
 
-The final-target planner-boundary and action-gateway packages are not implemented in this checkout. The current hard boundary is still enforced by `PlanningRequest`, `PlannerDecision`, `ActionRegistry.validate_params(...)`, and executable `Action` objects.
+The external planner boundary is stricter than this internal schema. `planner_boundary.ActionGateway` accepts only registered executable physopt actions plus target modes of `global`, `most_critical_group`, or explicit generated group IDs. It does not expose `vivado_path_groups`, `vivado_tcl`, `physopt_mode`, `physopt_directive`, arbitrary params, or checkpoint paths. Internal/manual paths can still use the registry schema directly when they are already inside trusted runtime code.
 
 Other configured presets may exist as metadata-only entries when requested explicitly. They are not exposed to planners by default, and `registry.get_action(action_id)` raises for unsupported metadata-only actions.
 

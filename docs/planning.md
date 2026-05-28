@@ -10,7 +10,9 @@ The planner package lives in `src/fpl26_agent/planning/`.
 
 - iteration index
 - optional benchmark and scenario IDs
-- feature snapshot or compact feature summary
+- provider-backed compact `planning_context`
+- compact `snapshot_summary`
+- legacy feature snapshot for compatibility planners
 - current metrics
 - compact action specs from `ActionRegistry`
 - previous attempts
@@ -39,13 +41,19 @@ Planner implementations should be pure and easy to test. They should not import 
 
 Normal planner requests receive executable action specs only. Metadata-only preset entries are for diagnostics and compatibility views, not for planner choice.
 
-Feature projections are available through `FeatureProvider` and `fpl26_agent.features.views` for global features, path-group indexes, most-critical group data, one-group summaries, overlap summaries, pair overlap, and runtime scope. The runtime still builds legacy `PlanningRequest` objects from the current measurement result; runtime-loop migration to consume the provider boundary directly is intentionally deferred.
+Feature projections are available through `FeatureProvider` and `fpl26_agent.features.views` for global features, path-group indexes, most-critical group data, one-group summaries, overlap summaries, pair overlap, and runtime scope. The runtime builds `PlanningRequest` objects from `MeasurementProvider`/`FeatureProvider` output where possible, while preserving the legacy `feature_snapshot` field for existing scripted planner behavior.
 
-## Planner Boundary Feature Requests
+Default runtime planner requests include compact global, group-index, most-critical-group, and overlap-summary views when available. Raw generated Tcl is not part of default planning context; runtime-scope Tcl remains available only through the runtime-scope feature view.
 
-`src/fpl26_agent/planner_boundary/` provides a narrow Python request layer for feature views. `PlannerBoundaryDispatcher` accepts feature-only request objects such as `GetGlobalFeatures`, `ListPathGroups`, `GetMostCriticalGroupFeatures`, `GetPathGroupFeatures`, `GetOverlapSummary`, `GetOverlapFeatures`, and `GetRuntimeScope`.
+Previous attempts are planner overlay data. Rejected and no-design-change attempts can update `PlanningRequest.previous_attempts`, `planning_context.previous_attempts`, and the legacy `feature_snapshot.global_context.previous_attempts` compatibility view without changing the lifecycle-derived design-feature cache identity.
 
-The boundary delegates to `FeatureGateway`, which delegates to `FeatureProvider`. Responses are compact `PlannerBoundaryResponse` envelopes with structured errors for invalid requests or unknown group IDs. This package does not execute actions, translate physopt requests, validate action params, call Vivado/RapidWright directly, or add LLM JSON schemas. Runtime-scope requests may expose generated Tcl needed for execution; ordinary feature responses do not expose raw/generated Tcl text.
+## Planner Boundary Requests
+
+`src/fpl26_agent/planner_boundary/` provides a narrow Python request layer for feature views and safe physopt proposals. `PlannerBoundaryDispatcher` accepts feature request objects such as `GetGlobalFeatures`, `ListPathGroups`, `GetMostCriticalGroupFeatures`, `GetPathGroupFeatures`, `GetOverlapSummary`, `GetOverlapFeatures`, and `GetRuntimeScope`.
+
+Feature requests delegate to `FeatureGateway`, which delegates to `FeatureProvider`. Responses are compact `PlannerBoundaryResponse` envelopes with structured errors for invalid requests or unknown group IDs. Runtime-scope requests may expose generated Tcl needed for execution; ordinary feature responses do not expose raw/generated Tcl text.
+
+Boundary physopt requests use `BoundaryPhysoptRequest(action_id, target, rationale, evidence_refs)` with a `PhysoptTarget` mode of `global`, `most_critical_group`, or `groups`. `ActionGateway` validates the selected action through `ActionRegistry`, requires an executable action tagged `physopt`, validates generated group IDs through `FeatureProvider`, and returns a typed `PlannedAction` without executing it. Boundary callers cannot provide raw Tcl, generated Tcl, Vivado path-group names, direct action params, checkpoint paths, or physopt directive/mode fields.
 
 ## Current Planners
 
@@ -71,7 +79,7 @@ The safe integration point is:
 4. Parse a structured response into `PlannerDecision`.
 5. Let Python validate action ID and params against `ActionRegistry`.
 
-This repository does not currently implement live LLM calls, an OpenRouter client, prompt templates, network policy, JSON schemas, or planner-boundary action requests. When added, remote LLM access must use OpenRouter with `OPENROUTER_API_KEY` and must not contact any other LLM service.
+This repository does not currently implement live LLM calls, an OpenRouter client, prompt templates, network policy, JSON schemas, or benchmark-controller migration to planner-boundary requests. When added, remote LLM access must use OpenRouter with `OPENROUTER_API_KEY` and must not contact any other LLM service.
 
 ## Hard Boundary
 

@@ -23,7 +23,7 @@
 - Feature artifacts: `src/fpl26_agent/features/artifacts/`
   Owns the feature artifact manifest facade and production extraction-result payload assembly. The extractor still orchestrates stages and delegates artifact payload construction here.
 - Planner boundary: `src/fpl26_agent/planner_boundary/`
-  Provides feature-only Python request/response objects, a dispatcher, and a feature gateway over `FeatureProvider`. It does not execute actions or translate physopt requests.
+  Provides Python request/response objects, a dispatcher, a feature gateway over `FeatureProvider`, and an action gateway that translates boundary-safe physopt proposals into validated `PlannedAction` objects. It does not execute actions.
 - Validation: `src/fpl26_agent/validation/`
   Owns checkpoint lifecycle, fast gate, promotion gate, logical equivalence, recipe certificates, and rollback behavior.
 - History and artifacts: `src/fpl26_agent/history/`
@@ -36,8 +36,8 @@ The primary runtime loop is `fpl26_agent.runtime.loop.run_optimizer_loop(...)`.
 1. Build a `RunContext`.
 2. Initialize the official checkpoint.
 3. Load Vivado and RapidWright through `ToolStateTracker`.
-4. Measure the current best design with `measure_current_best(...)`, which delegates through `MeasurementProvider`.
-5. Build a `PlanningRequest`.
+4. Measure the current best design through `MeasurementProvider`.
+5. Build a `PlanningRequest` with compact provider-backed planning context plus legacy snapshot compatibility data.
 6. Ask an `ActionPlanner` for a `PlannerDecision`.
 7. Validate the selected action and params through `ActionRegistry`.
 8. Prepare and execute the registered action object.
@@ -46,7 +46,7 @@ The primary runtime loop is `fpl26_agent.runtime.loop.run_optimizer_loop(...)`.
 11. Remeasure after promotion.
 12. Return a `RuntimeRunResult` and write benchmark artifacts when run through the benchmark harness.
 
-`FeatureProvider` and `MeasurementProvider` are compatibility layers over the existing production extraction path. Runtime-loop migration to request planning context through these providers is deferred, so runtime control flow, action execution, promotion/rejection, and rollback authority remain in `runtime.loop`.
+`FeatureProvider` and `MeasurementProvider` are compatibility layers over the existing production extraction path. The runtime loop uses them for measurement and compact planner-facing context, while runtime control flow, action execution, promotion/rejection, rollback, and remeasurement authority remain in `runtime.loop`. Provider cache identity is derived from `CheckpointLifecycle` through `FeatureDesignState`; previous attempts are overlaid on planner-facing views and do not participate in expensive design-feature cache keys. Promotion changes lifecycle generation/checkpoint identity and naturally causes a cache miss for the new design.
 
 ## Authority Boundaries
 
@@ -58,7 +58,9 @@ The promotion gate is the only path that may make a candidate durable as the off
 
 The implemented runtime planner seam is `planning.ActionPlanner`. Planners receive a `PlanningRequest` containing the feature snapshot or compact summaries, metrics, previous attempts, remaining budget, and executable action specs. They return a schema-checked `PlannerDecision`.
 
-The `planner_boundary` package currently supports feature requests only through `PlannerBoundaryDispatcher` and `FeatureGateway`. It has no action execution path and no boundary physopt translation yet. No planner may emit arbitrary Tcl, arbitrary RapidWright edits, generated path-group Tcl, or free-form ECO plans. All tool mutation must flow through registered action objects and deterministic recipes.
+The `planner_boundary` package supports compact feature requests through `FeatureGateway` and boundary-safe physopt proposals through `ActionGateway`. Physopt boundary callers may choose a registered executable physopt action and a target mode of `global`, `most_critical_group`, or explicit generated group IDs. They may not supply raw Tcl, generated Tcl, arbitrary Vivado path-group names, direct recipe params, checkpoint paths, or schema-bypass action params.
+
+The boundary stops at a validated `PlannedAction`. Runtime action validation, preparation, tool-state checks, execution, candidate handling, promotion/rejection, rollback, and remeasurement remain owned by `runtime.loop`.
 
 ## Java/RapidWright Worker
 

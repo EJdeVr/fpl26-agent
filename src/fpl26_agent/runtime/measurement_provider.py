@@ -1,26 +1,20 @@
 from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
-from copy import deepcopy
-from dataclasses import dataclass, is_dataclass, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
-from types import SimpleNamespace
 from typing import Any
 
 from fpl26_agent.config import FeatureExtractionConfig, PolicyThresholds
 from fpl26_agent.feature_extraction_limits import validate_feature_extraction_limit
-from fpl26_agent.features import contracts
 from fpl26_agent.features.core.cache import FeatureStageCache
 from fpl26_agent.features.core.design_state import FeatureDesignState
 from fpl26_agent.features.core.provider import FeatureProvider
 from fpl26_agent.features.extraction import (
     FEATURE_EVIDENCE_PRODUCER,
-    EvidenceFeatureSnapshot,
     FeatureEvidenceExtractionConfig,
     FeatureEvidenceExtractionResult,
-    final_feature_matrix_from_snapshot,
 )
-from fpl26_agent.features.global_context import _previous_attempts_payload
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
 from fpl26_agent.runtime.measurement import (
@@ -68,11 +62,9 @@ class MeasurementProvider:
         *,
         previous_attempts: Sequence[Mapping[str, Any]] = (),
     ) -> CurrentMeasurement:
-        design_result = self.get_feature_provider().get_full_production_result()
-        feature_result = _overlay_previous_attempts(
-            design_result,
-            previous_attempts=previous_attempts,
-        )
+        feature_provider = self.get_feature_provider()
+        feature_provider.set_attempt_overlay(previous_attempts)
+        feature_result = feature_provider.get_full_production_result()
         metrics = _contest_metrics_from_feature_snapshot(
             feature_result.feature_snapshot,
             contest_clock=self.contest_clock,
@@ -128,6 +120,12 @@ class MeasurementProvider:
             )
         return self.feature_provider
 
+    def record_attempt_overlay(self, previous_attempt_record: Mapping[str, Any]) -> None:
+        self.get_feature_provider().record_attempt_overlay(previous_attempt_record)
+
+    def refresh_design_state(self) -> None:
+        self.get_feature_provider().refresh_design_state()
+
 
 def _resolve_feature_evidence_config(
     *,
@@ -165,63 +163,6 @@ def _resolve_feature_evidence_config(
             f"critical_path_count {path_count}"
         )
     return feature_evidence_config
-
-
-def _overlay_previous_attempts(
-    feature_result: Any,
-    *,
-    previous_attempts: Sequence[Mapping[str, Any]],
-) -> Any:
-    if not previous_attempts:
-        return feature_result
-    overlay_snapshot = _snapshot_with_previous_attempts(
-        feature_result.feature_snapshot,
-        previous_attempts=previous_attempts,
-    )
-    overlay_artifacts = _artifacts_with_overlay(
-        feature_result.artifacts,
-        overlay_snapshot=overlay_snapshot,
-    )
-    if is_dataclass(feature_result) and not isinstance(feature_result, type):
-        return replace(
-            feature_result,
-            feature_snapshot=overlay_snapshot,
-            artifacts=overlay_artifacts,
-        )
-    if isinstance(feature_result, SimpleNamespace):
-        values = vars(feature_result).copy()
-        values["feature_snapshot"] = overlay_snapshot
-        values["artifacts"] = overlay_artifacts
-        return SimpleNamespace(**values)
-    raise TypeError("feature_result must be a dataclass instance or SimpleNamespace")
-
-
-def _snapshot_with_previous_attempts(
-    feature_snapshot: EvidenceFeatureSnapshot,
-    *,
-    previous_attempts: Sequence[Mapping[str, Any]],
-) -> EvidenceFeatureSnapshot:
-    global_context = deepcopy(feature_snapshot.global_context)
-    global_context["previous_attempts"] = _previous_attempts_payload(previous_attempts)
-    return replace(feature_snapshot, global_context=global_context)
-
-
-def _artifacts_with_overlay(
-    artifacts: Mapping[str, Any],
-    *,
-    overlay_snapshot: EvidenceFeatureSnapshot,
-) -> dict[str, Any]:
-    overlay_artifacts = deepcopy(dict(artifacts))
-    overlay_artifacts[contracts.GLOBAL_CONTEXT_ARTIFACT] = deepcopy(
-        overlay_snapshot.global_context
-    )
-    overlay_artifacts[contracts.FINAL_FEATURE_MATRIX_ARTIFACT] = (
-        final_feature_matrix_from_snapshot(overlay_snapshot)
-    )
-    overlay_artifacts[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT] = (
-        overlay_snapshot.to_dict()
-    )
-    return overlay_artifacts
 
 
 def _worker_features(

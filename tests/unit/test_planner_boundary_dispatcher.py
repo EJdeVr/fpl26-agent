@@ -4,15 +4,20 @@ from dataclasses import dataclass
 import inspect
 from typing import Any
 
+from fpl26_agent.actions.registry import build_default_action_registry
 from fpl26_agent.planner_boundary import (
+    ActionGateway,
+    BoundaryPhysoptRequest,
     FeatureGateway,
     GetGlobalFeatures,
     GetOverlapFeatures,
     GetPathGroupFeatures,
     GetRuntimeScope,
     ListPathGroups,
+    PhysoptTarget,
     PlannerBoundaryDispatcher,
 )
+import fpl26_agent.planner_boundary.action_gateway as action_gateway_module
 import fpl26_agent.planner_boundary.dispatcher as dispatcher_module
 import fpl26_agent.planner_boundary.feature_gateway as feature_gateway_module
 from fpl26_agent.planning import (
@@ -63,16 +68,53 @@ def test_dispatcher_returns_structured_error_for_unknown_request() -> None:
     assert payload["errors"][0]["message"].startswith("unsupported")
 
 
-def test_phase12_boundary_modules_do_not_import_action_execution_objects() -> None:
+def test_dispatcher_routes_physopt_requests_to_action_gateway() -> None:
+    provider = RecordingProvider()
+    dispatcher = PlannerBoundaryDispatcher(
+        FeatureGateway(provider),
+        actions=ActionGateway(
+            feature_provider=provider,
+            action_registry=build_default_action_registry(),
+        ),
+    )
+
+    response = dispatcher.handle(
+        BoundaryPhysoptRequest(
+            action_id="physopt.runtime",
+            target=PhysoptTarget(mode="groups", group_ids=("PG_AUTO_0",)),
+        )
+    )
+
+    assert response.ok is True
+    assert response.kind == "planned_action"
+    assert response.planned_action is not None
+    assert response.planned_action.params["target_path_group_ids"] == ["PG_AUTO_0"]
+
+
+def test_dispatcher_reports_missing_action_gateway_for_action_requests() -> None:
+    response = PlannerBoundaryDispatcher(FeatureGateway(RecordingProvider())).handle(
+        BoundaryPhysoptRequest(
+            action_id="physopt.runtime",
+            target=PhysoptTarget(mode="global"),
+        )
+    )
+
+    assert response.ok is False
+    assert response.errors[0].code == "action_gateway_unavailable"
+
+
+def test_boundary_modules_do_not_import_runtime_execution_or_tool_sessions() -> None:
     source = (
         inspect.getsource(dispatcher_module)
         + inspect.getsource(feature_gateway_module)
+        + inspect.getsource(action_gateway_module)
     )
 
-    assert "ActionRegistry" not in source
-    assert "PlannedAction" not in source
     assert "ActionExecution" not in source
-    assert "physopt" not in source.lower()
+    assert "VivadoSession" not in source
+    assert "RapidWright" not in source
+    assert "run_optimizer_loop" not in source
+    assert "execute(" not in source
 
 
 def test_existing_planning_compatibility_classes_still_behave() -> None:

@@ -45,3 +45,15 @@ The Phase 11 prompt repeats the manifest-plus-CLI feature-only benchmark example
 ## Phase 12 planner-boundary benchmark command
 
 The Phase 12 prompt repeats manifest-plus-CLI examples for one-DCP feature-only and scripted physopt dry-run smokes. As documented for Phases 10 and 11, the current example manifest owns benchmark and scenario selections and would run its broader list instead of the requested single scenario. Phase 12 benchmark smokes therefore used direct CLI selection without `--manifest`: one dry-run `feature_extraction`, one dry-run `physopt.runtime`, and one real one-DCP `feature_extraction`. This changed only verification command selection; production benchmark control flow was not changed.
+
+## Phase 13 action-gateway benchmark command
+
+The Phase 13 prompt repeats manifest-plus-CLI examples for one-DCP physopt and feature-only smokes. The current example manifest still owns benchmark and scenario selections, so Phase 13 verification uses direct CLI selection without `--manifest` to run exactly one dry-run `physopt.runtime`, one dry-run `feature_extraction`, and one real one-DCP `physopt.runtime`. This changes only verification command selection; production benchmark control flow is unchanged.
+
+## Phase 14 runtime-loop benchmark command
+
+The Phase 14 prompt repeats the same manifest-plus-CLI examples for one-DCP runtime-loop smokes. The current example manifest still owns benchmark and scenario selections, so Phase 14 verification uses direct CLI selection without `--manifest` to run exactly one dry-run `physopt.runtime`, one dry-run `feature_extraction`, and one real one-DCP `physopt.runtime`. This changes only verification command selection; production benchmark control flow is unchanged.
+
+## Phase 15 cache-reuse benchmark command
+
+The Phase 15 prompt repeats the same manifest-plus-CLI examples for one-DCP runtime-loop smokes. The current example manifest still owns benchmark and scenario selections, so Phase 15 verification uses direct CLI selection without `--manifest` to run exactly one dry-run `physopt.runtime`, one dry-run `feature_extraction`, and one real one-DCP `physopt.runtime`. This changes only verification command selection; production benchmark control flow is unchanged.

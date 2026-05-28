@@ -43,6 +43,7 @@ class FeatureViewResponse:
     overlap_pairs: tuple[Mapping[str, Any], ...] = ()
     overlap_summary: Mapping[str, Any] | None = None
     runtime_scope: Mapping[str, Any] | None = None
+    previous_attempts: tuple[Mapping[str, Any], ...] = ()
 
     def to_dict(self) -> dict[str, Any]:
         payload: dict[str, Any] = {"schema_version": self.schema_version}
@@ -62,6 +63,10 @@ class FeatureViewResponse:
             payload["overlap_summary"] = dict(self.overlap_summary)
         if self.runtime_scope is not None:
             payload["runtime_scope"] = dict(self.runtime_scope)
+        if self.previous_attempts:
+            payload["previous_attempts"] = [
+                dict(attempt) for attempt in self.previous_attempts
+            ]
         return payload
 
 
@@ -100,4 +105,3 @@ def build_planning_context_view(
             else None
         ),
     )
-
