@@ -26,8 +26,6 @@ import java.util.Set;
 public final class CandidateGroupFeatureService {
     private static final String MAPPING_SCHEMA_VERSION = "rapidwright_mapping_report_v1";
     private static final String ENRICHMENT_SCHEMA_VERSION = "rapidwright_enrichment_v1";
-    private static final String GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT =
-        "exact_startpoint_to_endpoint";
     private static final String GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER =
         "critical_path_branch_cluster";
     private static final String GROUP_KIND_EXACT_SEED_BOUNDARY = "exact_seed_boundary";
@@ -357,10 +355,7 @@ public final class CandidateGroupFeatureService {
         String groupKind = JsonSupport.optionalStringField(groupJson, "group_kind");
         String selectorJson = JsonSupport.optionalObjectField(groupJson, "selector");
         if (!selectorJson.isEmpty()) {
-            String selectorGroupKind = validateSelector(selectorJson, groupKind);
-            if (groupKind.isEmpty()) {
-                groupKind = selectorGroupKind;
-            }
+            throw new IllegalArgumentException("candidate group selector is no longer supported");
         }
         if (!isSupportedGroupKind(groupKind)) {
             throw new IllegalArgumentException("Unsupported candidate group_kind: " + groupKind);
@@ -406,26 +401,8 @@ public final class CandidateGroupFeatureService {
         );
     }
 
-    private static String validateSelector(String selectorJson, String topLevelGroupKind) {
-        String groupKind = JsonSupport.requiredStringField(selectorJson, "group_kind");
-        if (!topLevelGroupKind.isEmpty() && !topLevelGroupKind.equals(groupKind)) {
-            throw new IllegalArgumentException("candidate group_kind mismatch");
-        }
-        if (!isSupportedGroupKind(groupKind)) {
-            throw new IllegalArgumentException("Unsupported candidate selector group_kind: " + groupKind);
-        }
-        if (GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT.equals(groupKind)) {
-            List<String> throughDataPins = JsonSupport.stringArrayField(selectorJson, "through_data_pins");
-            if (!throughDataPins.isEmpty()) {
-                throw new IllegalArgumentException("Candidate selector through_data_pins must be empty");
-            }
-        }
-        return groupKind;
-    }
-
     private static boolean isSupportedGroupKind(String groupKind) {
-        return GROUP_KIND_EXACT_STARTPOINT_TO_ENDPOINT.equals(groupKind)
-            || GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER.equals(groupKind)
+        return GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER.equals(groupKind)
             || GROUP_KIND_EXACT_SEED_BOUNDARY.equals(groupKind);
     }
 

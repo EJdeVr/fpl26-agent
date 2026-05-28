@@ -237,7 +237,7 @@ def _physopt_params_schema(directive_spec: PhysoptDirectiveSpec) -> dict[str, An
                 "uniqueItems": True,
                 "items": {
                     "type": "string",
-                    "pattern": "^pg_[0-9a-f]{10}([0-9a-f]{2})?$",
+                    "pattern": "^(pg_[0-9a-f]{10}([0-9a-f]{2})?|PG_AUTO_[0-9]+)$",
                 },
             },
             "vivado_path_groups": {

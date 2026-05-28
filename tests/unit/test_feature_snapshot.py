@@ -24,7 +24,7 @@ class FeatureSnapshotTests(unittest.TestCase):
         candidate_snapshot = serialized["candidate_path_group_snapshot"]
         self.assertEqual(
             candidate_snapshot["schema_version"],
-            "llm_physopt_candidate_path_group_snapshot_v2",
+            "llm_physopt_candidate_path_group_snapshot_v3",
         )
         group = candidate_snapshot["candidate_path_groups"][0]
         self.assertEqual(group["generated_vivado_path_group_name"], group["candidate_group_id"])

@@ -37,12 +37,6 @@ feature_extraction:
   high_fanout_min: 100
   nworst: 16
   top_k_candidate_groups: 6
-  selector_validation:
-    max_paths: 32
-    nworst: 32
-  path_group_validation:
-    max_paths: 24
-    nworst: 24
   timing_path_object_export:
     max_ordered_pins: 4096
     max_ordered_cells: 4096

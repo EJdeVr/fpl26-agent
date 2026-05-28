@@ -1760,7 +1760,7 @@ public final class DetourMoveService {
             requireSchema(
                 candidateSnapshot,
                 "schema_version",
-                "llm_physopt_candidate_path_group_snapshot_v2"
+                "llm_physopt_candidate_path_group_snapshot_v3"
             );
             List<Map<String, Object>> candidateGroups =
                 requiredEvidenceObjectList(candidateSnapshot, "candidate_path_groups");

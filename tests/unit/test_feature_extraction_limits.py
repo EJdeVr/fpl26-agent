@@ -10,16 +10,10 @@ from fpl26_agent.features.extraction import (
     _coerce_config,
     _validate_evidence_bundle,
 )
-from fpl26_agent.features.vivado_path_groups import (
-    VivadoPathGroupValidationError,
-    validate_vivado_path_groups,
-)
 from fpl26_agent.features.vivado_timing import (
-    SelectorValidationError,
     VivadoTimingExportError,
     export_path_group_seed_pool,
     export_vivado_critical_paths,
-    validate_candidate_selectors,
 )
 from tests.evidence_fixtures import candidate_path_group_snapshot, global_context
 from tools.feature_extraction.feature_extraction_benchmark import (
@@ -183,8 +177,6 @@ class FeatureExtractionLimitTests(unittest.TestCase):
         _validate_evidence_bundle(context, snapshot)
 
         limits = context["analysis_scope"]["feature_extraction_limits"]["limits"]
-        self.assertEqual(limits["selector_validation_max_paths"]["effective"], 64)
-        self.assertEqual(limits["path_group_validation_nworst"]["hard_max"], 64)
         self.assertEqual(limits["timing_path_max_ordered_cells"]["effective"], 4096)
         self.assertEqual(
             limits["rw_route_branch_candidate_evaluation_limit"]["effective"],
@@ -200,37 +192,12 @@ class FeatureExtractionLimitTests(unittest.TestCase):
 
     def test_vivado_helpers_reject_oversized_limits_before_running_tcl(self) -> None:
         session = _FailIfRunTclSession()
-        snapshot = candidate_path_group_snapshot()
 
         with self.assertRaisesRegex(VivadoTimingExportError, "max_paths requested value"):
             export_vivado_critical_paths(
                 session,
                 "clk_fpl26contest",
                 max_paths=feature_extraction_limit_hard_max("max_paths") + 1,
-            )
-        with self.assertRaisesRegex(
-            SelectorValidationError,
-            "selector_validation_max_paths requested value",
-        ):
-            validate_candidate_selectors(
-                session,
-                snapshot,
-                max_paths=feature_extraction_limit_hard_max(
-                    "selector_validation_max_paths"
-                )
-                + 1,
-            )
-        with self.assertRaisesRegex(
-            VivadoPathGroupValidationError,
-            "path_group_validation_max_paths requested value",
-        ):
-            validate_vivado_path_groups(
-                session,
-                snapshot,
-                max_paths=feature_extraction_limit_hard_max(
-                    "path_group_validation_max_paths"
-                )
-                + 1,
             )
         with self.assertRaisesRegex(
             VivadoTimingExportError,

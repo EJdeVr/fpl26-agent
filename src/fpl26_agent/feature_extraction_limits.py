@@ -40,26 +40,6 @@ _LIMIT_SPECS: dict[str, FeatureExtractionLimitSpec] = {
         hard_max=8,
         purpose="Candidate path groups emitted for validation and enrichment",
     ),
-    "selector_validation_max_paths": FeatureExtractionLimitSpec(
-        policy_name="selector_validation_max_paths",
-        hard_max=64,
-        purpose="Per-selector Vivado setup validation path count",
-    ),
-    "selector_validation_nworst": FeatureExtractionLimitSpec(
-        policy_name="selector_validation_nworst",
-        hard_max=64,
-        purpose="Per-selector Vivado validation nworst breadth",
-    ),
-    "path_group_validation_max_paths": FeatureExtractionLimitSpec(
-        policy_name="path_group_validation_max_paths",
-        hard_max=64,
-        purpose="Per-generated-path-group Vivado report_timing path count",
-    ),
-    "path_group_validation_nworst": FeatureExtractionLimitSpec(
-        policy_name="path_group_validation_nworst",
-        hard_max=64,
-        purpose="Per-generated-path-group Vivado report_timing nworst breadth",
-    ),
     "critical_path_count": FeatureExtractionLimitSpec(
         policy_name="critical_path_count",
         hard_max=512,
@@ -248,10 +228,6 @@ _METADATA_POLICY_NAMES: dict[str, str] = {
     "max_paths": "max_paths",
     "nworst": "nworst",
     "top_k_candidate_groups": "top_k_candidate_groups",
-    "selector_validation_max_paths": "selector_validation_max_paths",
-    "selector_validation_nworst": "selector_validation_nworst",
-    "path_group_validation_max_paths": "path_group_validation_max_paths",
-    "path_group_validation_nworst": "path_group_validation_nworst",
     "runtime_critical_path_count": "critical_path_count",
     "path_group_seed_pool_size": "path_group_seed_pool_size",
     "path_group_seed_pool_nworst": "path_group_seed_pool_nworst",

@@ -13,10 +13,7 @@ from fpl26_agent.features.vivado_timing import (
 from fpl26_agent.metrics.hold_pulse import HoldPulseResult
 from fpl26_agent.metrics.route_status import FastGateResult
 from fpl26_agent.main import run_optimizer
-from tests.evidence_fixtures import (
-    evidence_feature_snapshot_object,
-    path_group_validation_export,
-)
+from tests.evidence_fixtures import evidence_feature_snapshot_object
 
 
 FIXTURES = Path(__file__).parent / "fixtures"
@@ -197,7 +194,6 @@ def fake_extract_feature_evidence(**kwargs):
         },
         vivado_critical_path_export=vivado_export,
         operation_log=[{"operation": "fake_extract_feature_evidence"}],
-        path_group_validation_export=path_group_validation_export(),
     )
 
 

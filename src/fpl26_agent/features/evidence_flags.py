@@ -23,7 +23,6 @@ HIGH_FANOUT_BRANCH_PRESENT = "high_fanout_branch_present"
 LOGIC_DEPTH_EXTREME_RELATIVE_TO_SAMPLE = (
     "logic_depth_extreme_relative_to_sample"
 )
-HOLD_MARGIN_AVAILABLE_FOR_SELECTOR = "hold_margin_available_for_selector"
 
 EVIDENCE_FLAG_NAMES = (
     ROUTE_DOMINATED_BY_DELAY_SPLIT,
@@ -31,7 +30,6 @@ EVIDENCE_FLAG_NAMES = (
     CONGESTION_OVERLAP_PRESENT,
     HIGH_FANOUT_BRANCH_PRESENT,
     LOGIC_DEPTH_EXTREME_RELATIVE_TO_SAMPLE,
-    HOLD_MARGIN_AVAILABLE_FOR_SELECTOR,
 )
 
 _STATUS_COMPUTED = "computed"
@@ -52,7 +50,6 @@ class EvidenceFlagConfig:
     route_pip_count_min: int = 1
     high_fanout_min: int = 64
     logic_level_delta: float = 2.0
-    hold_slack_min_ns: float = 0.0
     diagnostic_trigger_sample_limit: int = 8
 
     def __post_init__(self) -> None:
@@ -68,7 +65,6 @@ class EvidenceFlagConfig:
         _validate_non_negative_int(self.route_pip_count_min, "route_pip_count_min")
         _validate_non_negative_int(self.high_fanout_min, "high_fanout_min")
         _validate_non_negative_number(self.logic_level_delta, "logic_level_delta")
-        _validate_finite_number(self.hold_slack_min_ns, "hold_slack_min_ns")
         _validate_positive_int(
             self.diagnostic_trigger_sample_limit,
             "diagnostic_trigger_sample_limit",
@@ -84,7 +80,6 @@ class EvidenceFlagConfig:
             "route_pip_count_min": int(self.route_pip_count_min),
             "high_fanout_min": int(self.high_fanout_min),
             "logic_level_delta": float(self.logic_level_delta),
-            "hold_slack_min_ns": float(self.hold_slack_min_ns),
             "diagnostic_trigger_sample_limit": int(self.diagnostic_trigger_sample_limit),
         }
 
@@ -144,14 +139,6 @@ def add_derived_evidence_flags(
             ),
             LOGIC_DEPTH_EXTREME_RELATIVE_TO_SAMPLE: (
                 _evaluate_logic_depth_extreme_relative_to_sample(
-                    group,
-                    global_payload,
-                    flag_config,
-                    group_index=index,
-                )
-            ),
-            HOLD_MARGIN_AVAILABLE_FOR_SELECTOR: (
-                _evaluate_hold_margin_available_for_selector(
                     group,
                     global_payload,
                     flag_config,
@@ -725,74 +712,6 @@ def _evaluate_logic_depth_extreme_relative_to_sample(
     )
 
 
-def _evaluate_hold_margin_available_for_selector(
-    group: Mapping[str, Any],
-    global_context: Mapping[str, Any],
-    config: EvidenceFlagConfig,
-    *,
-    group_index: int,
-) -> dict[str, Any]:
-    prefix = f"candidate_path_groups[{group_index}]"
-    evidence_paths = [
-        f"{prefix}.timing.hold_slack_ns_for_selector.collected",
-        f"{prefix}.timing.hold_slack_ns_for_selector.min",
-    ]
-    missing_sources: list[str] = []
-    collected = _optional_nested_bool(
-        group,
-        ("timing", "hold_slack_ns_for_selector", "collected"),
-        evidence_paths[0],
-        missing_sources,
-    )
-    hold_min = _optional_nested_number(
-        group,
-        ("timing", "hold_slack_ns_for_selector", "min"),
-        evidence_paths[1],
-        missing_sources,
-    )
-    baseline_hold = _global_baseline_hold(global_context)
-    if baseline_hold:
-        evidence_paths.extend(baseline_hold["evidence_paths"])
-
-    if collected is not True or hold_min is None:
-        return _flag_diagnostic(
-            value=False,
-            status=_STATUS_SOURCE_UNAVAILABLE,
-            rule=(
-                "selector-specific hold slack must be collected and have a "
-                "finite minimum value"
-            ),
-            evidence_paths=evidence_paths,
-            thresholds={
-                "hold_slack_min_ns": config.hold_slack_min_ns,
-            },
-            trigger={
-                "selector_hold_collected": collected,
-                "global_hold_supporting_context": baseline_hold.get("values", {}),
-            },
-            missing_sources=missing_sources,
-        )
-    value = hold_min >= config.hold_slack_min_ns
-    return _flag_diagnostic(
-        value=value,
-        status=_STATUS_COMPUTED,
-        rule=(
-            "timing.hold_slack_ns_for_selector.collected is true and "
-            "timing.hold_slack_ns_for_selector.min >= configured margin"
-        ),
-        evidence_paths=evidence_paths,
-        thresholds={
-            "hold_slack_min_ns": config.hold_slack_min_ns,
-        },
-        trigger={
-            "selector_hold_slack_min_ns": hold_min,
-            "selector_hold_collected": collected,
-            "global_hold_supporting_context": baseline_hold.get("values", {}),
-            "threshold_met": value,
-        },
-    )
-
-
 def _net_delay_sample_reference(
     global_context: Mapping[str, Any],
     missing_sources: list[str],
@@ -995,24 +914,6 @@ def _rapidwright_pressure_triggers(
     return triggers
 
 
-def _global_baseline_hold(global_context: Mapping[str, Any]) -> dict[str, Any]:
-    values: dict[str, Any] = {}
-    evidence_paths: list[str] = []
-    for field in ("whs_ns", "ths_ns", "num_failing_endpoints"):
-        path = f"global_context.baseline_timing.hold.{field}"
-        value = _nested_value(global_context, ("baseline_timing", "hold", field))
-        if value is _MISSING:
-            continue
-        if field == "num_failing_endpoints":
-            if isinstance(value, int) and not isinstance(value, bool):
-                values[field] = value
-                evidence_paths.append(path)
-            continue
-        values[field] = _finite_number(value, path)
-        evidence_paths.append(path)
-    return {"values": values, "evidence_paths": evidence_paths}
-
-
 def _branch_trigger(
     *,
     branch: Mapping[str, Any],
@@ -1127,9 +1028,12 @@ def _coerce_config(
             config.get("logic_level_delta", defaults.logic_level_delta),
             "config.logic_level_delta",
         ),
-        hold_slack_min_ns=_finite_number(
-            config.get("hold_slack_min_ns", defaults.hold_slack_min_ns),
-            "config.hold_slack_min_ns",
+        diagnostic_trigger_sample_limit=_finite_int(
+            config.get(
+                "diagnostic_trigger_sample_limit",
+                defaults.diagnostic_trigger_sample_limit,
+            ),
+            "config.diagnostic_trigger_sample_limit",
         ),
     )
 

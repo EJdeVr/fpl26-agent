@@ -6,7 +6,6 @@ from pathlib import Path
 from typing import Any
 
 from fpl26_agent.features.contracts import CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION
-from fpl26_agent.features.rapidwright_mapping import build_candidate_group_mapping_payload
 from fpl26_agent.features.vivado_timing import VivadoCriticalPathExport
 from fpl26_agent.sessions.vivado_session import VivadoSession, tcl_word
 from fpl26_agent.types import CheckpointIdentity
@@ -31,23 +30,7 @@ def collect_candidate_group_blockers(
     candidate_path_group_snapshot: Mapping[str, Any],
     vivado_path_export: VivadoCriticalPathExport | Mapping[str, Any],
 ) -> dict[str, Any]:
-    payload = build_candidate_group_mapping_payload(
-        checkpoint=checkpoint,
-        candidate_path_group_snapshot=candidate_path_group_snapshot,
-        vivado_path_export=vivado_path_export,
-        mapping_only=True,
-    )
-    group_specs = [
-        {
-            "candidate_group_id": str(group["candidate_group_id"]),
-            "generated_vivado_path_group_name": str(
-                group["generated_vivado_path_group_name"]
-            ),
-            "ordered_cells": list(group.get("ordered_cells", [])),
-            "ordered_nets": list(group.get("ordered_nets", [])),
-        }
-        for group in payload["candidate_groups"]
-    ]
+    group_specs = _predicate_group_specs(candidate_path_group_snapshot)
     tcl_path = Path(vivado_session.project_root) / "tcl" / "feature_extraction.tcl"
     script = "\n".join(
         [
@@ -65,6 +48,38 @@ def collect_candidate_group_blockers(
         candidate_path_group_snapshot=candidate_path_group_snapshot,
     )
     return report
+
+
+def _predicate_group_specs(
+    candidate_path_group_snapshot: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    groups = _candidate_groups(candidate_path_group_snapshot)
+    if not groups:
+        return []
+    predicate_specs: list[dict[str, Any]] = []
+    for index, group in enumerate(groups):
+        group_kind = group.get("group_kind")
+        if group_kind not in {"critical_path_branch_cluster", "exact_seed_boundary"}:
+            raise VivadoBlockerError(
+                "candidate_path_groups must use generated path-group kinds"
+            )
+        candidate_group_id = _non_empty_string(
+            group.get("candidate_group_id"),
+            f"candidate_path_groups[{index}].candidate_group_id",
+        )
+        generated_name = _non_empty_string(
+            group.get("generated_vivado_path_group_name"),
+            f"candidate_path_groups[{index}].generated_vivado_path_group_name",
+        )
+        predicate_specs.append(
+            {
+                "candidate_group_id": candidate_group_id,
+                "generated_vivado_path_group_name": generated_name,
+                "ordered_cells": _string_list_or_empty(group.get("ordered_cells")),
+                "ordered_nets": _string_list_or_empty(group.get("ordered_nets")),
+            }
+        )
+    return predicate_specs
 
 
 def apply_vivado_blockers_to_snapshot(
@@ -441,6 +456,12 @@ def _non_empty_string(value: Any, field: str) -> str:
     if not isinstance(value, str) or not value.strip():
         raise VivadoBlockerError(f"{field} must be a non-empty string")
     return value.strip()
+
+
+def _string_list_or_empty(value: Any) -> list[str]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        return []
+    return [str(item) for item in value if isinstance(item, str) and item.strip()]
 
 
 def _non_negative_int(value: Any, field: str) -> int:

@@ -3,11 +3,6 @@ from __future__ import annotations
 from copy import deepcopy
 from typing import Any
 
-from fpl26_agent.features.contracts import (
-    CandidatePathSelector,
-    candidate_group_id_for_selector,
-    canonical_selector_sha256_prefix,
-)
 from fpl26_agent.features.extraction import EvidenceFeatureSnapshot
 
 
@@ -17,89 +12,122 @@ FLAG_NAMES = (
     "congestion_overlap_present",
     "high_fanout_branch_present",
     "logic_depth_extreme_relative_to_sample",
-    "hold_margin_available_for_selector",
 )
 
 
-def selector() -> CandidatePathSelector:
-    return CandidatePathSelector(
-        target_clock="clk_fpl26contest",
-        group_kind="exact_startpoint_to_endpoint",
-        timing_startpoint_pin="top/src_reg/C",
-        first_data_source_pin="top/src_reg/Q",
-        through_data_pins=(),
-        timing_endpoint_pins=("top/dst_reg/D",),
-        selector_policy="setup_same_clock_exact_pins",
-    )
-
-
-def selector_payload() -> dict[str, Any]:
-    item = selector()
-    payload = item.to_canonical_dict()
-    payload["first_data_source_pin"] = item.first_data_source_pin
-    payload["canonical_selector_json_sha256_prefix"] = canonical_selector_sha256_prefix(item)
-    payload["generated_group_path_tcl"] = generated_group_path_tcl()
-    payload["validation"] = {
-        "collected": True,
-        "status": "validated",
-        "queried_path_count": 1,
-    }
-    payload["path_group_validation"] = {
-        "status": "ok",
-        "created": True,
-        "report_timing_group_succeeded": True,
-        "report_timing_path_count": 1,
-        "cleanup_succeeded": True,
-        "actual_group_path_from_pin": "top/src_reg/C",
-        "generated_group_path_tcl": generated_group_path_tcl(),
-    }
-    return payload
-
-
-def generated_group_path_tcl() -> str:
-    group_id = candidate_group_id_for_selector(selector())
-    return (
-        f"group_path -name {group_id} "
-        "-from [fpl26_feature_resolve_exact_pin generated_group_path_pin top/src_reg/C] "
-        "-to [fpl26_feature_resolve_exact_pin generated_group_path_pin top/dst_reg/D]"
-    )
-
-
-def path_group_validation_export() -> dict[str, Any]:
-    group_id = candidate_group_id_for_selector(selector())
-    return {
-        "target_clock": "clk_fpl26contest",
-        "max_paths_requested": 20,
-        "nworst_requested": 20,
-        "groups": [
-            {
-                "candidate_group_id": group_id,
-                "generated_vivado_path_group_name": group_id,
-                "status": "ok",
-                "created": True,
-                "report_timing_group_succeeded": True,
-                "report_timing_path_count": 1,
-                "cleanup_succeeded": True,
-                "actual_group_path_from_pin": "top/src_reg/C",
-                "generated_group_path_tcl": generated_group_path_tcl(),
-            }
-        ],
-    }
-
-
 def candidate_group(**overrides: Any) -> dict[str, Any]:
-    item = selector()
-    group_id = candidate_group_id_for_selector(item)
+    group_id = "PG_AUTO_0"
+    generated_tcl = (
+        "set PG_AUTO_0_FROM [get_pins -quiet [list {top/src_reg/C}]]\n"
+        "set PG_AUTO_0_TO [get_pins -quiet [list {top/dst_reg/D}]]\n"
+        "set PG_AUTO_0_THROUGH [get_nets -quiet [list {top/net0}]]\n"
+        "group_path -name {PG_AUTO_0} \\\n"
+        "  -from    ${PG_AUTO_0_FROM} \\\n"
+        "  -through ${PG_AUTO_0_THROUGH} \\\n"
+        "  -to      ${PG_AUTO_0_TO}"
+    )
+    covered_path = {
+        "path_id": "seed_path_0001",
+        "rank": 1,
+        "path_rank": 1,
+        "slack": -0.1,
+        "slack_ns": -0.1,
+        "startpoint": "top/src_reg/C",
+        "endpoint": "top/dst_reg/D",
+        "timing_startpoint_pin": "top/src_reg/C",
+        "timing_endpoint_pin": "top/dst_reg/D",
+        "admission_reason": "seed_path",
+        "branch_overlap_status": "seed_path",
+        "emit_through_present": True,
+        "ordered_pins": ["top/src_reg/C", "top/src_reg/Q", "top/dst_reg/D"],
+        "ordered_cells": ["top/src_reg", "top/dst_reg"],
+        "ordered_nets": ["top/net0"],
+        "net_source_pins": ["top/src_reg/Q"],
+        "net_sink_pins": ["top/dst_reg/D"],
+        "evidence_limits": {},
+        "branch_extraction": {},
+    }
     group = {
         "candidate_group_id": group_id,
         "generated_vivado_path_group_name": group_id,
+        "group_name": group_id,
+        "group_kind": "critical_path_branch_cluster",
         "original_vivado_clock_group": "clk_fpl26contest",
         "current_rank": 1,
         "contains_current_absolute_worst_path": True,
-        "selector": selector_payload(),
+        "seed_path_id": "seed_path_0001",
+        "seed_rank": 1,
+        "seed_slack": -0.1,
+        "seed_startpoint": "top/src_reg/C",
+        "seed_endpoint": "top/dst_reg/D",
+        "covered_seed_path_ids": ["seed_path_0001"],
+        "covered_seed_count": 1,
+        "covered_seed_paths": [covered_path],
+        "from_set": ["top/src_reg/C"],
+        "to_set": ["top/dst_reg/D"],
+        "group_width": 1,
+        "max_group_width": 512,
+        "seed_pool_size": 500,
+        "seed_pool_nworst": 500,
+        "seed_pool_failing_path_count": 1,
+        "no_through_fallback": False,
+        "match_anchor": {
+            "anchor_kind": "pip",
+            "resource_names": ["INT_X0Y0/PIP_A"],
+            "net_name": "top/net0",
+            "source_pin": "top/src_reg/Q",
+            "sink_pin": "top/dst_reg/D",
+            "segment_index": 0,
+            "path_position_index": 0,
+        },
+        "match_anchor_kind": "pip",
+        "match_anchor_physical_resource_names": ["INT_X0Y0/PIP_A"],
+        "emit_through": {
+            "object_kind": "net",
+            "object_name": "top/net0",
+            "resolver_kind": "get_nets",
+            "resolver_status": "resolved",
+        },
+        "emit_through_object_kind": "net",
+        "emit_through_object_name": "top/net0",
+        "emit_through_resolver_kind": "get_nets",
+        "branch_extraction_source": "rapidwright_branch_anchor",
+        "branch_resolution_status_counts": {"same_branch": 1},
+        "branch_status_counts": {"resolved": 1},
+        "branch_unresolved_reason_counts": {},
+        "unknown_branch_count": 0,
+        "definite_different_branch_count": 0,
+        "evidence_source": "rapidwright_branch_anchor",
+        "object_fallback_evidence": False,
+        "classification_summary": {},
+        "admission_reason_counts": {"seed_path": 1},
+        "rejection_samples": [],
+        "generated_group_path_tcl": generated_tcl,
+        "generated_tcl_resolution": {
+            "group_name": group_id,
+            "group_kind": "critical_path_branch_cluster",
+            "status": "ok",
+            "no_through_fallback": False,
+            "from_count": 1,
+            "to_count": 1,
+            "through_count": 1,
+            "through_kind": "net",
+            "through_name": "top/net0",
+            "group_width": 1,
+            "max_group_width": 512,
+            "duplicate_predicate": False,
+        },
+        "representative_paths": [deepcopy(covered_path)],
+        "representative_path_count": 1,
+        "matching_path_count": 1,
+        "ordered_pins": ["top/src_reg/C", "top/src_reg/Q", "top/dst_reg/D"],
+        "ordered_cells": ["top/src_reg", "top/dst_reg"],
+        "ordered_nets": ["top/net0"],
+        "route_branch_observations": [],
         "timing": {
-            "source": "Vivado get_timing_paths",
+            "source": "Vivado failing seed pool",
             "path_count": 1,
+            "failing_path_count": 1,
             "worst_slack_ns": -0.1,
             "median_slack_ns": -0.1,
             "tns_ns": -0.1,
@@ -111,11 +139,6 @@ def candidate_group(**overrides: Any) -> dict[str, Any]:
             "logic_delay_percent": {"median": 17.1, "max": 17.1},
             "logic_levels": {"median": 4, "max": 4},
             "setup_clock_skew_ns": {"median": 0.0, "max_abs": 0.0},
-            "hold_slack_ns_for_selector": {
-                "source": "Vivado hold query with same selector",
-                "collected": True,
-                "min": 0.02,
-            },
         },
         "evidence_limits": {
             "source": "Vivado timing path export",
@@ -157,7 +180,7 @@ def candidate_group(**overrides: Any) -> dict[str, Any]:
                 },
             },
             "branch_extraction": {
-                "source": "Vivado timing path adjacent pin pairs",
+                "source": "RapidWright seed-path branch extraction",
                 "status": "complete",
                 "source_limited": False,
                 "paths_considered": 1,
@@ -405,7 +428,9 @@ def candidate_group(**overrides: Any) -> dict[str, Any]:
 def candidate_path_group_snapshot(**overrides: Any) -> dict[str, Any]:
     group = candidate_group()
     snapshot = {
-        "schema_version": "llm_physopt_candidate_path_group_snapshot_v2",
+        "schema_version": "llm_physopt_candidate_path_group_snapshot_v3",
+        "source": "failing_seed_path_group_creation",
+        "status": "ok",
         "iteration": 0,
         "target_clock": "clk_fpl26contest",
         "current_most_critical_group_id": group["candidate_group_id"],
@@ -417,6 +442,17 @@ def candidate_path_group_snapshot(**overrides: Any) -> dict[str, Any]:
                 "group and each other emitted candidate group."
             ),
             "relationships": [],
+        },
+        "path_group_creation": {
+            "source": "failing_seed_path_group_creation",
+            "status": "ok",
+            "requested_group_count": 5,
+            "generated_group_count": 1,
+            "max_group_width": 512,
+            "seed_pool_size": 500,
+            "seed_pool_nworst": 500,
+            "failing_seed_count": 1,
+            "failing_seed_path_ids": ["seed_path_0001"],
         },
     }
     snapshot.update(overrides)

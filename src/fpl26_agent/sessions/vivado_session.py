@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import queue
+import re
 import shutil
 import subprocess
 import threading
@@ -638,14 +639,14 @@ class VivadoSession:
         cleanup_commands = tuple(str(command) for command in cleanup_group_path_commands)
         _validate_physopt_options(options)
         _validate_path_group_names(path_groups)
-        if group_ids and path_groups != group_ids:
-            raise ValueError(
-                "path_group_names must match target_candidate_group_ids for generated groups"
-            )
+        if group_ids and len(path_groups) != len(group_ids):
+            raise ValueError("path_group_names must align with target group ids")
         if not group_ids and create_commands:
             raise ValueError("group_path_commands require target group ids")
         if not group_ids and cleanup_commands:
             raise ValueError("cleanup_group_path_commands require target group ids")
+        if group_ids and not path_groups:
+            raise ValueError("path_group_names are required for target group ids")
         if len(create_commands) != len(group_ids):
             raise ValueError("group_path_commands must align with target group ids")
         if len(cleanup_commands) != len(group_ids):
@@ -1303,18 +1304,22 @@ def _candidate_physopt_script(
         )
     before_local_lines: list[str] = []
     after_local_lines: list[str] = []
-    for group_id in target_candidate_group_ids:
+    for group_id, path_group_name in zip(
+        target_candidate_group_ids,
+        path_group_names if target_candidate_group_ids else (),
+        strict=True,
+    ):
         report_payload = local_reports.get(group_id)
         if not isinstance(report_payload, Mapping):
             raise ValueError(f"Missing local timing report paths for {group_id}")
         before_local_lines.append(
             "fpl26_candidate_physopt_emit_local_timing "
-            f"{{before}} {tcl_word(group_id)} "
+            f"{{before}} {tcl_word(group_id)} {tcl_word(path_group_name)} "
             f"{tcl_word(Path(str(report_payload['before'])))}"
         )
         after_local_lines.append(
             "fpl26_candidate_physopt_emit_local_timing "
-            f"{{after}} {tcl_word(group_id)} "
+            f"{{after}} {tcl_word(group_id)} {tcl_word(path_group_name)} "
             f"{tcl_word(Path(str(report_payload['after'])))}"
         )
 
@@ -1324,7 +1329,7 @@ def _candidate_physopt_script(
             f"source {tcl_word(project_root / 'tcl' / 'feature_extraction.tcl')}",
             "",
             r"""
-proc fpl26_candidate_physopt_exact_path_group {group_id} {
+proc fpl26_candidate_physopt_resolve_path_group {group_id} {
     set matches [get_path_groups -quiet $group_id]
     set exact {}
     foreach path_group $matches {
@@ -1357,12 +1362,12 @@ proc fpl26_candidate_physopt_emit_global_timing {label report_file} {
         report_file $report_file]
 }
 
-proc fpl26_candidate_physopt_emit_local_timing {label group_id report_file} {
-    set path_group [fpl26_candidate_physopt_exact_path_group $group_id]
+proc fpl26_candidate_physopt_emit_local_timing {label group_id path_group_name report_file} {
+    set path_group [fpl26_candidate_physopt_resolve_path_group $path_group_name]
     set paths [get_timing_paths -setup -group $path_group -max_paths 20 -nworst 20]
     set path_count [llength $paths]
     if {$path_count < 1} {
-        error [format "path group '%s' returned no setup paths" $group_id]
+        error [format "path group '%s' returned no setup paths" $path_group_name]
     }
     set worst_slack_ns {}
     foreach path $paths {
@@ -1375,7 +1380,7 @@ proc fpl26_candidate_physopt_emit_local_timing {label group_id report_file} {
         }
     }
     if {[catch {report_timing -setup -group $path_group -max_paths 20 -nworst 20 -file $report_file} report_message]} {
-        error [format "report_timing file write failed for %s: %s" $group_id $report_message]
+        error [format "report_timing file write failed for %s: %s" $path_group_name $report_message]
     }
     fpl26_put_record FPL26_CANDIDATE_PHYSOPT_LOCAL_TIMING [list \
         schema_version 1 status ok label $label candidate_group_id $group_id \
@@ -1474,10 +1479,35 @@ proc fpl26_candidate_physopt_emit_local_timing {label group_id report_file} {
 
 
 def _validate_tcl_snippet(command: str, *, field_name: str) -> None:
-    if "\n" in command or "\r" in command or ";" in command:
+    if "\r" in command or ";" in command:
         raise ValueError(f"{field_name} contains unsafe Tcl separators")
-    if "{" in command and "}" not in command:
+    if command.count("{") != command.count("}"):
         raise ValueError(f"{field_name} contains malformed Tcl braces")
+    lowered = command.lower()
+    forbidden = (
+        "open_checkpoint",
+        "close_design",
+        "read_checkpoint",
+        "write_checkpoint",
+        "phys_opt_design",
+        "route_design",
+        "place_design",
+        "launch_runs",
+        "exec",
+        "source",
+        "file delete",
+        "set_false_path",
+        "set_multicycle_path",
+        "set_clock_groups",
+        "report_timing",
+    )
+    for token in forbidden:
+        if re.search(rf"(^|[^A-Za-z0-9_]){re.escape(token)}([^A-Za-z0-9_]|$)", lowered):
+            raise ValueError(f"{field_name} contains forbidden Tcl command {token!r}")
+    if "group_path" in lowered and not (
+        "group_path -name" in lowered or "group_path -default" in lowered
+    ):
+        raise ValueError(f"{field_name} contains unsupported group_path Tcl")
 
 
 def _parse_candidate_physopt_local_timing(

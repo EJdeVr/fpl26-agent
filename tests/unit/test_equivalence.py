@@ -865,10 +865,16 @@ class LogicalFingerprintTests(unittest.TestCase):
                 "source_checkpoint_identity": fingerprint_checkpoint(before).to_dict(),
                 "selected_group_validation": [],
                 "group_path_commands": [
-                    "group_path -name pg_1234567890 -from [fpl26_feature_resolve_exact_pin generated_group_path_pin top/src_reg/C] -to [fpl26_feature_resolve_exact_pin generated_group_path_pin top/dst_reg/D]",
+                    "set pg_1234567890_FROM [get_pins -quiet [list {top/src_reg/C}]]\n"
+                    "set pg_1234567890_TO [get_pins -quiet [list {top/dst_reg/D}]]\n"
+                    "group_path -name pg_1234567890 \\\n"
+                    "  -from ${pg_1234567890_FROM} \\\n"
+                    "  -to   ${pg_1234567890_TO}",
                 ],
                 "cleanup_group_path_commands": [
-                    "group_path -default -name pg_1234567890 -from [fpl26_feature_resolve_exact_pin generated_group_path_pin top/src_reg/C] -to [fpl26_feature_resolve_exact_pin generated_group_path_pin top/dst_reg/D]",
+                    "group_path -default \\\n"
+                    "  -from ${pg_1234567890_FROM} \\\n"
+                    "  -to   ${pg_1234567890_TO}",
                 ],
                 "reports": {
                     "report_dir": "reports",
@@ -937,6 +943,127 @@ class LogicalFingerprintTests(unittest.TestCase):
                 result.failure_reason_code,
                 EquivalenceReasonCode.RECIPE_CERTIFICATE_MATCH,
             )
+            self.assertEqual(result.certificate_validation_status, "physical_only_recipe_valid")
+
+    def test_physopt_recipe_certificate_accepts_generated_candidate_scope(self) -> None:
+        with repo_temp_dir() as tmp:
+            root = Path(tmp)
+            before = root / "official_output.dcp"
+            after = root / "scratch_1.dcp"
+            before.write_text("input", encoding="utf-8")
+            after.write_text("optimized", encoding="utf-8")
+            scope_data = {
+                "preset_ref": "physopt.runtime",
+                "physopt_mode": "scoped_routing_opt",
+                "physopt_directive": "routing_opt",
+                "path_group_source": "generated_candidate",
+                "path_group_names": ["PG_AUTO_0"],
+                "target_candidate_group_ids": ["PG_AUTO_0"],
+                "vivado_path_groups": [],
+                "options": ["-routing_opt", "-path_groups", "PG_AUTO_0"],
+                "physopt_command": (
+                    "phys_opt_design -routing_opt -path_groups {PG_AUTO_0}"
+                ),
+                "timeout_sec": 180,
+                "source_checkpoint_identity": fingerprint_checkpoint(before).to_dict(),
+                "selected_group_validation": [
+                    {
+                        "candidate_group_id": "PG_AUTO_0",
+                        "generated_vivado_path_group_name": "PG_AUTO_0",
+                        "group_kind": "critical_path_branch_cluster",
+                        "no_through_fallback": False,
+                        "covered_seed_count": 2,
+                        "group_width": 2,
+                        "emit_through": {"object_kind": "net", "object_name": "n0"},
+                        "path_group_tcl_resolution_status": "ok",
+                    }
+                ],
+                "generated_group_kinds": ["critical_path_branch_cluster"],
+                "no_through_fallback_flags": [False],
+                "covered_seed_counts": [2],
+                "group_widths": [2],
+                "emit_through_summaries": [
+                    {"object_kind": "net", "object_name": "n0"}
+                ],
+                "path_group_tcl_resolution_statuses": ["ok"],
+                "group_path_commands": [
+                    "set PG_AUTO_0_FROM [get_pins -quiet [list {top/src_reg/C}]]\n"
+                    "set PG_AUTO_0_TO [get_pins -quiet [list {top/dst_reg/D}]]\n"
+                    "set PG_AUTO_0_THROUGH [get_nets -quiet [list {top/net0}]]\n"
+                    "group_path -name {PG_AUTO_0} \\\n"
+                    "  -from    ${PG_AUTO_0_FROM} \\\n"
+                    "  -through ${PG_AUTO_0_THROUGH} \\\n"
+                    "  -to      ${PG_AUTO_0_TO}",
+                ],
+                "cleanup_group_path_commands": [
+                    "group_path -default \\\n"
+                    "  -from ${PG_AUTO_0_FROM} \\\n"
+                    "  -through ${PG_AUTO_0_THROUGH} \\\n"
+                    "  -to   ${PG_AUTO_0_TO}",
+                ],
+                "reports": {
+                    "report_dir": "reports",
+                    "global_timing_before": "reports/timing_summary_before.rpt",
+                    "global_timing_after": "reports/timing_summary_after.rpt",
+                    "report_phys_opt": "reports/phys_opt.rpt",
+                    "local_timing": {
+                        "PG_AUTO_0": {
+                            "before": "reports/PG_AUTO_0_before.rpt",
+                            "after": "reports/PG_AUTO_0_after.rpt",
+                        }
+                    },
+                },
+                "local_timing": [
+                    {
+                        "candidate_group_id": "PG_AUTO_0",
+                        "worst_slack_before_ns": -0.2,
+                        "worst_slack_after_ns": -0.1,
+                        "path_count_before": 1,
+                        "path_count_after": 1,
+                        "report_file_before": "reports/PG_AUTO_0_before.rpt",
+                        "report_file_after": "reports/PG_AUTO_0_after.rpt",
+                    }
+                ],
+                "global_timing": {
+                    "before": {
+                        "setup_wns_ns": -0.2,
+                        "setup_tns_ns": -2.0,
+                        "report_file": "reports/timing_summary_before.rpt",
+                    },
+                    "after": {
+                        "setup_wns_ns": -0.1,
+                        "setup_tns_ns": -1.0,
+                        "report_file": "reports/timing_summary_after.rpt",
+                    },
+                },
+                "cleanup_succeeded": True,
+                "evidence_used": [],
+                "expected_risks": [],
+                "post_run_checks": [],
+            }
+            certificate = _write_certificate(
+                root,
+                candidate_id="0001_physopt-runtime",
+                iteration=1,
+                action_id="physopt.runtime",
+                recipe_name="physopt_portfolio",
+                scope_kind=RecipeScopeKind.PHYSOPT_DESIGN,
+                scope_data=scope_data,
+                scratch_checkpoint=after,
+            )
+
+            result = evaluate_equivalence(
+                mode=EquivalenceMode.RECIPE_CERTIFICATE,
+                artifact_dir=root,
+                certificate_path=certificate,
+                candidate_id="0001_physopt-runtime",
+                iteration=1,
+                action_id="physopt.runtime",
+                before_checkpoint=before,
+                after_checkpoint=after,
+            )
+
+            self.assertTrue(result.ok)
             self.assertEqual(result.certificate_validation_status, "physical_only_recipe_valid")
 
     def test_reroute_recipe_certificate_rejects_pin_repair(self) -> None:

@@ -8,7 +8,6 @@ from tools.feature_extraction.feature_extraction_benchmark import (
     build_path_group_seed_clustering_checkpoint,
     _path_group_seed_clustering_checkpoint_status,
 )
-from fpl26_agent.features import contracts
 from fpl26_agent.features.path_group_creation import (
     GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER,
     GROUP_KIND_EXACT_SEED_BOUNDARY,
@@ -293,7 +292,6 @@ def _valid_inputs(tmp_path: Path) -> dict[str, object]:
                 tmp_path / PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT
             )
         },
-        "old_production_artifact_paths": _old_artifact_paths(tmp_path),
         "timeline_operation_names": ("export_path_group_seed_pool",),
     }
 
@@ -496,22 +494,6 @@ def _covered_path(
         else "contains_anchor",
         "emit_through_present": True,
     }
-
-
-def _old_artifact_paths(tmp_path: Path) -> dict[str, Path]:
-    names = (
-        contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
-        contracts.VIVADO_CRITICAL_PATHS_ARTIFACT,
-        contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT,
-        contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
-        contracts.FINAL_FEATURE_MATRIX_ARTIFACT,
-    )
-    result = {}
-    for name in names:
-        path = tmp_path / name
-        path.write_text("{}", encoding="utf-8")
-        result[name] = path
-    return result
 
 
 def _check(checkpoint: dict[str, object], name: str) -> dict[str, str]:

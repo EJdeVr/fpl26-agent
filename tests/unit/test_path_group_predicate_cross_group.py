@@ -35,7 +35,7 @@ def test_cross_group_context_uses_predicate_relationship_evidence() -> None:
     assert relationship["shared_seed_endpoints"] == ["top/shared_dst/D"]
     assert relationship["shared_emit_through_objects"] == ["net:top/shared_net"]
     assert relationship["shared_match_anchor_resources"] == ["BRANCH:shared"]
-    assert relationship["shared_data_sources"] == []
+    assert "shared_data_sources" not in relationship
 
 
 def test_cross_group_context_validates_reference_contains_worst_seed_path() -> None:

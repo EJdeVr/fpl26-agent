@@ -7,14 +7,11 @@ from dataclasses import dataclass, field
 from hashlib import sha256
 from typing import Any
 
-from fpl26_agent.features.contracts import (
-    CANDIDATE_GROUP_ID_PREFIX,
-    SELECTOR_HASH_HEX_CHARS,
-)
-
 
 GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER = "critical_path_branch_cluster"
 GROUP_KIND_EXACT_SEED_BOUNDARY = "exact_seed_boundary"
+PREDICATE_GROUP_ID_PREFIX = "pg_"
+PREDICATE_HASH_HEX_CHARS = 10
 
 PATH_GROUP_BRANCH_CLUSTERING_SCHEMA = "path_group_branch_clusters_v1"
 PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT = "path_group_branch_clusters.json"
@@ -1504,7 +1501,7 @@ def canonical_predicate_identity_json(predicate: PathGroupPredicate) -> str:
 def canonical_predicate_sha256_prefix(
     predicate: PathGroupPredicate,
     *,
-    length: int = SELECTOR_HASH_HEX_CHARS,
+    length: int = PREDICATE_HASH_HEX_CHARS,
 ) -> str:
     if not isinstance(length, int) or isinstance(length, bool):
         raise PathGroupCreationError("hash prefix length must be an integer")
@@ -1515,7 +1512,7 @@ def canonical_predicate_sha256_prefix(
 
 
 def path_group_id_for_predicate(predicate: PathGroupPredicate) -> str:
-    return CANDIDATE_GROUP_ID_PREFIX + canonical_predicate_sha256_prefix(predicate)
+    return PREDICATE_GROUP_ID_PREFIX + canonical_predicate_sha256_prefix(predicate)
 
 
 def generated_group_name_for_predicate(predicate: PathGroupPredicate) -> str:
@@ -2851,6 +2848,8 @@ __all__ = [
     "PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA",
     "PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT",
     "PG_AUTO_NAME_PREFIX",
+    "PREDICATE_GROUP_ID_PREFIX",
+    "PREDICATE_HASH_HEX_CHARS",
     "REJECTION_REASON_CONTROL_LIKE_OBJECT",
     "REJECTION_REASON_HIGH_FANOUT_OBJECT",
     "REJECTION_REASON_INSUFFICIENT_OBJECT_COVERAGE",

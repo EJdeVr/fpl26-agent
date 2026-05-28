@@ -18,7 +18,7 @@ from fpl26_agent.runtime.measurement import CurrentMeasurement
 from fpl26_agent.types import CandidateOutcome, CandidateResult, EquivalenceMode, EquivalenceOutcome
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
 from fpl26_agent.validation.promotion_gate import PromotionGateResult
-from tests.evidence_fixtures import evidence_feature_snapshot_object, path_group_validation_export
+from tests.evidence_fixtures import evidence_feature_snapshot_object
 
 
 WORK = repo_root() / "tests" / "unit" / "_tmp_runtime_loop"
@@ -207,6 +207,7 @@ class RuntimeLoopFakeTests(unittest.TestCase):
             if record.get("trace_type") == "action_prepared"
         )
         self.assertEqual(prepared["params"]["physopt_mode"], "scoped_routing_opt")
+        self.assertEqual(prepared["params"]["target_path_group_ids"], ["PG_AUTO_0"])
         self.assertIn("attempt_key", prepared)
 
     def test_rejected_candidate_restores_clean_best_state(self) -> None:
@@ -301,9 +302,7 @@ def _measurement_factory():
             fast_gate=fast_gate,
             feature_snapshot=snapshot,
             worker_features={},
-            feature_extraction_result=SimpleNamespace(
-                path_group_validation_export=path_group_validation_export()
-            ),
+            feature_extraction_result=SimpleNamespace(),
         )
 
     measure.calls = 0

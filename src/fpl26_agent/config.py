@@ -58,10 +58,6 @@ class FeatureExtractionConfig:
     high_fanout_min: int
     nworst: int = 20
     top_k_candidate_groups: int = 8
-    selector_validation_max_paths: int = 64
-    selector_validation_nworst: int = 64
-    path_group_validation_max_paths: int = 64
-    path_group_validation_nworst: int = 64
     timing_path_max_ordered_pins: int = 4096
     timing_path_max_ordered_cells: int = 4096
     timing_path_max_branch_records: int = 4096
@@ -109,10 +105,6 @@ class FeatureExtractionConfig:
         for field_name, policy_name in (
             ("nworst", "nworst"),
             ("top_k_candidate_groups", "top_k_candidate_groups"),
-            ("selector_validation_max_paths", "selector_validation_max_paths"),
-            ("selector_validation_nworst", "selector_validation_nworst"),
-            ("path_group_validation_max_paths", "path_group_validation_max_paths"),
-            ("path_group_validation_nworst", "path_group_validation_nworst"),
             ("timing_path_max_ordered_pins", "timing_path_max_ordered_pins"),
             ("timing_path_max_ordered_cells", "timing_path_max_ordered_cells"),
             ("timing_path_max_branch_records", "timing_path_max_branch_records"),
@@ -176,14 +168,6 @@ class FeatureExtractionConfig:
             "high_fanout_min": self.high_fanout_min,
             "nworst": self.nworst,
             "top_k_candidate_groups": self.top_k_candidate_groups,
-            "selector_validation": {
-                "max_paths": self.selector_validation_max_paths,
-                "nworst": self.selector_validation_nworst,
-            },
-            "path_group_validation": {
-                "max_paths": self.path_group_validation_max_paths,
-                "nworst": self.path_group_validation_nworst,
-            },
             "timing_path_object_export": {
                 "max_ordered_pins": self.timing_path_max_ordered_pins,
                 "max_ordered_cells": self.timing_path_max_ordered_cells,
@@ -348,14 +332,6 @@ def load_config(
     vivado_raw = _require_mapping(raw, "vivado")
     rw_worker_raw = _require_mapping(raw, "rw_worker")
     feature_extraction_raw = _require_mapping(raw, "feature_extraction")
-    selector_validation_raw = _optional_mapping(
-        feature_extraction_raw,
-        "selector_validation",
-    )
-    path_group_validation_raw = _optional_mapping(
-        feature_extraction_raw,
-        "path_group_validation",
-    )
     timing_path_object_export_raw = _optional_mapping(
         feature_extraction_raw,
         "timing_path_object_export",
@@ -458,26 +434,6 @@ def load_config(
                 feature_extraction_raw,
                 "top_k_candidate_groups",
                 default=8,
-            ),
-            selector_validation_max_paths=_optional_positive_int(
-                selector_validation_raw,
-                "max_paths",
-                default=64,
-            ),
-            selector_validation_nworst=_optional_positive_int(
-                selector_validation_raw,
-                "nworst",
-                default=64,
-            ),
-            path_group_validation_max_paths=_optional_positive_int(
-                path_group_validation_raw,
-                "max_paths",
-                default=64,
-            ),
-            path_group_validation_nworst=_optional_positive_int(
-                path_group_validation_raw,
-                "nworst",
-                default=64,
             ),
             timing_path_max_ordered_pins=_optional_positive_int(
                 timing_path_object_export_raw,
@@ -750,14 +706,12 @@ _FEATURE_OVERRIDE_KEYS = {
     "high_fanout_min",
     "nworst",
     "optimization_blockers",
-    "path_group_validation",
     "rapidwright_fanout",
     "rapidwright_geometry",
     "rapidwright_mapping_payload",
     "rapidwright_route_branch_evaluation",
     "rapidwright_route_geometry",
     "rapidwright_route_pressure",
-    "selector_validation",
     "timing_path_object_export",
     "top_k_candidate_groups",
     "vivado_congestion",

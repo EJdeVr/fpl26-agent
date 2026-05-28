@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import inspect
 import unittest
 
 from fpl26_agent.features.llm_matrix import (
@@ -16,6 +17,7 @@ from fpl26_agent.features.extraction import (
     FeatureEvidenceExtractionError,
     _attach_feature_extraction_limits,
     _validate_evidence_bundle,
+    extract_feature_evidence,
     final_feature_matrix_from_snapshot,
 )
 
@@ -28,6 +30,17 @@ from tests.evidence_fixtures import (
 
 
 class FeatureSnapshotPipelineTests(unittest.TestCase):
+    def test_production_extractor_uses_failing_seed_path_group_pipeline(self) -> None:
+        source = inspect.getsource(extract_feature_evidence)
+
+        self.assertIn("export_failing_seed_pool", source)
+        self.assertIn("extract_path_group_branches", source)
+        self.assertIn("create_path_group_clusters", source)
+        self.assertIn("resolve_generated_path_group_tcl", source)
+        self.assertNotIn("build_candidate_path_group_snapshot", source)
+        self.assertNotIn("validate_candidate_selectors", source)
+        self.assertNotIn("validate_vivado_path_groups", source)
+
     def test_evidence_snapshot_preserves_global_and_candidate_objects(self) -> None:
         snapshot = evidence_feature_snapshot_object()
 
@@ -54,6 +67,56 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
             FeatureEvidenceExtractionError,
             "current_most_critical_group_id",
         ):
+            _validate_evidence_bundle(_global_context_with_limits(), candidate_snapshot)
+
+    def test_bundle_validation_accepts_zero_failing_seed_snapshot(self) -> None:
+        candidate_snapshot = candidate_path_group_snapshot(
+            status="no_failing_seed_paths",
+            current_most_critical_group_id=None,
+            candidate_path_groups=[],
+            cross_group_context={
+                "reference_group_id": None,
+                "definition": "unit fixture",
+                "relationships": [],
+            },
+            path_group_creation={
+                "source": "failing_seed_path_group_creation",
+                "status": "no_failing_seed_paths",
+                "requested_group_count": 5,
+                "generated_group_count": 0,
+                "max_group_width": 512,
+                "seed_pool_size": 500,
+                "seed_pool_nworst": 500,
+                "failing_seed_count": 0,
+                "failing_seed_path_ids": [],
+            },
+        )
+
+        _validate_evidence_bundle(_global_context_with_limits(), candidate_snapshot)
+
+    def test_bundle_validation_rejects_pg_auto0_without_absolute_worst(self) -> None:
+        group = candidate_group()
+        group["covered_seed_path_ids"] = ["seed_path_0002"]
+        group["covered_seed_paths"][0]["path_id"] = "seed_path_0002"
+        group["seed_path_id"] = "seed_path_0002"
+        group["contains_current_absolute_worst_path"] = True
+        candidate_snapshot = candidate_path_group_snapshot(
+            current_most_critical_group_id=group["candidate_group_id"],
+            candidate_path_groups=[group],
+            path_group_creation={
+                "source": "failing_seed_path_group_creation",
+                "status": "ok",
+                "requested_group_count": 5,
+                "generated_group_count": 1,
+                "max_group_width": 512,
+                "seed_pool_size": 500,
+                "seed_pool_nworst": 500,
+                "failing_seed_count": 2,
+                "failing_seed_path_ids": ["seed_path_0001", "seed_path_0002"],
+            },
+        )
+
+        with self.assertRaisesRegex(FeatureEvidenceExtractionError, "PG_AUTO_0"):
             _validate_evidence_bundle(_global_context_with_limits(), candidate_snapshot)
 
     def test_bundle_validation_rejects_non_boolean_derived_flags(self) -> None:
@@ -90,14 +153,6 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
 
     def test_final_feature_matrix_is_llm_payload_without_benchmark_envelope(self) -> None:
         group = candidate_group()
-        group["selector"]["validation"].update(
-            {
-                "max_paths_requested": 30,
-                "nworst_requested": 30,
-                "queried_path_count": 30,
-                "truncated_by_cap": True,
-            }
-        )
         group["route_branches"] = [
             {
                 "net": "top/raw_net_name",
@@ -250,6 +305,16 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
         self.assertNotIn("target_clock", candidate_snapshot)
         projected_group = candidate_snapshot["candidate_path_groups"][0]
         self.assertEqual(projected_group["criticality_rank"], 1)
+        self.assertEqual(
+            projected_group["path_group"]["group_kind"],
+            "critical_path_branch_cluster",
+        )
+        self.assertEqual(projected_group["path_group"]["covered_seed_count"], 1)
+        self.assertEqual(projected_group["path_group"]["group_width"], 1)
+        self.assertEqual(
+            projected_group["path_group"]["emit_through_object_kind"],
+            "net",
+        )
         self.assertNotIn("selector", projected_group)
         self.assertNotIn("current_rank", projected_group)
         self.assertNotIn("contains_current_absolute_worst_path", projected_group)
@@ -257,14 +322,11 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
         self.assertNotIn("net", projected_group["route_branches"][0])
         self.assertNotIn("source_pin", projected_group["route_branches"][0])
         self.assertNotIn("sink_pin", projected_group["route_branches"][0])
-        self.assertIn(
+        self.assertNotIn(
             "selector_timing_sample_partial",
             projected_group["timing"],
         )
-        self.assertEqual(
-            projected_group["timing"]["selector_timing_sample_partial"]["reason"],
-            "selector_query_cap_reached",
-        )
+        self.assertNotIn("hold_slack_ns_for_selector", projected_group["timing"])
         self.assertEqual(
             projected_group["route_branches_partial"]["reason"],
             "route_geometry_unavailable_for_one_candidate_branch",
@@ -313,7 +375,6 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
             self.assertNotIn(benchmark_only_key, matrix)
         forbidden_keys = {
             "selector",
-            "group_kind",
             "timing_startpoint_pin",
             "first_data_source_pin",
             "timing_endpoint_pins",
@@ -358,7 +419,6 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
                         {
                             "other_candidate_group_id": "pg_second",
                             "relationship_reasons": ["shared_net"],
-                            "shared_data_sources": ["top/src_reg/Q"],
                             "shared_nets": ["top/raw_net"],
                             "route_overlap": {
                                 "shared_route_pip_count": 4,
@@ -388,7 +448,13 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
                         "reference_fraction_route_pips_shared": 0.25,
                         "other_fraction_route_pips_shared": 0.5,
                     },
-                    "shared_data_source_count": 1,
+                    "shared_seed_path_count": 0,
+                    "shared_seed_startpoint_count": 0,
+                    "shared_seed_endpoint_count": 0,
+                    "shared_emit_through_object_count": 0,
+                    "shared_match_anchor_resource_count": 0,
+                    "shared_vivado_congestion_area_count": 0,
+                    "shared_rapidwright_pressure_region_count": 0,
                     "shared_net_count": 1,
                 }
             ],
@@ -435,6 +501,24 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
                 "final_feature_matrix"
             ],
             contracts.FINAL_FEATURE_MATRIX_ARTIFACT,
+        )
+
+    def test_feature_extraction_artifact_contract_uses_new_path_group_artifacts(self) -> None:
+        self.assertIn(
+            contracts.PATH_GROUP_SEED_POOL_ARTIFACT,
+            contracts.FEATURE_EXTRACTION_ARTIFACT_FILENAMES,
+        )
+        self.assertIn(
+            contracts.GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT,
+            contracts.FEATURE_EXTRACTION_ARTIFACT_FILENAMES,
+        )
+        self.assertNotIn(
+            "selector_validation.json",
+            contracts.FEATURE_EXTRACTION_ARTIFACT_FILENAMES,
+        )
+        self.assertNotIn(
+            "vivado_path_group_validation.json",
+            contracts.FEATURE_EXTRACTION_ARTIFACT_FILENAMES,
         )
 
 

@@ -10,15 +10,18 @@
     "target_clock",
     "current_most_critical_group_id",
     "candidate_path_groups",
-    "cross_group_context"
+    "cross_group_context",
+    "path_group_creation"
   ],
   "properties": {
-    "schema_version": { "const": "llm_physopt_candidate_path_group_snapshot_v2" },
+    "schema_version": { "const": "llm_physopt_candidate_path_group_snapshot_v3" },
+    "source": { "type": "string", "minLength": 1 },
+    "status": { "type": "string", "minLength": 1 },
     "iteration": { "type": "integer", "minimum": 0 },
     "target_clock": { "type": "string", "minLength": 1 },
     "current_most_critical_group_id": {
       "type": ["string", "null"],
-      "pattern": "^pg_[0-9a-f]{10}([0-9a-f]{2})?$"
+      "pattern": "^(pg_[0-9a-f]{10}([0-9a-f]{2})?|PG_AUTO_[0-9]+)$"
     },
     "candidate_path_groups": {
       "type": "array",
@@ -27,56 +30,16 @@
     "cross_group_context": {
       "type": "object",
       "additionalProperties": true
+    },
+    "path_group_creation": {
+      "type": "object",
+      "additionalProperties": true
     }
   },
   "$defs": {
     "candidate_group_id": {
       "type": "string",
-      "pattern": "^pg_[0-9a-f]{10}([0-9a-f]{2})?$"
-    },
-    "selector": {
-      "type": "object",
-      "additionalProperties": true,
-      "required": [
-        "selector_schema_version",
-        "target_clock",
-        "group_kind",
-        "selector_policy",
-        "timing_startpoint_pin",
-        "first_data_source_pin",
-        "through_data_pins",
-        "timing_endpoint_pins",
-        "canonical_selector_json_sha256_prefix"
-      ],
-      "properties": {
-        "selector_schema_version": { "const": "candidate_path_selector_v1" },
-        "target_clock": { "type": "string", "minLength": 1 },
-        "group_kind": { "type": "string", "minLength": 1 },
-        "selector_policy": { "type": "string", "minLength": 1 },
-        "timing_startpoint_pin": { "type": "string", "minLength": 1 },
-        "first_data_source_pin": { "type": "string", "minLength": 1 },
-        "through_data_pins": {
-          "type": "array",
-          "items": { "type": "string", "minLength": 1 }
-        },
-        "timing_endpoint_pins": {
-          "type": "array",
-          "minItems": 1,
-          "uniqueItems": true,
-          "items": { "type": "string", "minLength": 1 }
-        },
-        "canonical_selector_json_sha256_prefix": {
-          "type": "string",
-          "pattern": "^[0-9a-f]{10}$"
-        },
-        "generated_group_path_tcl": {
-          "type": ["string", "null"]
-        },
-        "validation": {
-          "type": "object",
-          "additionalProperties": true
-        }
-      }
+      "pattern": "^(pg_[0-9a-f]{10}([0-9a-f]{2})?|PG_AUTO_[0-9]+)$"
     },
     "candidate_path_group": {
       "type": "object",
@@ -87,7 +50,16 @@
         "original_vivado_clock_group",
         "current_rank",
         "contains_current_absolute_worst_path",
-        "selector",
+        "group_kind",
+        "seed_path_id",
+        "covered_seed_path_ids",
+        "covered_seed_paths",
+        "from_set",
+        "to_set",
+        "group_width",
+        "max_group_width",
+        "generated_group_path_tcl",
+        "generated_tcl_resolution",
         "timing",
         "geometry",
         "route_branches",
@@ -102,7 +74,40 @@
         "original_vivado_clock_group": { "type": "string", "minLength": 1 },
         "current_rank": { "type": "integer", "minimum": 1 },
         "contains_current_absolute_worst_path": { "type": "boolean" },
-        "selector": { "$ref": "#/$defs/selector" },
+        "group_kind": {
+          "enum": [
+            "critical_path_branch_cluster",
+            "exact_seed_boundary"
+          ]
+        },
+        "seed_path_id": { "type": "string", "minLength": 1 },
+        "covered_seed_path_ids": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "covered_seed_paths": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "object", "additionalProperties": true }
+        },
+        "from_set": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "to_set": {
+          "type": "array",
+          "minItems": 1,
+          "items": { "type": "string", "minLength": 1 }
+        },
+        "group_width": { "type": "integer", "minimum": 1 },
+        "max_group_width": { "type": "integer", "minimum": 1 },
+        "generated_group_path_tcl": { "type": "string", "minLength": 1 },
+        "generated_tcl_resolution": {
+          "type": "object",
+          "additionalProperties": true
+        },
         "timing": {
           "type": "object",
           "additionalProperties": true,
@@ -114,17 +119,13 @@
             "median_slack_ns": { "type": "number" },
             "tns_ns": { "type": "number" },
             "requirement_ns": { "type": "number" },
-            "datapath_delay_ns": { "type": "object", "additionalProperties": true },
-            "net_delay_ns": { "type": "object", "additionalProperties": true },
-            "logic_delay_ns": { "type": "object", "additionalProperties": true },
-            "net_delay_percent": { "type": "object", "additionalProperties": true },
-            "logic_delay_percent": { "type": "object", "additionalProperties": true },
-            "logic_levels": { "type": "object", "additionalProperties": true },
-            "setup_clock_skew_ns": { "type": "object", "additionalProperties": true },
-            "hold_slack_ns_for_selector": {
-              "type": "object",
-              "additionalProperties": true
-            }
+            "datapath_delay_ns": { "type": ["number", "object"] },
+            "net_delay_ns": { "type": ["number", "object"] },
+            "logic_delay_ns": { "type": ["number", "object"] },
+            "net_delay_percent": { "type": ["number", "object"] },
+            "logic_delay_percent": { "type": ["number", "object"] },
+            "logic_levels": { "type": ["integer", "object"] },
+            "setup_clock_skew_ns": { "type": ["number", "object"] }
           }
         },
         "geometry": {
@@ -165,16 +166,14 @@
             "detour_supported_by_branch_geometry",
             "congestion_overlap_present",
             "high_fanout_branch_present",
-            "logic_depth_extreme_relative_to_sample",
-            "hold_margin_available_for_selector"
+            "logic_depth_extreme_relative_to_sample"
           ],
           "properties": {
             "route_dominated_by_delay_split": { "type": "boolean" },
             "detour_supported_by_branch_geometry": { "type": "boolean" },
             "congestion_overlap_present": { "type": "boolean" },
             "high_fanout_branch_present": { "type": "boolean" },
-            "logic_depth_extreme_relative_to_sample": { "type": "boolean" },
-            "hold_margin_available_for_selector": { "type": "boolean" }
+            "logic_depth_extreme_relative_to_sample": { "type": "boolean" }
           }
         }
       }

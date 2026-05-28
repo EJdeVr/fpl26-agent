@@ -12,7 +12,6 @@ from tests.evidence_fixtures import (
     candidate_path_group_snapshot,
     evidence_feature_snapshot_dict,
     global_context,
-    selector_payload,
 )
 
 
@@ -24,10 +23,6 @@ class FeatureSnapshotSchemaTests(unittest.TestCase):
     def test_candidate_path_group_snapshot_validates_against_evidence_schema(self) -> None:
         schema = read_json(repo_root() / "schemas" / "candidate_path_group_snapshot.schema.json")
         Draft202012Validator(schema).validate(candidate_path_group_snapshot())
-
-    def test_candidate_path_selector_validates_against_evidence_schema(self) -> None:
-        schema = read_json(repo_root() / "schemas" / "candidate_path_selector.schema.json")
-        Draft202012Validator(schema).validate(selector_payload())
 
     def test_schema_rejects_route_delay_percent_alias(self) -> None:
         schema = read_json(repo_root() / "schemas" / "global_context.schema.json")

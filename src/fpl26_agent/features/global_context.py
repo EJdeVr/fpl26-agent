@@ -22,7 +22,9 @@ BASELINE_TIMING_SOURCE = "Vivado report_timing_summary"
 CRITICAL_SAMPLE_SOURCE = "Vivado top setup paths"
 PHYSICAL_PRESSURE_SOURCE = "Vivado report_utilization plus candidate-group placement context"
 VIVADO_UTILIZATION_SOURCE = "Vivado report_utilization"
-CANDIDATE_GROUP_ID_RE = re.compile(r"^pg_[0-9a-f]{10}([0-9a-f]{2})?$")
+CANDIDATE_GROUP_ID_RE = re.compile(
+    r"^(?:pg_[0-9a-f]{10}(?:[0-9a-f]{2})?|PG_AUTO_[0-9]+)$"
+)
 
 
 class GlobalContextError(RuntimeError):
@@ -171,7 +173,59 @@ def build_critical_sample_distribution(
     )
     paths = _export_paths(vivado_path_export)
     if not paths:
-        raise GlobalContextError("Vivado critical path export is empty")
+        return {
+            "source": CRITICAL_SAMPLE_SOURCE,
+            "status": "no_failing_seed_paths",
+            "sample_definition": (
+                f"top {max_paths_requested} failing setup seed paths in {target_clock}"
+            ),
+            "sample_path_count": 0,
+            "vivado_path_export_source": {
+                "source": VIVADO_CRITICAL_PATH_SOURCE,
+                "query_mode": _export_query_string(vivado_path_export, "query_mode"),
+                "max_paths_requested": max_paths_requested,
+                "nworst_requested": nworst_requested,
+                "queried_path_count": 0,
+                "timing_path_max_ordered_pins": _export_query_positive_int(
+                    vivado_path_export,
+                    "timing_path_max_ordered_pins",
+                ),
+                "timing_path_max_ordered_cells": _export_query_positive_int(
+                    vivado_path_export,
+                    "timing_path_max_ordered_cells",
+                ),
+                "timing_path_max_branch_records": _export_query_positive_int(
+                    vivado_path_export,
+                    "timing_path_max_branch_records",
+                ),
+                "source_limited": False,
+            },
+            "runtime_critical_path_compatibility": {
+                "source": "derived_from_vivado_critical_path_export",
+                "legacy_contest_critical_path_query_required": False,
+                "legacy_contest_critical_path_query_default_enabled": False,
+            },
+            "setup_slack_ns": {
+                "available": False,
+                "reason": "no_failing_seed_paths",
+            },
+            "logic_levels": {
+                "available": False,
+                "reason": "no_failing_seed_paths",
+            },
+            "net_delay_percent": {
+                "available": False,
+                "reason": "no_failing_seed_paths",
+            },
+            "logic_delay_percent": {
+                "available": False,
+                "reason": "no_failing_seed_paths",
+            },
+            "clock_skew_ns": {
+                "available": False,
+                "reason": "no_failing_seed_paths",
+            },
+        }
 
     setup_slacks = _path_values(paths, "slack_ns")
     logic_levels = _path_values(paths, "logic_levels")

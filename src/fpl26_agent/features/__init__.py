@@ -1,10 +1,8 @@
 """Deterministic feature extraction helpers."""
 
 from fpl26_agent.features.contracts import (
-    CANDIDATE_GROUP_ID_PREFIX,
     CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
     CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION,
-    CANDIDATE_PATH_SELECTOR_SCHEMA_VERSION,
     CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT,
     DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT,
     FINAL_FEATURE_EXTRACTION_ARTIFACT,
@@ -15,16 +13,8 @@ from fpl26_agent.features.contracts import (
     RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
     RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT,
     SCHEMA_CONTRACTS_ARTIFACT,
-    SELECTOR_HASH_HEX_CHARS,
-    SELECTOR_VALIDATION_ARTIFACT,
     VIVADO_CRITICAL_PATHS_ARTIFACT,
-    VIVADO_PATH_GROUP_VALIDATION_ARTIFACT,
-    CandidatePathSelector,
     ContractValidationError,
-    candidate_group_id_for_selector,
-    canonical_selector_json,
-    canonical_selector_sha256_prefix,
-    generated_vivado_path_group_name_for_selector,
 )
 from fpl26_agent.features.extraction import (
     EvidenceFeatureSnapshot,
@@ -41,10 +31,8 @@ from fpl26_agent.features.llm_matrix import (
 )
 
 __all__ = [
-    "CANDIDATE_GROUP_ID_PREFIX",
     "CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT",
     "CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION",
-    "CANDIDATE_PATH_SELECTOR_SCHEMA_VERSION",
     "CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT",
     "DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT",
     "FINAL_FEATURE_EXTRACTION_ARTIFACT",
@@ -55,11 +43,7 @@ __all__ = [
     "RAPIDWRIGHT_ENRICHMENT_ARTIFACT",
     "RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT",
     "SCHEMA_CONTRACTS_ARTIFACT",
-    "SELECTOR_HASH_HEX_CHARS",
-    "SELECTOR_VALIDATION_ARTIFACT",
     "VIVADO_CRITICAL_PATHS_ARTIFACT",
-    "VIVADO_PATH_GROUP_VALIDATION_ARTIFACT",
-    "CandidatePathSelector",
     "ContractValidationError",
     "EvidenceFeatureSnapshot",
     "FeatureEvidenceExtractionConfig",
@@ -69,9 +53,5 @@ __all__ = [
     "build_llm_candidate_path_group_snapshot",
     "build_llm_feature_matrix",
     "build_llm_global_context",
-    "candidate_group_id_for_selector",
-    "canonical_selector_json",
-    "canonical_selector_sha256_prefix",
     "extract_feature_evidence",
-    "generated_vivado_path_group_name_for_selector",
 ]

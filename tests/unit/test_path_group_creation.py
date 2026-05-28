@@ -5,11 +5,6 @@ import re
 
 import pytest
 
-from fpl26_agent.features.contracts import (
-    CandidatePathSelector,
-    ContractValidationError,
-    candidate_group_id_for_selector,
-)
 from fpl26_agent.features.path_group_creation import (
     ADMISSION_REASON_PLAUSIBLE_SAME_THROUGH_UNKNOWN_BRANCH,
     ADMISSION_REASON_PROVEN_BRANCH_OVERLAP,
@@ -389,31 +384,6 @@ def test_all_json_numeric_values_must_be_finite() -> None:
             slack=math.nan,
             startpoint="src/C",
             endpoint="dst/D",
-        )
-
-
-def test_existing_exact_selector_contract_is_unchanged() -> None:
-    selector = CandidatePathSelector(
-        target_clock="clk_fpl26contest",
-        group_kind="exact_startpoint_to_endpoint",
-        timing_startpoint_pin="top/src_reg/C",
-        first_data_source_pin="top/src_reg/Q",
-        through_data_pins=(),
-        timing_endpoint_pins=("top/dst_reg/D",),
-        selector_policy="setup_same_clock_exact_pins",
-    )
-
-    assert re.fullmatch(r"pg_[0-9a-f]{10}", candidate_group_id_for_selector(selector))
-    assert "first_data_source_pin" not in selector.to_canonical_dict()
-    with pytest.raises(ContractValidationError):
-        CandidatePathSelector(
-            target_clock="clk_fpl26contest",
-            group_kind="exact_startpoint_to_endpoint",
-            timing_startpoint_pin="top/src_reg/C",
-            first_data_source_pin="top/src_reg/Q",
-            through_data_pins=("top/lut/I0",),
-            timing_endpoint_pins=("top/dst_reg/D",),
-            selector_policy="setup_same_clock_exact_pins",
         )
 
 

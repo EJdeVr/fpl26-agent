@@ -127,10 +127,16 @@ def _physopt_provenance() -> RecipeProvenance:
             },
             "selected_group_validation": [],
             "group_path_commands": [
-                "group_path -name pg_1234567890 -from [fpl26_feature_resolve_exact_pin generated_group_path_pin top/src_reg/C] -to [fpl26_feature_resolve_exact_pin generated_group_path_pin top/dst_reg/D]",
+                "set pg_1234567890_FROM [get_pins -quiet [list {top/src_reg/C}]]\n"
+                "set pg_1234567890_TO [get_pins -quiet [list {top/dst_reg/D}]]\n"
+                "group_path -name pg_1234567890 \\\n"
+                "  -from ${pg_1234567890_FROM} \\\n"
+                "  -to   ${pg_1234567890_TO}",
             ],
             "cleanup_group_path_commands": [
-                "group_path -default -name pg_1234567890 -from [fpl26_feature_resolve_exact_pin generated_group_path_pin top/src_reg/C] -to [fpl26_feature_resolve_exact_pin generated_group_path_pin top/dst_reg/D]",
+                "group_path -default \\\n"
+                "  -from ${pg_1234567890_FROM} \\\n"
+                "  -to   ${pg_1234567890_TO}",
             ],
             "reports": {},
             "local_timing": [

@@ -33,7 +33,7 @@ class ConfigTests(unittest.TestCase):
         self.assertTrue(config.paths.output_root.is_absolute())
         self.assertTrue(config.paths.scratch_root.is_absolute())
         self.assertTrue(config.paths.log_root.is_absolute())
-        self.assertEqual(config.feature_extraction.critical_path_count, 64)
+        self.assertEqual(config.feature_extraction.critical_path_count, 128)
         self.assertEqual(config.feature_extraction.high_fanout_min, 100)
         self.assertEqual(config.policy.shared_net_count_top20_min, 10)
         self.assertEqual(config.policy.fanout_cluster_score_min, 0.40)
@@ -127,7 +127,7 @@ class ConfigTests(unittest.TestCase):
             encoding="utf-8"
         )
         oversized_text = default_text.replace(
-            "critical_path_count: 64",
+            "critical_path_count: 128",
             f"critical_path_count: {hard_max + 1}",
         )
         with tempfile.TemporaryDirectory() as tmpdir:

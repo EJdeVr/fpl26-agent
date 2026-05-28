@@ -43,12 +43,11 @@ class FeatureExtractionBenchmarkTimelineTests(unittest.TestCase):
             timeline = _timeline(Path(tmp))
             worker = _TimelineRwWorker(_FakeRwWorker(), timeline)
 
-            response = worker.enrich_candidate_path_groups(
+            response = worker.enrich_path_group_predicates(
                 checkpoint={"sha256": "abcdef0123456789"},
-                candidate_path_group_snapshot={
-                    "candidate_path_groups": [{"candidate_group_id": "pg_a"}],
-                },
-                vivado_path_export={},
+                seed_pool_export={},
+                path_group_clustering={"groups": [{"group_name": "PG_AUTO_0"}]},
+                generated_tcl={},
                 mapping_only=False,
                 high_fanout_min=64,
             )
@@ -57,9 +56,9 @@ class FeatureExtractionBenchmarkTimelineTests(unittest.TestCase):
             end_event = next(
                 event
                 for event in timeline.events
-                if event["event_type"] == "rapidwright.enrich_candidate_path_groups.end"
+                if event["event_type"] == "rapidwright.enrich_path_group_predicates.end"
             )
-            self.assertEqual(end_event["candidate_group_count"], 1)
+            self.assertEqual(end_event["predicate_group_count"], 1)
             self.assertEqual(end_event["response_candidate_group_count"], 1)
             self.assertEqual(end_event["checkpoint_sha256_prefix"], "abcdef0123456789")
 
@@ -120,14 +119,14 @@ class _FakeRwWorker:
     java_executable = "java"
     main_class = "Worker"
 
-    def enrich_candidate_path_groups(self, **_kwargs):
+    def enrich_path_group_predicates(self, **_kwargs):
         return _Response(
             {
                 "status": "ok",
-                "candidate_groups": [{"candidate_group_id": "pg_a"}],
+                "candidate_groups": [{"candidate_group_id": "PG_AUTO_0"}],
                 "mapping_report": {
                     "status": "ok",
-                    "candidate_groups": [{"candidate_group_id": "pg_a"}],
+                    "candidate_groups": [{"candidate_group_id": "PG_AUTO_0"}],
                 },
                 "summary": {"groups_with_geometry": 1},
             }

@@ -28,18 +28,14 @@ class WorkerFeatureSourceTests(unittest.TestCase):
     def test_candidate_group_feature_service_accepts_new_predicate_group_kinds(self) -> None:
         source = java_source("CandidateGroupFeatureService.java")
 
-        self.assertIn('"exact_startpoint_to_endpoint"', source)
+        self.assertNotIn('"exact_startpoint_to_endpoint"', source)
         self.assertIn('"critical_path_branch_cluster"', source)
         self.assertIn('"exact_seed_boundary"', source)
         self.assertIn("isSupportedGroupKind", source)
         self.assertIn('JsonSupport.optionalObjectField(groupJson, "selector")', source)
         self.assertIn('optionalStringArrayField(groupJson, "from_set")', source)
         self.assertIn('optionalStringArrayField(groupJson, "to_set")', source)
-        self.assertIn(
-            'JsonSupport.stringArrayField(selectorJson, "through_data_pins")',
-            source,
-        )
-        self.assertIn("through_data_pins must be empty", source)
+        self.assertIn("candidate group selector is no longer supported", source)
         self.assertIn("Unsupported candidate group_kind", source)
         self.assertNotIn("through_branch_split", source)
 
@@ -616,7 +612,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("detour_move_evidence_snapshot_required", snapshot_source)
         self.assertIn("llm_physopt_feature_snapshot_v2", snapshot_source)
         self.assertIn("llm_physopt_global_context_v2", snapshot_source)
-        self.assertIn("llm_physopt_candidate_path_group_snapshot_v2", snapshot_source)
+        self.assertIn("llm_physopt_candidate_path_group_snapshot_v3", snapshot_source)
         self.assertIn("candidate_path_group_snapshot", snapshot_source)
         self.assertIn("candidate_path_groups", snapshot_source)
         self.assertIn("derived_evidence_flags", snapshot_source)

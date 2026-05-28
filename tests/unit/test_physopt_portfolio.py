@@ -15,6 +15,7 @@ from fpl26_agent.recipes.physopt_portfolio import (
     PHYSOPT_ROUTING_OPT,
     PHYSOPT_SCOPED_PLACEMENT_ROUTING_OPT,
     PHYSOPT_SCOPED_ROUTING_OPT,
+    UNSUPPORTED_GENERATED_PATH_GROUP_KIND,
     PhysoptPortfolioRecipe,
     normalize_physopt_params,
     physopt_attempt_action_params,
@@ -27,7 +28,6 @@ from tests.evidence_fixtures import (
     candidate_path_group_snapshot,
     evidence_feature_snapshot_dict,
     evidence_feature_snapshot_object,
-    path_group_validation_export,
 )
 
 
@@ -269,23 +269,173 @@ class PhysoptPortfolioTests(unittest.TestCase):
         self.assertEqual(result.failure_reason_code, PHYSOPT_TOOL_FAILED)
         self.assertEqual(result.provenance.failure_reason_code, PHYSOPT_TOOL_FAILED)
 
-    def test_resolve_rejects_non_exact_selector_kind(self) -> None:
+    def test_resolve_rejects_unsupported_generated_group_kind(self) -> None:
         feature_snapshot = evidence_feature_snapshot_dict()
         feature_snapshot["candidate_path_group_snapshot"]["candidate_path_groups"][0][
-            "selector"
-        ]["group_kind"] = "unknown_kind"
+            "group_kind"
+        ] = "unknown_kind"
         source = SimpleNamespace(
             feature_snapshot=feature_snapshot,
-            feature_extraction_result=SimpleNamespace(
-                path_group_validation_export=path_group_validation_export()
-            ),
+            feature_extraction_result=SimpleNamespace(),
         )
 
-        with self.assertRaisesRegex(ValueError, INVALID_PHYSOPT_GROUP_SELECTION):
+        with self.assertRaisesRegex(ValueError, UNSUPPORTED_GENERATED_PATH_GROUP_KIND):
             resolve_selected_candidate_groups(
                 source,
                 target_path_group_ids=_target_ids(),
             )
+
+    def test_resolves_clustered_generated_group_without_legacy_validation(self) -> None:
+        source = SimpleNamespace(
+            feature_snapshot=evidence_feature_snapshot_dict(),
+            feature_extraction_result=SimpleNamespace(),
+        )
+
+        selected = resolve_selected_candidate_groups(
+            source,
+            target_path_group_ids=_target_ids(),
+        )
+
+        self.assertEqual(len(selected), 1)
+        self.assertEqual(selected[0].candidate_group_id, "PG_AUTO_0")
+        self.assertEqual(selected[0].generated_vivado_path_group_name, "PG_AUTO_0")
+        self.assertEqual(selected[0].group_kind, "critical_path_branch_cluster")
+        self.assertIn("-through ${PG_AUTO_0_THROUGH}", selected[0].group_path_command)
+        self.assertIn("group_path -default", selected[0].cleanup_group_path_command)
+
+    def test_resolves_exact_seed_boundary_fallback_without_through(self) -> None:
+        group = candidate_path_group_snapshot()["candidate_path_groups"][0]
+        group = {
+            **group,
+            "candidate_group_id": "PG_AUTO_1",
+            "generated_vivado_path_group_name": "PG_AUTO_1",
+            "group_name": "PG_AUTO_1",
+            "group_kind": "exact_seed_boundary",
+            "no_through_fallback": True,
+            "covered_seed_count": 1,
+            "emit_through": None,
+            "emit_through_object_kind": None,
+            "emit_through_object_name": None,
+            "emit_through_resolver_kind": None,
+            "match_anchor": None,
+            "covered_seed_path_ids": ["seed_path_0001"],
+            "from_set": ["top/src_reg/C"],
+            "to_set": ["top/dst_reg/D"],
+            "group_width": 1,
+            "generated_group_path_tcl": (
+                "set PG_AUTO_1_FROM [get_pins -quiet [list {top/src_reg/C}]]\n"
+                "set PG_AUTO_1_TO [get_pins -quiet [list {top/dst_reg/D}]]\n"
+                "group_path -name {PG_AUTO_1} \\\n"
+                "  -from ${PG_AUTO_1_FROM} \\\n"
+                "  -to   ${PG_AUTO_1_TO}"
+            ),
+            "generated_tcl_resolution": {
+                "group_name": "PG_AUTO_1",
+                "group_kind": "exact_seed_boundary",
+                "status": "ok",
+                "no_through_fallback": True,
+                "from_count": 1,
+                "to_count": 1,
+                "through_count": 0,
+                "through_kind": None,
+                "through_name": None,
+                "group_width": 1,
+                "max_group_width": 512,
+                "duplicate_predicate": False,
+            },
+        }
+        source = {
+            "candidate_path_group_snapshot": candidate_path_group_snapshot(
+                current_most_critical_group_id="PG_AUTO_1",
+                candidate_path_groups=[group],
+            )
+        }
+
+        selected = resolve_selected_candidate_groups(
+            source,
+            target_path_group_ids=("PG_AUTO_1",),
+        )
+
+        self.assertEqual(selected[0].group_kind, "exact_seed_boundary")
+        self.assertNotIn("-through", selected[0].group_path_command)
+        self.assertNotIn("-through", selected[0].cleanup_group_path_command)
+
+    def test_missing_generated_tcl_is_rejected(self) -> None:
+        snapshot = candidate_path_group_snapshot()
+        snapshot["candidate_path_groups"][0]["generated_group_path_tcl"] = ""
+
+        with self.assertRaisesRegex(ValueError, "missing_generated_path_group_tcl"):
+            resolve_selected_candidate_groups(
+                {"candidate_path_group_snapshot": snapshot},
+                target_path_group_ids=_target_ids(),
+            )
+
+    def test_failed_cheap_resolution_is_rejected(self) -> None:
+        snapshot = candidate_path_group_snapshot()
+        snapshot["candidate_path_groups"][0]["generated_tcl_resolution"]["status"] = "failed"
+
+        with self.assertRaisesRegex(ValueError, "path_group_tcl_resolution_failed"):
+            resolve_selected_candidate_groups(
+                {"candidate_path_group_snapshot": snapshot},
+                target_path_group_ids=_target_ids(),
+            )
+
+    def test_unsafe_generated_tcl_is_rejected(self) -> None:
+        snapshot = candidate_path_group_snapshot()
+        snapshot["candidate_path_groups"][0]["generated_group_path_tcl"] += (
+            "\nphys_opt_design -routing_opt"
+        )
+
+        with self.assertRaisesRegex(ValueError, "invalid_generated_path_group_tcl"):
+            resolve_selected_candidate_groups(
+                {"candidate_path_group_snapshot": snapshot},
+                target_path_group_ids=_target_ids(),
+            )
+
+    def test_generated_vivado_name_can_differ_from_candidate_id(self) -> None:
+        snapshot = candidate_path_group_snapshot()
+        group = snapshot["candidate_path_groups"][0]
+        group["candidate_group_id"] = "pg_1234567890"
+        snapshot["current_most_critical_group_id"] = "pg_1234567890"
+        source = {
+            "candidate_path_group_snapshot": snapshot,
+        }
+        entry = preset_by_id(build_action_presets(), ActionId.PHYSOPT_RUNTIME.value)
+        entry = replace(
+            entry,
+            params={
+                **entry.params,
+                "target_path_group_ids": ["pg_1234567890"],
+            },
+        )
+        session = _FakePhysoptSession()
+
+        result = PhysoptPortfolioRecipe().execute(
+            RecipeExecutionRequest(
+                candidate_id="0001_physopt-runtime",
+                iteration=1,
+                catalog_entry=entry,
+                snapshot=source,
+                scratch_checkpoint_path=Path("scratch_1.dcp"),
+                contest_clock="clk_fpl26contest",
+                vivado_session=session,
+                open_checkpoint_before_execution=False,
+            )
+        )
+
+        self.assertTrue(result.mutated)
+        self.assertEqual(
+            session.calls[0][5:7],
+            (("PG_AUTO_0",), ("pg_1234567890",)),
+        )
+        self.assertEqual(
+            result.provenance.scope_data["path_group_names"],
+            ["PG_AUTO_0"],
+        )
+        self.assertEqual(
+            result.provenance.scope_data["target_candidate_group_ids"],
+            ["pg_1234567890"],
+        )
 
 
 class _FakePhysoptSession:
@@ -405,9 +555,7 @@ def _entry_with_target_ids(action_id: str) -> ActionPreset:
 def _measurement_snapshot():
     return SimpleNamespace(
         feature_snapshot=evidence_feature_snapshot_object(),
-        feature_extraction_result=SimpleNamespace(
-            path_group_validation_export=path_group_validation_export()
-        ),
+        feature_extraction_result=SimpleNamespace(),
     )
 
 

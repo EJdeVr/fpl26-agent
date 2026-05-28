@@ -3,9 +3,10 @@ from __future__ import annotations
 import unittest
 
 from fpl26_agent.feature_extraction_limits import feature_extraction_limit_hard_max
-from fpl26_agent.features.candidate_groups import build_candidate_path_group_snapshot
-from fpl26_agent.features.rapidwright_mapping import build_candidate_group_mapping_payload
+from fpl26_agent.features.path_group_creation import GROUP_KIND_EXACT_SEED_BOUNDARY
+from fpl26_agent.features.rapidwright_mapping import build_path_group_predicate_mapping_payload
 from fpl26_agent.features.vivado_timing import (
+    PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
     VivadoTimingExportError,
     parse_vivado_critical_paths_output,
 )
@@ -36,30 +37,35 @@ class VivadoTimingPathCapTests(unittest.TestCase):
         with self.assertRaisesRegex(VivadoTimingExportError, "ordered_pins emitted_count mismatch"):
             parse_vivado_critical_paths_output(output)
 
-    def test_candidate_group_snapshot_exposes_group_source_limits(self) -> None:
+    def test_predicate_payload_exposes_group_source_limits(self) -> None:
         export = parse_vivado_critical_paths_output(_sample_export_output())
 
-        snapshot = build_candidate_path_group_snapshot(export, iteration=0, top_k=1)
+        payload = build_path_group_predicate_mapping_payload(
+            checkpoint=_checkpoint(),
+            seed_pool_export=_seed_pool_from_export(export),
+            path_group_clustering=_clustering_from_export(export),
+        )
 
-        group = snapshot["candidate_path_groups"][0]
-        evidence_limits = group["evidence_limits"]
+        group = payload["candidate_groups"][0]
+        evidence_limits = group["vivado_path_evidence_limits"]
         self.assertTrue(evidence_limits["source_limited"])
-        self.assertEqual(evidence_limits["paths_with_truncated_ordered_pins"], 1)
-        self.assertEqual(evidence_limits["paths_with_truncated_branch_records"], 1)
-        self.assertIn("omitted pins", evidence_limits["notes"][0])
+        self.assertEqual(
+            evidence_limits["limits"]["ordered_pins"]["paths_with_truncation"],
+            1,
+        )
+        self.assertEqual(
+            evidence_limits["limits"]["branch_records"]["paths_with_truncation"],
+            1,
+        )
+        self.assertIn("capped Vivado timing-path object", evidence_limits["notes"][0])
 
     def test_rapidwright_payload_marks_capped_branch_observations(self) -> None:
         export = parse_vivado_critical_paths_output(_sample_export_output())
-        snapshot = build_candidate_path_group_snapshot(export, iteration=0, top_k=1)
 
-        payload = build_candidate_group_mapping_payload(
-            checkpoint={
-                "path": "C:/tmp/example.dcp",
-                "byte_count": 10,
-                "sha256": "a" * 64,
-            },
-            candidate_path_group_snapshot=snapshot,
-            vivado_path_export=export,
+        payload = build_path_group_predicate_mapping_payload(
+            checkpoint=_checkpoint(),
+            seed_pool_export=_seed_pool_from_export(export),
+            path_group_clustering=_clustering_from_export(export),
         )
 
         group = payload["candidate_groups"][0]
@@ -81,8 +87,12 @@ class VivadoTimingPathCapTests(unittest.TestCase):
             2,
         )
 
-        snapshot = build_candidate_path_group_snapshot(export, iteration=0, top_k=1)
-        group_limits = snapshot["candidate_path_groups"][0]["evidence_limits"]
+        payload = build_path_group_predicate_mapping_payload(
+            checkpoint=_checkpoint(),
+            seed_pool_export=_seed_pool_from_export(export),
+            path_group_clustering=_clustering_from_export(export),
+        )
+        group_limits = payload["candidate_groups"][0]["vivado_path_evidence_limits"]
         group_branch = group_limits["branch_extraction"]
         self.assertTrue(group_branch["source_limited"])
         self.assertEqual(
@@ -104,16 +114,11 @@ class VivadoTimingPathCapTests(unittest.TestCase):
 
     def test_rapidwright_payload_marks_budget_limited_branch_observations(self) -> None:
         export = parse_vivado_critical_paths_output(_budget_limited_export_output())
-        snapshot = build_candidate_path_group_snapshot(export, iteration=0, top_k=1)
 
-        payload = build_candidate_group_mapping_payload(
-            checkpoint={
-                "path": "C:/tmp/example.dcp",
-                "byte_count": 10,
-                "sha256": "a" * 64,
-            },
-            candidate_path_group_snapshot=snapshot,
-            vivado_path_export=export,
+        payload = build_path_group_predicate_mapping_payload(
+            checkpoint=_checkpoint(),
+            seed_pool_export=_seed_pool_from_export(export),
+            path_group_clustering=_clustering_from_export(export),
         )
 
         observation = payload["candidate_groups"][0]["route_branch_observations"][0]
@@ -138,6 +143,59 @@ class _FailIfRunTclSession:
 
     def run_tcl(self, *_args, **_kwargs):  # pragma: no cover - failure path helper
         raise AssertionError("run_tcl should not be called for invalid caps")
+
+
+def _checkpoint() -> dict[str, object]:
+    return {"path": "C:/tmp/example.dcp", "byte_count": 10, "sha256": "a" * 64}
+
+
+def _seed_pool_from_export(export) -> dict[str, object]:
+    return {
+        "path_group_seed_pool_export_schema": PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
+        "source": "Vivado report_timing",
+        "target_clock": export.target_clock,
+        "query": {"max_paths_requested": 1, "nworst_requested": 1},
+        "paths": [path.to_dict() for path in export.paths],
+    }
+
+
+def _clustering_from_export(export) -> dict[str, object]:
+    path = export.paths[0]
+    path_id = f"seed_path_{path.path_rank:04d}"
+    return {
+        "schema_version": "path_group_object_fallback_clustering_v1",
+        "groups": [
+            {
+                "group_name": "PG_AUTO_0",
+                "group_kind": GROUP_KIND_EXACT_SEED_BOUNDARY,
+                "seed_path_id": path_id,
+                "seed_rank": path.path_rank,
+                "seed_slack": path.slack_ns,
+                "seed_startpoint": path.timing_startpoint_pin,
+                "seed_endpoint": path.timing_endpoint_pin,
+                "covered_seed_path_ids": [path_id],
+                "covered_seed_paths": [
+                    {
+                        "path_id": path_id,
+                        "rank": path.path_rank,
+                        "slack": path.slack_ns,
+                        "startpoint": path.timing_startpoint_pin,
+                        "endpoint": path.timing_endpoint_pin,
+                        "admission_reason": "seed_anchor",
+                        "branch_overlap_status": "seed",
+                        "emit_through_present": False,
+                    }
+                ],
+                "from_set": [path.timing_startpoint_pin],
+                "to_set": [path.timing_endpoint_pin],
+                "group_width": 1,
+                "max_group_width": 512,
+                "match_anchor": None,
+                "emit_through": None,
+                "no_through_fallback": True,
+            }
+        ],
+    }
 
 
 def _sample_export_output() -> str:

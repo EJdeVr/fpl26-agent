@@ -77,6 +77,13 @@ class ActionRegistryTests(unittest.TestCase):
                 "target_path_group_ids": ["pg_1234567890"],
             },
         )
+        registry.validate_params(
+            ActionId.PHYSOPT_RUNTIME.value,
+            {
+                "physopt_mode": "scoped_routing_opt",
+                "target_path_group_ids": ["PG_AUTO_0"],
+            },
+        )
         registry.validate_params(ActionId.PHYSOPT_HOLD_FIX.value, {})
         registry.validate_params(
             ActionId.PHYSOPT_HOLD_FIX.value,

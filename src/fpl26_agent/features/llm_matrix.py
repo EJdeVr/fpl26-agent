@@ -237,6 +237,7 @@ def _project_candidate_group(
     projected: dict[str, Any] = {
         "candidate_group_id": candidate_group_id,
         "criticality_rank": criticality_rank,
+        "path_group": _project_path_group_predicate(group),
         "timing": _project_timing(group),
         "route_branches": _project_route_branches(group.get("route_branches")),
     }
@@ -251,6 +252,39 @@ def _project_candidate_group(
         )
     )
     projected["blockers"] = _project_blockers(group.get("blockers"))
+    return projected
+
+
+def _project_path_group_predicate(group: Mapping[str, Any]) -> dict[str, Any]:
+    projected = _project_mapping_fields(
+        group,
+        (
+            "group_kind",
+            "seed_rank",
+            "seed_slack",
+            "covered_seed_count",
+            "group_width",
+            "max_group_width",
+            "match_anchor_kind",
+            "emit_through_object_kind",
+        ),
+    )
+    if group.get("group_kind") == "exact_seed_boundary":
+        projected["exact_seed_boundary_fallback"] = True
+    else:
+        projected["exact_seed_boundary_fallback"] = False
+    if isinstance(group.get("no_through_fallback"), bool):
+        projected["no_through_fallback"] = group["no_through_fallback"]
+    if isinstance(group.get("object_fallback_evidence"), bool):
+        projected["object_fallback_evidence"] = group["object_fallback_evidence"]
+    for source_field, output_field in (
+        ("branch_status_counts", "branch_status_counts"),
+        ("branch_resolution_status_counts", "branch_resolution_status_counts"),
+        ("admission_reason_counts", "admission_reason_counts"),
+    ):
+        value = group.get(source_field)
+        if isinstance(value, Mapping):
+            projected[output_field] = _copy_json_like(value)
     return projected
 
 
@@ -593,10 +627,40 @@ def _project_cross_group_context(
                     if isinstance(relationship, Mapping)
                     else None
                 ),
-                "shared_data_source_count": _shared_count(
+                "shared_seed_path_count": _shared_count(
                     relationship,
-                    count_field="shared_data_source_count",
-                    list_field="shared_data_sources",
+                    count_field="shared_seed_path_count",
+                    list_field="shared_seed_path_ids",
+                ),
+                "shared_seed_startpoint_count": _shared_count(
+                    relationship,
+                    count_field="shared_seed_startpoint_count",
+                    list_field="shared_seed_startpoints",
+                ),
+                "shared_seed_endpoint_count": _shared_count(
+                    relationship,
+                    count_field="shared_seed_endpoint_count",
+                    list_field="shared_seed_endpoints",
+                ),
+                "shared_emit_through_object_count": _shared_count(
+                    relationship,
+                    count_field="shared_emit_through_object_count",
+                    list_field="shared_emit_through_objects",
+                ),
+                "shared_match_anchor_resource_count": _shared_count(
+                    relationship,
+                    count_field="shared_match_anchor_resource_count",
+                    list_field="shared_match_anchor_resources",
+                ),
+                "shared_vivado_congestion_area_count": _nested_shared_count(
+                    relationship,
+                    container_field="shared_physical_regions",
+                    list_field="vivado_congestion_area_ids",
+                ),
+                "shared_rapidwright_pressure_region_count": _nested_shared_count(
+                    relationship,
+                    container_field="shared_physical_regions",
+                    list_field="rapidwright_pressure_region_ids",
                 ),
                 "shared_net_count": _shared_count(
                     relationship,
@@ -759,6 +823,24 @@ def _shared_count(value: Any, *, count_field: str, list_field: str) -> int:
         items = value.get(list_field)
         if isinstance(items, Sequence) and not isinstance(items, (str, bytes, bytearray)):
             return len(items)
+    return 0
+
+
+def _nested_shared_count(
+    value: Any,
+    *,
+    container_field: str,
+    list_field: str,
+) -> int:
+    if isinstance(value, Mapping):
+        nested = value.get(container_field)
+        if isinstance(nested, Mapping):
+            items = nested.get(list_field)
+            if isinstance(items, Sequence) and not isinstance(
+                items,
+                (str, bytes, bytearray),
+            ):
+                return len(items)
     return 0
 
 

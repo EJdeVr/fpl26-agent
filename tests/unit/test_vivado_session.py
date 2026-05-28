@@ -461,6 +461,71 @@ class VivadoSessionTests(unittest.TestCase):
         self.assertEqual(result.path_group_names, ("pg_a", "pg_b"))
         self.assertEqual(result.local_timing, ())
 
+    def test_run_physopt_design_allows_generated_name_distinct_from_candidate_id(self) -> None:
+        session = VivadoSession()
+        sample = "\n".join(
+            [
+                "FPL26_CANDIDATE_PHYSOPT_GLOBAL_TIMING schema_version=1 status=ok "
+                "label=before setup_wns_ns=-0.200000 setup_tns_ns=-2.000000 "
+                "report_file=before.rpt",
+                "FPL26_CANDIDATE_PHYSOPT_LOCAL_TIMING schema_version=1 status=ok "
+                "label=before candidate_group_id=pg_1234567890 "
+                "worst_slack_ns=-0.200000 path_count=2 report_file=local_before.rpt",
+                "FPL26_CANDIDATE_PHYSOPT_LOCAL_TIMING schema_version=1 status=ok "
+                "label=after candidate_group_id=pg_1234567890 "
+                "worst_slack_ns=-0.100000 path_count=2 report_file=local_after.rpt",
+                "FPL26_CANDIDATE_PHYSOPT_GLOBAL_TIMING schema_version=1 status=ok "
+                "label=after setup_wns_ns=-0.100000 setup_tns_ns=-1.000000 "
+                "report_file=after.rpt",
+                "FPL26_CANDIDATE_PHYSOPT schema_version=1 status=ok "
+                "preset=physopt.runtime physopt_directive=routing_opt "
+                "physopt_mode=scoped_routing_opt "
+                "target_candidate_group_ids=pg_1234567890 "
+                "path_group_names=PG_AUTO_0 "
+                "physopt_command={phys_opt_design -routing_opt -path_groups {PG_AUTO_0}} "
+                "cleanup_succeeded=true",
+            ]
+        )
+        create_tcl = (
+            "set PG_AUTO_0_FROM [get_pins -quiet [list {top/src_reg/C}]]\n"
+            "set PG_AUTO_0_TO [get_pins -quiet [list {top/dst_reg/D}]]\n"
+            "set PG_AUTO_0_THROUGH [get_nets -quiet [list {top/net0}]]\n"
+            "group_path -name {PG_AUTO_0} \\\n"
+            "  -from    ${PG_AUTO_0_FROM} \\\n"
+            "  -through ${PG_AUTO_0_THROUGH} \\\n"
+            "  -to      ${PG_AUTO_0_TO}"
+        )
+        cleanup_tcl = (
+            "group_path -default \\\n"
+            "  -from ${PG_AUTO_0_FROM} \\\n"
+            "  -through ${PG_AUTO_0_THROUGH} \\\n"
+            "  -to   ${PG_AUTO_0_TO}"
+        )
+        with mock.patch.object(session, "run_tcl", return_value=TclRunResult(sample)) as run:
+            result = session.run_physopt_design(
+                preset_name="physopt.runtime",
+                physopt_directive="routing_opt",
+                physopt_mode="scoped_routing_opt",
+                physopt_options=("-routing_opt",),
+                path_group_names=("PG_AUTO_0",),
+                target_candidate_group_ids=("pg_1234567890",),
+                group_path_commands=(create_tcl,),
+                cleanup_group_path_commands=(cleanup_tcl,),
+                report_dir="reports",
+                timeout_sec=180,
+            )
+
+        script = run.call_args.args[0]
+        self.assertIn(
+            "fpl26_candidate_physopt_emit_local_timing {before} "
+            "{pg_1234567890} {PG_AUTO_0}",
+            script,
+        )
+        self.assertIn("set fpl26_candidate_physopt_path_groups [list {PG_AUTO_0}]", script)
+        self.assertEqual(result.target_candidate_group_ids, ("pg_1234567890",))
+        self.assertEqual(result.path_group_names, ("PG_AUTO_0",))
+        self.assertEqual(result.local_timing[0].candidate_group_id, "pg_1234567890")
+
     def test_route_repair_sources_helper_and_uses_explicit_timeout(self) -> None:
         session = VivadoSession()
         sample = (

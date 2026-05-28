@@ -1625,9 +1625,10 @@ def _validate_physopt_certificate(
             "physopt target_candidate_group_ids are missing or invalid",
         )
         _expect(
-            path_group_names == target_ids,
+            _valid_vivado_path_group_names(path_group_names)
+            and len(path_group_names) == len(target_ids),
             errors,
-            "physopt generated path_group_names do not match target ids",
+            "physopt generated path_group_names do not align with target ids",
         )
         _expect(
             not vivado_path_groups,
@@ -1687,6 +1688,26 @@ def _validate_physopt_certificate(
             errors,
             "physopt cleanup_group_path_commands are missing",
         )
+        _expect(
+            _optional_aligned_string_list(scope_data.get("generated_group_kinds"), target_ids),
+            errors,
+            "physopt generated_group_kinds do not match selected group count",
+        )
+        _expect(
+            _optional_aligned_bool_list(scope_data.get("no_through_fallback_flags"), target_ids),
+            errors,
+            "physopt no_through_fallback_flags do not match selected group count",
+        )
+        _expect(
+            _optional_aligned_nonnegative_int_list(scope_data.get("covered_seed_counts"), target_ids),
+            errors,
+            "physopt covered_seed_counts do not match selected group count",
+        )
+        _expect(
+            _optional_aligned_nonnegative_int_list(scope_data.get("group_widths"), target_ids),
+            errors,
+            "physopt group_widths do not match selected group count",
+        )
     else:
         _expect(not group_path_commands, errors, "physopt group_path_commands must be empty")
         _expect(
@@ -1745,13 +1766,19 @@ def _valid_candidate_group_ids(value: list[str]) -> bool:
     if len(value) != len(set(value)):
         return False
     for item in value:
-        if not item.startswith("pg_"):
-            return False
-        suffix = item[3:]
-        if len(suffix) not in {10, 12}:
-            return False
-        if any(char not in "0123456789abcdef" for char in suffix):
-            return False
+        if item.startswith("pg_"):
+            suffix = item[3:]
+            if len(suffix) not in {10, 12}:
+                return False
+            if any(char not in "0123456789abcdef" for char in suffix):
+                return False
+            continue
+        if item.startswith("PG_AUTO_"):
+            suffix = item[len("PG_AUTO_"):]
+            if not suffix.isdecimal():
+                return False
+            continue
+        return False
     return True
 
 
@@ -1794,6 +1821,29 @@ def _expected_physopt_command(
 def _valid_non_empty_string_list(value: object) -> bool:
     items = _string_list(value)
     return bool(items) and len(items) == _list_len(value)
+
+
+def _optional_aligned_string_list(value: object, target_ids: list[str]) -> bool:
+    if value is None:
+        return True
+    items = _string_list(value)
+    return len(items) == len(target_ids) and len(items) == _list_len(value)
+
+
+def _optional_aligned_bool_list(value: object, target_ids: list[str]) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, list) or len(value) != len(target_ids):
+        return False
+    return all(isinstance(item, bool) for item in value)
+
+
+def _optional_aligned_nonnegative_int_list(value: object, target_ids: list[str]) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, list) or len(value) != len(target_ids):
+        return False
+    return all(_int(item) >= 0 for item in value)
 
 
 def _valid_physopt_reports(value: object) -> bool:

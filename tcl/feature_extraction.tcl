@@ -53,16 +53,6 @@ proc fpl26_feature_error {step reason message} {
         message $message]
 }
 
-proc fpl26_feature_selector_error {candidate_group_id step reason message} {
-    fpl26_feature_put_record FPL26_FEATURE_SELECTOR_ERROR [list \
-        schema_version 1 \
-        status error \
-        candidate_group_id $candidate_group_id \
-        step $step \
-        reason $reason \
-        message $message]
-}
-
 proc fpl26_feature_global_error {step reason message} {
     fpl26_feature_put_record FPL26_FEATURE_GLOBAL_ERROR [list \
         schema_version 1 \
@@ -1039,7 +1029,7 @@ proc fpl26_export_path_group_seed_pool {
     }
 }
 
-proc fpl26_feature_resolve_exact_pin {role pin_name} {
+proc fpl26_feature_resolve_pin {role pin_name} {
     if {$pin_name eq ""} {
         error "$role must be non-empty"
     }
@@ -1059,7 +1049,7 @@ proc fpl26_feature_resolve_exact_pin {role pin_name} {
     return [lindex $exact_matches 0]
 }
 
-proc fpl26_feature_resolve_exact_pin_list {role pin_names require_non_empty} {
+proc fpl26_feature_resolve_pin_list {role pin_names require_non_empty} {
     if {$require_non_empty && [llength $pin_names] < 1} {
         error "$role must contain at least one pin"
     }
@@ -1070,7 +1060,7 @@ proc fpl26_feature_resolve_exact_pin_list {role pin_names require_non_empty} {
             error "$role contains duplicate pin '$pin_name'"
         }
         lappend seen_names $pin_name
-        lappend resolved [fpl26_feature_resolve_exact_pin $role $pin_name]
+        lappend resolved [fpl26_feature_resolve_pin $role $pin_name]
     }
     return $resolved
 }
@@ -1322,8 +1312,8 @@ proc fpl26_resolve_generated_path_group_tcl {max_group_width groups} {
                 }
                 lappend seen_predicates $predicate_key
 
-                set from_objects [fpl26_feature_resolve_exact_pin_list generated_path_group_from $from_names 1]
-                set to_objects [fpl26_feature_resolve_exact_pin_list generated_path_group_to $to_names 1]
+                set from_objects [fpl26_feature_resolve_pin_list generated_path_group_from $from_names 1]
+                set to_objects [fpl26_feature_resolve_pin_list generated_path_group_to $to_names 1]
                 set from_count [llength $from_objects]
                 set to_count [llength $to_objects]
 
@@ -1378,373 +1368,6 @@ proc fpl26_resolve_generated_path_group_tcl {max_group_width groups} {
         fpl26_feature_error $step generated_path_group_resolution_failed $message
         error $message
     }
-}
-
-proc fpl26_feature_selector_timing_paths {analysis from_pin endpoint_pins max_paths nworst} {
-    set command [list get_timing_paths -$analysis -from $from_pin]
-    lappend command -to $endpoint_pins -max_paths $max_paths -nworst $nworst
-    return [{*}$command]
-}
-
-proc fpl26_feature_emit_selector_setup_path {
-    candidate_group_id
-    path_rank
-    path
-    {max_ordered_pins 1024}
-    {max_ordered_cells 1024}
-    {max_branch_records 1024}
-    {branch_pair_scan_limit 128}
-    {segment_fallback_limit 16}
-} {
-    set fields [concat \
-        [list candidate_group_id $candidate_group_id] \
-        [fpl26_feature_timing_path_fields \
-            $path_rank $path $max_ordered_pins $max_ordered_cells $max_branch_records \
-            $branch_pair_scan_limit $segment_fallback_limit]]
-    fpl26_feature_put_record FPL26_FEATURE_SELECTOR_SETUP_PATH $fields
-}
-
-proc fpl26_feature_emit_selector_hold {candidate_group_id hold_paths} {
-    set queried_path_count [llength $hold_paths]
-    if {$queried_path_count < 1} {
-        fpl26_feature_put_record FPL26_FEATURE_SELECTOR_HOLD [list \
-            schema_version 1 \
-            status ok \
-            candidate_group_id $candidate_group_id \
-            source {Vivado hold query with same selector} \
-            collected false \
-            queried_path_count 0 \
-            min_slack_ns {} \
-            reason no_hold_paths_returned]
-        return
-    }
-    set min_slack {}
-    foreach path $hold_paths {
-        if {[lsearch -exact [list_property $path] SLACK] < 0} {
-            error "hold TIMING_PATH missing required property: SLACK"
-        }
-        set slack [get_property SLACK $path]
-        if {![string is double -strict $slack]} {
-            error "hold TIMING_PATH SLACK is not numeric"
-        }
-        if {$min_slack eq "" || double($slack) < double($min_slack)} {
-            set min_slack $slack
-        }
-    }
-    fpl26_feature_put_record FPL26_FEATURE_SELECTOR_HOLD [list \
-        schema_version 1 \
-        status ok \
-        candidate_group_id $candidate_group_id \
-        source {Vivado hold query with same selector} \
-        collected true \
-        queried_path_count $queried_path_count \
-        min_slack_ns [format %.6f $min_slack] \
-        reason {}]
-}
-
-proc fpl26_validate_candidate_selector {
-    target_clock
-    candidate_group_id
-    timing_startpoint_pin
-    timing_endpoint_pins
-    max_paths
-    nworst
-    {max_ordered_pins 1024}
-    {max_ordered_cells 1024}
-    {max_branch_records 1024}
-    {branch_pair_scan_limit 128}
-    {segment_fallback_limit 16}
-} {
-    set step validate_inputs
-    if {[catch {
-        if {$target_clock eq ""} {
-            error "target_clock must be non-empty"
-        }
-        if {$candidate_group_id eq ""} {
-            error "candidate_group_id must be non-empty"
-        }
-        if {$timing_startpoint_pin eq ""} {
-            error "timing_startpoint_pin must be non-empty"
-        }
-        if {![string is integer -strict $max_paths] || $max_paths < 1} {
-            error "max_paths must be a positive integer"
-        }
-        if {![string is integer -strict $nworst] || $nworst < 1} {
-            error "nworst must be a positive integer"
-        }
-        set max_ordered_pins [fpl26_feature_validate_positive_integer max_ordered_pins $max_ordered_pins]
-        set max_ordered_cells [fpl26_feature_validate_positive_integer max_ordered_cells $max_ordered_cells]
-        set max_branch_records [fpl26_feature_validate_positive_integer max_branch_records $max_branch_records]
-        set branch_pair_scan_limit [fpl26_feature_validate_positive_integer branch_pair_scan_limit $branch_pair_scan_limit]
-        set segment_fallback_limit [fpl26_feature_validate_nonnegative_integer segment_fallback_limit $segment_fallback_limit]
-
-        set step resolve_selector_pins
-        set from_pin [fpl26_feature_resolve_exact_pin timing_startpoint_pin $timing_startpoint_pin]
-        set endpoint_pins [fpl26_feature_resolve_exact_pin_list timing_endpoint_pins $timing_endpoint_pins 1]
-
-        set step query_setup_paths
-        set setup_paths [fpl26_feature_selector_timing_paths setup $from_pin $endpoint_pins $max_paths $nworst]
-        set queried_path_count [llength $setup_paths]
-        foreach path $setup_paths {
-            fpl26_feature_validate_path_properties $path
-        }
-
-        set step query_hold_paths
-        set hold_paths [fpl26_feature_selector_timing_paths hold $from_pin $endpoint_pins $max_paths $nworst]
-
-        set truncated_by_cap false
-        if {$queried_path_count == $max_paths} {
-            set truncated_by_cap true
-        }
-        fpl26_feature_reset_net_name_cache
-        fpl26_feature_put_record FPL26_FEATURE_SELECTOR_VALIDATION [list \
-            schema_version 1 \
-            status ok \
-            candidate_group_id $candidate_group_id \
-            target_clock $target_clock \
-            source {Vivado get_timing_paths} \
-            setup true \
-            max_paths_requested $max_paths \
-            nworst_requested $nworst \
-            timing_path_max_ordered_pins $max_ordered_pins \
-            timing_path_max_ordered_cells $max_ordered_cells \
-            timing_path_max_branch_records $max_branch_records \
-            timing_path_branch_pair_scan_limit $branch_pair_scan_limit \
-            timing_path_segment_fallback_limit $segment_fallback_limit \
-            queried_path_count $queried_path_count \
-            truncated_by_cap $truncated_by_cap]
-
-        set step emit_setup_paths
-        set path_rank 0
-        foreach path $setup_paths {
-            incr path_rank
-            fpl26_feature_emit_selector_setup_path \
-                $candidate_group_id $path_rank $path \
-                $max_ordered_pins $max_ordered_cells $max_branch_records \
-                $branch_pair_scan_limit $segment_fallback_limit
-        }
-
-        set step emit_hold_summary
-        fpl26_feature_emit_selector_hold $candidate_group_id $hold_paths
-    } message]} {
-        fpl26_feature_selector_error $candidate_group_id $step selector_validation_failed $message
-    }
-}
-
-proc fpl26_begin_generated_path_group_validation {target_clock max_paths nworst group_count} {
-    if {$target_clock eq ""} {
-        error "target_clock must be non-empty"
-    }
-    if {![string is integer -strict $max_paths] || $max_paths < 1} {
-        error "max_paths must be a positive integer"
-    }
-    if {![string is integer -strict $nworst] || $nworst < 1} {
-        error "nworst must be a positive integer"
-    }
-    if {![string is integer -strict $group_count] || $group_count < 0} {
-        error "group_count must be a non-negative integer"
-    }
-    fpl26_feature_put_record FPL26_FEATURE_PATH_GROUP_EXPORT [list \
-        schema_version 1 \
-        status ok \
-        target_clock $target_clock \
-        source {Vivado group_path + report_timing -group} \
-        max_paths_requested $max_paths \
-        nworst_requested $nworst \
-        group_count $group_count \
-        cleanup_strategy group_path_default]
-}
-
-proc fpl26_feature_exact_path_groups {group_name} {
-    set lookup_name [fpl26_feature_glob_escape $group_name]
-    set matches [get_path_groups -quiet $lookup_name]
-    set exact_path_groups [list]
-    foreach path_group $matches {
-        set path_group_name [fpl26_feature_object_or_value_name $path_group]
-        if {$path_group_name eq $group_name} {
-            lappend exact_path_groups $path_group
-        }
-    }
-    return $exact_path_groups
-}
-
-proc fpl26_feature_path_group_setup_paths {path_group max_paths nworst} {
-    return [get_timing_paths -group $path_group -setup -max_paths $max_paths -nworst $nworst]
-}
-
-proc fpl26_feature_path_group_command {mode group_name from_pin endpoint_pins} {
-    if {$mode eq "create"} {
-        set command [list group_path -name $group_name -from $from_pin]
-    } elseif {$mode eq "default"} {
-        set command [list group_path -default -from $from_pin]
-    } else {
-        error "unsupported path group command mode '$mode'"
-    }
-    lappend command -to $endpoint_pins
-    return $command
-}
-
-proc fpl26_validate_generated_path_group {
-    target_clock
-    candidate_group_id
-    generated_vivado_path_group_name
-    timing_startpoint_pin
-    timing_endpoint_pins
-    max_paths
-    nworst
-} {
-    set step validate_inputs
-    set status ok
-    set reason {}
-    set message {}
-    set created false
-    set get_path_groups_exact_count 0
-    set report_timing_group_succeeded false
-    set report_timing_path_count {}
-    set worst_slack_ns {}
-    set cleanup_succeeded true
-    set post_cleanup_exact_count {}
-    set post_cleanup_path_count {}
-    set from_pin {}
-    set endpoint_pins {}
-    set actual_group_path_from_pin {}
-
-    if {[catch {
-        if {$target_clock eq ""} {
-            error "target_clock must be non-empty"
-        }
-        if {$candidate_group_id eq ""} {
-            error "candidate_group_id must be non-empty"
-        }
-        if {$generated_vivado_path_group_name ne $candidate_group_id} {
-            error "generated_vivado_path_group_name must equal candidate_group_id"
-        }
-        if {$timing_startpoint_pin eq ""} {
-            error "timing_startpoint_pin must be non-empty"
-        }
-        if {![string is integer -strict $max_paths] || $max_paths < 1} {
-            error "max_paths must be a positive integer"
-        }
-        if {![string is integer -strict $nworst] || $nworst < 1} {
-            error "nworst must be a positive integer"
-        }
-
-        set step resolve_selector_pins
-        set from_pin [fpl26_feature_resolve_exact_pin timing_startpoint_pin $timing_startpoint_pin]
-        set endpoint_pins [fpl26_feature_resolve_exact_pin_list timing_endpoint_pins $timing_endpoint_pins 1]
-        set actual_group_path_from_pin $timing_startpoint_pin
-
-        set step check_existing_path_group
-        set preexisting_groups [fpl26_feature_exact_path_groups $generated_vivado_path_group_name]
-        if {[llength $preexisting_groups] > 0} {
-            set preexisting_path_count 0
-            foreach preexisting_group $preexisting_groups {
-                set preexisting_path_count [expr {$preexisting_path_count + [llength [fpl26_feature_path_group_setup_paths $preexisting_group $max_paths $nworst]]}]
-            }
-            if {$preexisting_path_count > 0} {
-                error [format "path group '%s' already exists with %d setup paths" $generated_vivado_path_group_name $preexisting_path_count]
-            }
-        }
-
-        set step create_path_group
-        set create_command [fpl26_feature_path_group_command create $generated_vivado_path_group_name $from_pin $endpoint_pins]
-        if {[catch {{*}$create_command} create_message]} {
-            error $create_message
-        }
-        set created true
-
-        set step validate_path_group_presence
-        set exact_groups [fpl26_feature_exact_path_groups $generated_vivado_path_group_name]
-        set get_path_groups_exact_count [llength $exact_groups]
-        if {$get_path_groups_exact_count != 1} {
-            error [format "get_path_groups exact-name resolves to %d entries" $get_path_groups_exact_count]
-        }
-        set resolved_path_group [lindex $exact_groups 0]
-
-        set step report_timing_group
-        report_timing -group $resolved_path_group -max_paths $max_paths -nworst $nworst
-        set report_timing_group_succeeded true
-
-        set step query_group_paths
-        set setup_paths [fpl26_feature_path_group_setup_paths $resolved_path_group $max_paths $nworst]
-        set report_timing_path_count [llength $setup_paths]
-        if {$report_timing_path_count < 1} {
-            error "generated path group returned no setup timing paths"
-        }
-        foreach path $setup_paths {
-            if {[lsearch -exact [list_property $path] SLACK] < 0} {
-                error "path group TIMING_PATH missing required property: SLACK"
-            }
-            set slack [get_property SLACK $path]
-            if {![string is double -strict $slack]} {
-                error "path group TIMING_PATH SLACK is not numeric"
-            }
-            if {$worst_slack_ns eq "" || double($slack) < double($worst_slack_ns)} {
-                set worst_slack_ns $slack
-            }
-        }
-        set worst_slack_ns [format %.6f $worst_slack_ns]
-    } caught_message]} {
-        set status error
-        set reason path_group_validation_failed
-        set message $caught_message
-    }
-
-    if {$created eq "true"} {
-        set cleanup_succeeded false
-        if {[catch {
-            set cleanup_command [fpl26_feature_path_group_command default $generated_vivado_path_group_name $from_pin $endpoint_pins]
-            {*}$cleanup_command
-            set post_cleanup_groups [fpl26_feature_exact_path_groups $generated_vivado_path_group_name]
-            set post_cleanup_exact_count [llength $post_cleanup_groups]
-            if {$post_cleanup_exact_count == 0} {
-                set post_cleanup_path_count 0
-                set cleanup_succeeded true
-            } elseif {$post_cleanup_exact_count == 1} {
-                set post_paths [fpl26_feature_path_group_setup_paths [lindex $post_cleanup_groups 0] $max_paths $nworst]
-                set post_cleanup_path_count [llength $post_paths]
-                if {$post_cleanup_path_count == 0} {
-                    set cleanup_succeeded true
-                }
-            }
-            if {$cleanup_succeeded ne "true"} {
-                error [format "cleanup left %s exact path groups and %s setup paths" $post_cleanup_exact_count $post_cleanup_path_count]
-            }
-        } cleanup_message]} {
-            set cleanup_succeeded false
-            if {$status eq "ok"} {
-                set status error
-                set reason path_group_cleanup_failed
-                set message $cleanup_message
-                set step cleanup_path_group
-            } else {
-                append message " cleanup_failed: " $cleanup_message
-            }
-        }
-    }
-
-    fpl26_feature_put_record FPL26_FEATURE_PATH_GROUP_VALIDATION [list \
-        schema_version 1 \
-        status $status \
-        candidate_group_id $candidate_group_id \
-        generated_vivado_path_group_name $generated_vivado_path_group_name \
-        target_clock $target_clock \
-        source {Vivado group_path + report_timing -group} \
-        max_paths_requested $max_paths \
-        nworst_requested $nworst \
-        cleanup_strategy group_path_default \
-        actual_group_path_from_pin $actual_group_path_from_pin \
-        created $created \
-        get_path_groups_exact_count $get_path_groups_exact_count \
-        report_timing_group_succeeded $report_timing_group_succeeded \
-        report_timing_path_count $report_timing_path_count \
-        worst_slack_ns $worst_slack_ns \
-        cleanup_succeeded $cleanup_succeeded \
-        post_cleanup_exact_count $post_cleanup_exact_count \
-        post_cleanup_path_count $post_cleanup_path_count \
-        step $step \
-        reason $reason \
-        message $message]
 }
 
 proc fpl26_feature_unique_list {values} {
@@ -2026,3 +1649,4 @@ proc fpl26_collect_candidate_group_blockers {group_specs} {
         error $message
     }
 }
+

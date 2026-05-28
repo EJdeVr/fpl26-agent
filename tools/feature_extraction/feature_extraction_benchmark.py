@@ -143,8 +143,6 @@ from fpl26_agent.features.vivado_timing import (
     TIMING_PATH_MAX_ORDERED_PINS_DEFAULT,
     TIMING_PATH_SEGMENT_FALLBACK_LIMIT_DEFAULT,
     VIVADO_CRITICAL_PATH_EXPORT_SCHEMA,
-    VIVADO_SELECTOR_VALIDATION_SCHEMA,
-    SelectorValidationExport,
     VivadoCriticalPathExport,
     VivadoPathGroupSeedPoolExport,
     export_path_group_seed_pool,
@@ -154,10 +152,8 @@ from fpl26_agent.features.vivado_path_groups import (
     GENERATED_PATH_GROUP_RESOLUTION_SCHEMA,
     GENERATED_PATH_GROUP_TCL_ARTIFACT,
     GENERATED_PATH_GROUP_TCL_SCHEMA,
-    VIVADO_PATH_GROUP_VALIDATION_SCHEMA,
     GeneratedPathGroupResolutionExport,
     GeneratedPathGroupTclExport,
-    VivadoPathGroupValidationExport,
     cheap_resolve_generated_path_groups,
     render_generated_path_groups_tcl,
 )
@@ -540,29 +536,6 @@ class _TimelineRwWorker:
             lambda: self._inner.reload_from(path),
             details={"path": str(path)},
             result_details=_rw_response_details,
-        )
-
-    def enrich_candidate_path_groups(self, **kwargs: Any) -> Any:
-        details = {
-            "mapping_only": kwargs.get("mapping_only", True),
-            "high_fanout_min": kwargs.get("high_fanout_min"),
-            "candidate_group_count": _candidate_group_count(
-                kwargs.get("candidate_path_group_snapshot")
-            ),
-            "vivado_congestion_summary_present": isinstance(
-                kwargs.get("vivado_congestion_summary"),
-                Mapping,
-            ),
-            "checkpoint_sha256_prefix": _checkpoint_sha256_prefix(
-                kwargs.get("checkpoint")
-            ),
-        }
-        return _timed_callable(
-            self._timeline,
-            "rapidwright.enrich_candidate_path_groups",
-            lambda: self._inner.enrich_candidate_path_groups(**kwargs),
-            details=details,
-            result_details=_rw_enrichment_result_details,
         )
 
     def enrich_path_group_predicates(self, **kwargs: Any) -> Any:
@@ -1196,34 +1169,10 @@ def build_arg_parser() -> argparse.ArgumentParser:
         type=int,
         default=None,
         help=(
-            "Number of timing-only candidate path groups to emit in the "
+            "Number of generated failing-seed candidate path groups to emit in the "
             "snapshot. Defaults to feature_extraction.top_k_candidate_groups "
             "from config."
         ),
-    )
-    parser.add_argument(
-        "--selector-validation-max-paths",
-        type=int,
-        default=None,
-        help="Maximum setup/hold timing paths to query for each emitted selector.",
-    )
-    parser.add_argument(
-        "--selector-validation-nworst",
-        type=int,
-        default=None,
-        help="Number of worst paths per endpoint for selector validation queries.",
-    )
-    parser.add_argument(
-        "--path-group-validation-max-paths",
-        type=int,
-        default=None,
-        help="Maximum report_timing paths to request for each generated Vivado path group.",
-    )
-    parser.add_argument(
-        "--path-group-validation-nworst",
-        type=int,
-        default=None,
-        help="Number of worst paths per endpoint for generated Vivado path-group validation.",
     )
     parser.add_argument(
         "--exercise-path-group-seed-pool-export",
@@ -1529,26 +1478,6 @@ def _benchmark_limit_metadata(args: argparse.Namespace) -> dict[str, Any]:
             "--top-k-candidate-groups",
             policy_name="top_k_candidate_groups",
         ),
-        "selector_validation_max_paths": validate_feature_extraction_limit(
-            args.selector_validation_max_paths,
-            "--selector-validation-max-paths",
-            policy_name="selector_validation_max_paths",
-        ),
-        "selector_validation_nworst": validate_feature_extraction_limit(
-            args.selector_validation_nworst,
-            "--selector-validation-nworst",
-            policy_name="selector_validation_nworst",
-        ),
-        "path_group_validation_max_paths": validate_feature_extraction_limit(
-            args.path_group_validation_max_paths,
-            "--path-group-validation-max-paths",
-            policy_name="path_group_validation_max_paths",
-        ),
-        "path_group_validation_nworst": validate_feature_extraction_limit(
-            args.path_group_validation_nworst,
-            "--path-group-validation-nworst",
-            policy_name="path_group_validation_nworst",
-        ),
         "path_group_seed_pool_size": validate_feature_extraction_limit(
             args.path_group_seed_pool_size,
             "--path-group-seed-pool-size",
@@ -1680,14 +1609,6 @@ def run_benchmark(args: argparse.Namespace) -> int:
         "candidate_groups": {
             "top_k": args.top_k_candidate_groups,
         },
-        "selector_validation": {
-            "max_paths": args.selector_validation_max_paths,
-            "nworst": args.selector_validation_nworst,
-        },
-        "path_group_validation": {
-            "max_paths": args.path_group_validation_max_paths,
-            "nworst": args.path_group_validation_nworst,
-        },
         "path_group_seed_pool_export": {
             "enabled": seed_pool_export_enabled,
             "artifact": PATH_GROUP_SEED_POOL_ARTIFACT,
@@ -1754,7 +1675,6 @@ def run_benchmark(args: argparse.Namespace) -> int:
                 "net_delay_percent_min": (
                     "policy.routing_dominated_net_delay_fraction_min * 100"
                 ),
-                "hold_slack_min_ns": "policy.strong_hold_margin_ns_min",
             },
         },
         "rapidwright_mapping": {
@@ -2551,7 +2471,12 @@ def run_one_case(
                 ),
                 details={
                     "target_clock": config.contest_clock,
-                    "max_paths": extraction_config.max_paths,
+                    "path_group_seed_pool_size": (
+                        extraction_config.path_group_seed_pool_size
+                    ),
+                    "path_group_seed_pool_nworst": (
+                        extraction_config.path_group_seed_pool_nworst
+                    ),
                     "top_k_candidate_groups": extraction_config.top_k_candidate_groups,
                 },
             )
@@ -2573,8 +2498,17 @@ def run_one_case(
             )
 
         critical_path_export = extraction_result.vivado_critical_path_export
-        selector_validation_export = extraction_result.selector_validation_export
-        path_group_validation_export = extraction_result.path_group_validation_export
+        seed_pool_export = extraction_result.path_group_seed_pool_export
+        branch_extraction_report = (
+            extraction_result.path_group_branch_extraction_report
+        )
+        anchor_resolution = extraction_result.path_group_anchor_resolution
+        path_group_clustering = extraction_result.path_group_clustering
+        generated_tcl = extraction_result.path_group_generated_tcl
+        tcl_resolution = extraction_result.path_group_tcl_resolution
+        seed_clustering_checkpoint = (
+            extraction_result.path_group_seed_clustering_checkpoint
+        )
         global_context_payload = dict(extraction_result.feature_snapshot.global_context)
         candidate_snapshot = dict(
             extraction_result.feature_snapshot.candidate_path_group_snapshot
@@ -2596,8 +2530,13 @@ def run_one_case(
             producer_statuses=producer_statuses,
             candidate_snapshot=candidate_snapshot,
             critical_path_export=critical_path_export,
-            selector_validation_export=selector_validation_export,
-            path_group_validation_export=path_group_validation_export,
+            seed_pool_export=seed_pool_export,
+            branch_extraction_report=branch_extraction_report,
+            anchor_resolution=anchor_resolution,
+            path_group_clustering=path_group_clustering,
+            generated_tcl=generated_tcl,
+            tcl_resolution=tcl_resolution,
+            seed_clustering_checkpoint=seed_clustering_checkpoint,
             global_context_payload=global_context_payload,
             rapidwright_mapping_report=rapidwright_mapping_report,
             rapidwright_enrichment_report=rapidwright_enrichment_report,
@@ -2635,23 +2574,6 @@ def run_one_case(
                     )
                 ),
             }
-            old_production_artifact_paths = {
-                contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT: artifact_paths[
-                    contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT
-                ],
-                contracts.VIVADO_CRITICAL_PATHS_ARTIFACT: artifact_paths[
-                    contracts.VIVADO_CRITICAL_PATHS_ARTIFACT
-                ],
-                contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT: artifact_paths[
-                    contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT
-                ],
-                contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT: artifact_paths[
-                    contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT
-                ],
-                contracts.FINAL_FEATURE_MATRIX_ARTIFACT: artifact_paths[
-                    contracts.FINAL_FEATURE_MATRIX_ARTIFACT
-                ],
-            }
             path_group_seed_clustering_checkpoint = _timed_callable(
                 timeline,
                 "path_group_seed_clustering_checkpoint",
@@ -2667,7 +2589,6 @@ def run_one_case(
                     requested_group_count=N_GROUPS,
                     max_group_width=MAX_GROUP_WIDTH,
                     artifact_paths=checkpoint_artifact_paths,
-                    old_production_artifact_paths=old_production_artifact_paths,
                     timeline_operation_names=[
                         event.get("event_type")
                         for event in timeline.events
@@ -3038,8 +2959,9 @@ def run_one_case(
                 lambda: _exercise_route_pressure_cache_smoke(
                     rw_worker=rw_worker,
                     checkpoint_identity=reload_provenance.checkpoint,
-                    candidate_snapshot=candidate_snapshot,
-                    critical_path_export=critical_path_export,
+                    seed_pool_export=seed_pool_export,
+                    path_group_clustering=path_group_clustering,
+                    generated_tcl=generated_tcl,
                     extraction_config=extraction_config,
                     high_fanout_min=extraction_config.high_fanout_min,
                     global_context_payload=global_context_payload,
@@ -3251,112 +3173,6 @@ def run_one_case(
             try:
                 write_json_atomic(
                     artifact_paths[contracts.VIVADO_CRITICAL_PATHS_ARTIFACT],
-                    failed_artifact,
-                )
-            except Exception as artifact_exc:
-                failure["artifact_write_error"] = _exception_summary(artifact_exc)
-        if operation == "build_candidate_path_group_snapshot":
-            failed_artifact = _failed_artifact(
-                artifact_name=contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
-                schema_or_contract_version=(
-                    contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION
-                ),
-                producer="fpl26_agent.features.candidate_groups",
-                reason="Candidate group snapshot build failed; no synthetic groups emitted.",
-                error=_exception_summary(exc),
-            )
-            producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
-                failed_artifact
-            )
-            try:
-                write_json_atomic(
-                    artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
-                    failed_artifact,
-                )
-            except Exception as artifact_exc:
-                failure["artifact_write_error"] = _exception_summary(artifact_exc)
-        if operation in {
-            "validate_candidate_selectors",
-            "validate_final_candidate_selectors",
-        }:
-            failed_artifact = _failed_artifact(
-                artifact_name=contracts.SELECTOR_VALIDATION_ARTIFACT,
-                schema_or_contract_version=VIVADO_SELECTOR_VALIDATION_SCHEMA,
-                producer="fpl26_agent.features.vivado_timing.selector_validation",
-                reason="Vivado selector validation failed; no synthetic validation emitted.",
-                error=_exception_summary(exc),
-            )
-            producer_statuses[contracts.SELECTOR_VALIDATION_ARTIFACT] = failed_artifact
-            try:
-                write_json_atomic(
-                    artifact_paths[contracts.SELECTOR_VALIDATION_ARTIFACT],
-                    failed_artifact,
-                )
-            except Exception as artifact_exc:
-                failure["artifact_write_error"] = _exception_summary(artifact_exc)
-        if operation in {
-            "apply_selector_validation_to_snapshot",
-            "apply_final_selector_validation_to_snapshot",
-        }:
-            failed_artifact = _failed_artifact(
-                artifact_name=contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
-                schema_or_contract_version=(
-                    contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION
-                ),
-                producer="fpl26_agent.features.candidate_groups",
-                reason="Selector validation could not be applied to the snapshot.",
-                error=_exception_summary(exc),
-            )
-            producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
-                failed_artifact
-            )
-            try:
-                write_json_atomic(
-                    artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
-                    failed_artifact,
-                )
-            except Exception as artifact_exc:
-                failure["artifact_write_error"] = _exception_summary(artifact_exc)
-        if operation in {
-            "validate_vivado_path_groups",
-            "validate_final_vivado_path_groups",
-        }:
-            failed_artifact = _failed_artifact(
-                artifact_name=contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT,
-                schema_or_contract_version=VIVADO_PATH_GROUP_VALIDATION_SCHEMA,
-                producer="fpl26_agent.features.vivado_path_groups",
-                reason="Vivado generated path-group validation failed; no synthetic validation emitted.",
-                error=_exception_summary(exc),
-            )
-            producer_statuses[contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT] = (
-                failed_artifact
-            )
-            try:
-                write_json_atomic(
-                    artifact_paths[contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT],
-                    failed_artifact,
-                )
-            except Exception as artifact_exc:
-                failure["artifact_write_error"] = _exception_summary(artifact_exc)
-        if operation in {
-            "apply_path_group_validation_to_snapshot",
-            "apply_final_path_group_validation_to_snapshot",
-        }:
-            failed_artifact = _failed_artifact(
-                artifact_name=contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
-                schema_or_contract_version=(
-                    contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION
-                ),
-                producer="fpl26_agent.features.vivado_path_groups",
-                reason="Vivado path-group validation could not be applied to the snapshot.",
-                error=_exception_summary(exc),
-            )
-            producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
-                failed_artifact
-            )
-            try:
-                write_json_atomic(
-                    artifact_paths[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT],
                     failed_artifact,
                 )
             except Exception as artifact_exc:
@@ -3722,22 +3538,6 @@ def _resolve_feature_extraction_args_from_config(
             feature.top_k_candidate_groups,
             "--top-k-candidate-groups",
         ),
-        "selector_validation_max_paths": (
-            feature.selector_validation_max_paths,
-            "--selector-validation-max-paths",
-        ),
-        "selector_validation_nworst": (
-            feature.selector_validation_nworst,
-            "--selector-validation-nworst",
-        ),
-        "path_group_validation_max_paths": (
-            feature.path_group_validation_max_paths,
-            "--path-group-validation-max-paths",
-        ),
-        "path_group_validation_nworst": (
-            feature.path_group_validation_nworst,
-            "--path-group-validation-nworst",
-        ),
         "timing_path_max_ordered_pins": (
             feature.timing_path_max_ordered_pins,
             "--timing-path-max-ordered-pins",
@@ -3882,10 +3682,8 @@ def _feature_evidence_config_from_args(
         max_paths=args.max_paths,
         nworst=args.nworst,
         top_k_candidate_groups=args.top_k_candidate_groups,
-        selector_validation_max_paths=args.selector_validation_max_paths,
-        selector_validation_nworst=args.selector_validation_nworst,
-        path_group_validation_max_paths=args.path_group_validation_max_paths,
-        path_group_validation_nworst=args.path_group_validation_nworst,
+        path_group_seed_pool_size=args.path_group_seed_pool_size,
+        path_group_seed_pool_nworst=args.path_group_seed_pool_nworst,
         timing_path_max_ordered_pins=args.timing_path_max_ordered_pins,
         timing_path_max_ordered_cells=args.timing_path_max_ordered_cells,
         timing_path_max_branch_records=args.timing_path_max_branch_records,
@@ -3949,7 +3747,6 @@ def _feature_evidence_config_from_args(
             ),
             detour_ratio_min=config.policy.detour_ratio_min,
             high_fanout_min=high_fanout_min,
-            hold_slack_min_ns=config.policy.strong_hold_margin_ns_min,
             diagnostic_trigger_sample_limit=(
                 args.derived_evidence_flag_trigger_sample_limit
             ),
@@ -3962,8 +3759,13 @@ def _update_producer_statuses_from_extraction(
     producer_statuses: dict[str, dict[str, Any]],
     candidate_snapshot: dict[str, Any],
     critical_path_export: VivadoCriticalPathExport,
-    selector_validation_export: SelectorValidationExport,
-    path_group_validation_export: VivadoPathGroupValidationExport,
+    seed_pool_export: VivadoPathGroupSeedPoolExport,
+    branch_extraction_report: PathGroupBranchExtractionReport,
+    anchor_resolution: PathGroupBranchAnchorResolution,
+    path_group_clustering: PathGroupBranchClustering,
+    generated_tcl: GeneratedPathGroupTclExport,
+    tcl_resolution: GeneratedPathGroupResolutionExport,
+    seed_clustering_checkpoint: Mapping[str, Any],
     global_context_payload: dict[str, Any],
     rapidwright_mapping_report: dict[str, Any],
     rapidwright_enrichment_report: dict[str, Any],
@@ -3974,14 +3776,29 @@ def _update_producer_statuses_from_extraction(
     producer_statuses[contracts.VIVADO_CRITICAL_PATHS_ARTIFACT] = (
         _vivado_critical_paths_status(critical_path_export)
     )
+    producer_statuses[contracts.PATH_GROUP_SEED_POOL_ARTIFACT] = (
+        _path_group_seed_pool_status(seed_pool_export)
+    )
+    producer_statuses[contracts.PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT] = (
+        _path_group_branch_extraction_status(branch_extraction_report)
+    )
+    producer_statuses[contracts.PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT] = (
+        _path_group_anchor_resolution_status(anchor_resolution)
+    )
+    producer_statuses[contracts.PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT] = (
+        _path_group_object_fallback_status(path_group_clustering)
+    )
+    producer_statuses[contracts.GENERATED_PATH_GROUP_TCL_ARTIFACT] = (
+        _generated_path_group_tcl_status(generated_tcl)
+    )
+    producer_statuses[contracts.GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT] = (
+        _generated_path_group_resolution_status(tcl_resolution)
+    )
+    producer_statuses[contracts.PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT] = (
+        _path_group_seed_clustering_checkpoint_status(seed_clustering_checkpoint)
+    )
     producer_statuses[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = (
         _candidate_path_group_snapshot_status(candidate_snapshot, top_k=top_k)
-    )
-    producer_statuses[contracts.SELECTOR_VALIDATION_ARTIFACT] = (
-        _selector_validation_status(selector_validation_export)
-    )
-    producer_statuses[contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT] = (
-        _vivado_path_group_validation_status(path_group_validation_export)
     )
     producer_statuses[contracts.GLOBAL_CONTEXT_ARTIFACT] = (
         _global_context_status(global_context_payload)
@@ -4059,7 +3876,6 @@ def build_path_group_seed_clustering_checkpoint(
     requested_group_count: int = N_GROUPS,
     max_group_width: int = MAX_GROUP_WIDTH,
     artifact_paths: Mapping[str, Any] | None = None,
-    old_production_artifact_paths: Mapping[str, Any] | None = None,
     timeline_operation_names: list[str] | tuple[str, ...] = (),
 ) -> dict[str, Any]:
     checks: list[dict[str, str]] = []
@@ -4084,28 +3900,6 @@ def build_path_group_seed_clustering_checkpoint(
         artifact_path_payload[PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT][
             "exists"
         ] = True
-    old_artifact_payload = _checkpoint_artifact_path_payload(
-        old_production_artifact_paths
-    )
-    old_production_artifacts_present = (
-        bool(old_artifact_payload)
-        and all(item["exists"] for item in old_artifact_payload.values())
-    )
-    if old_artifact_payload:
-        check(
-            "old_production_artifacts_present",
-            "pass" if old_production_artifacts_present else "fail",
-            "all old production exact-selector artifacts are present"
-            if old_production_artifacts_present
-            else "one or more old production artifacts are missing",
-        )
-    else:
-        check(
-            "old_production_artifacts_present",
-            "skipped",
-            "old production artifact paths were not supplied",
-        )
-
     if seed_payload is None:
         check("seed_pool_present", "fail", "seed-pool export is missing")
         seed_paths: list[Mapping[str, Any]] = []
@@ -4415,8 +4209,6 @@ def build_path_group_seed_clustering_checkpoint(
         "max_observed_group_width": group_check_summary["max_observed_group_width"],
         "generated_tcl_group_count": generated_tcl_group_count,
         "tcl_resolution_status": tcl_resolution_status,
-        "old_production_artifacts_present": old_production_artifacts_present,
-        "old_production_artifacts": old_artifact_payload,
         "timeline_operation_names": [
             name for name in timeline_operation_names if isinstance(name, str)
         ],
@@ -4873,8 +4665,9 @@ def _exercise_route_pressure_cache_smoke(
     *,
     rw_worker: RwWorkerClient,
     checkpoint_identity: Any,
-    candidate_snapshot: dict[str, Any],
-    critical_path_export: VivadoCriticalPathExport,
+    seed_pool_export: VivadoPathGroupSeedPoolExport,
+    path_group_clustering: PathGroupBranchClustering,
+    generated_tcl: GeneratedPathGroupTclExport,
     extraction_config: FeatureEvidenceExtractionConfig,
     high_fanout_min: int,
     global_context_payload: dict[str, Any],
@@ -4883,10 +4676,11 @@ def _exercise_route_pressure_cache_smoke(
     requests: list[dict[str, Any]] = []
     first_regions: list[Any] | None = None
     for request_index in range(1, 3):
-        response = rw_worker.enrich_candidate_path_groups(
+        response = rw_worker.enrich_path_group_predicates(
             checkpoint=checkpoint_identity,
-            candidate_path_group_snapshot=candidate_snapshot,
-            vivado_path_export=critical_path_export,
+            seed_pool_export=seed_pool_export,
+            path_group_clustering=path_group_clustering,
+            generated_tcl=generated_tcl,
             mapping_only=False,
             high_fanout_min=high_fanout_min,
             vivado_congestion_summary=global_context_payload.get(
@@ -5004,7 +4798,7 @@ def _exercise_route_pressure_cache_smoke(
     payload = {
         "schema_version": "route_pressure_cache_smoke_v1",
         "status": "ok",
-        "source": "production RapidWright enrich_candidate_path_groups",
+        "source": "production RapidWright enrich_path_group_predicates",
         "request_count": len(requests),
         "cache_hit_count": sum(1 for item in requests if item["cache_status"] == "hit"),
         "cache_miss_count": sum(
@@ -5052,6 +4846,11 @@ def _exercise_physopt_integration_smoke(
         raise FeatureExtractionBenchmarkError(
             "Physopt smoke target group is not emitted in candidate_path_groups"
         )
+    selected_group = next(
+        group
+        for group in groups
+        if isinstance(group, dict) and group.get("candidate_group_id") == target_id
+    )
 
     registry = build_default_action_registry()
     action = registry.get_action(action_id)
@@ -5096,6 +4895,18 @@ def _exercise_physopt_integration_smoke(
             "status": "failed",
             "action_id": action_id,
             "target_path_group_ids": [target_id],
+            "generated_vivado_path_group_name": selected_group.get(
+                "generated_vivado_path_group_name"
+            ),
+            "group_kind": selected_group.get("group_kind"),
+            "no_through_fallback": selected_group.get("no_through_fallback"),
+            "covered_seed_count": selected_group.get("covered_seed_count"),
+            "group_width": selected_group.get("group_width"),
+            "tcl_resolution_status": (
+                selected_group.get("generated_tcl_resolution", {}).get("status")
+                if isinstance(selected_group.get("generated_tcl_resolution"), dict)
+                else None
+            ),
             "execution": execution.to_json_dict(),
             "recipe_provenance_path": str(provenance_path),
             "scratch_candidate_dcp_written_before_promotion": scratch_written,
@@ -5174,6 +4985,23 @@ def _exercise_physopt_integration_smoke(
         "action_id": action_id,
         "selected_current_most_critical_group_id": target_id,
         "target_path_group_ids": [target_id],
+        "generated_vivado_path_group_name": selected_group.get(
+            "generated_vivado_path_group_name"
+        ),
+        "group_kind": selected_group.get("group_kind"),
+        "group_tcl_shape": (
+            "from_to"
+            if selected_group.get("no_through_fallback") is True
+            else "from_through_to"
+        ),
+        "no_through_fallback": selected_group.get("no_through_fallback"),
+        "covered_seed_count": selected_group.get("covered_seed_count"),
+        "group_width": selected_group.get("group_width"),
+        "tcl_resolution_status": (
+            selected_group.get("generated_tcl_resolution", {}).get("status")
+            if isinstance(selected_group.get("generated_tcl_resolution"), dict)
+            else None
+        ),
         "prepared_action": prepared.to_json_dict(),
         "execution": execution.to_json_dict(),
         "recipe_provenance_path": str(provenance_path),
@@ -5191,7 +5019,14 @@ def _exercise_physopt_integration_smoke(
         "post_feature_extraction_artifact": str(post_feature_artifact_path),
         "next_snapshot_previous_attempts": post_previous_attempts,
         "physopt_command": scope_data.get("physopt_command"),
+        "path_group_names": scope_data.get("path_group_names"),
+        "target_candidate_group_ids": scope_data.get("target_candidate_group_ids"),
+        "generated_group_kinds": scope_data.get("generated_group_kinds"),
+        "path_group_tcl_resolution_statuses": scope_data.get(
+            "path_group_tcl_resolution_statuses"
+        ),
         "group_path_commands": scope_data.get("group_path_commands"),
+        "cleanup_group_path_commands": scope_data.get("cleanup_group_path_commands"),
         "report_artifacts": _physopt_report_artifact_status(scope_data.get("reports")),
     }
     write_json_atomic(physopt_artifact_path, payload)
@@ -5249,7 +5084,6 @@ def _schema_contracts_payload() -> dict[str, Any]:
 
 def _schema_file_info() -> dict[str, dict[str, Any]]:
     schema_names = {
-        "candidate_path_selector": "candidate_path_selector.schema.json",
         "candidate_path_group_snapshot": "candidate_path_group_snapshot.schema.json",
         "global_context": "global_context.schema.json",
         "previous_attempt_record": "previous_attempt_record.schema.json",
@@ -5268,20 +5102,7 @@ def _schema_file_info() -> dict[str, dict[str, Any]]:
 
 
 def _verify_prompt0_contracts() -> None:
-    required_artifacts = {
-        contracts.SCHEMA_CONTRACTS_ARTIFACT,
-        contracts.VIVADO_CRITICAL_PATHS_ARTIFACT,
-        contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT,
-        contracts.SELECTOR_VALIDATION_ARTIFACT,
-        contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT,
-        contracts.GLOBAL_CONTEXT_ARTIFACT,
-        contracts.RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT,
-        contracts.RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
-        contracts.CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT,
-        contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT,
-        contracts.FINAL_FEATURE_MATRIX_ARTIFACT,
-        contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT,
-    }
+    required_artifacts = set(contracts.FEATURE_EXTRACTION_ARTIFACT_FILENAMES)
     if set(contracts.FEATURE_EXTRACTION_ARTIFACT_FILENAMES) != required_artifacts:
         raise FeatureExtractionBenchmarkError(
             "Prompt 0 artifact filename constants are incomplete or inconsistent"
@@ -5291,11 +5112,47 @@ def _verify_prompt0_contracts() -> None:
 
 def _producer_statuses() -> dict[str, dict[str, Any]]:
     return {
-        contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT: _pending_artifact(
-            artifact_name=contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT,
-            schema_or_contract_version=VIVADO_PATH_GROUP_VALIDATION_SCHEMA,
+        contracts.PATH_GROUP_SEED_POOL_ARTIFACT: _pending_artifact(
+            artifact_name=contracts.PATH_GROUP_SEED_POOL_ARTIFACT,
+            schema_or_contract_version=PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
+            producer="fpl26_agent.features.vivado_timing",
+            reason="Failing seed-pool export has not run yet for this case.",
+        ),
+        contracts.PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT: _pending_artifact(
+            artifact_name=contracts.PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT,
+            schema_or_contract_version=PATH_GROUP_BRANCH_EXTRACTION_SCHEMA,
+            producer="fpl26_agent.features.path_group_branch_extraction",
+            reason="Path-group branch extraction has not run yet for this case.",
+        ),
+        contracts.PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT: _pending_artifact(
+            artifact_name=contracts.PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT,
+            schema_or_contract_version=PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA,
+            producer="fpl26_agent.features.path_group_anchor_resolution",
+            reason="Path-group anchor resolution has not run yet for this case.",
+        ),
+        contracts.PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT: _pending_artifact(
+            artifact_name=contracts.PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT,
+            schema_or_contract_version=PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA,
+            producer="fpl26_agent.features.path_group_creation",
+            reason="Path-group clustering has not run yet for this case.",
+        ),
+        contracts.GENERATED_PATH_GROUP_TCL_ARTIFACT: _pending_artifact(
+            artifact_name=contracts.GENERATED_PATH_GROUP_TCL_ARTIFACT,
+            schema_or_contract_version=GENERATED_PATH_GROUP_TCL_SCHEMA,
             producer="fpl26_agent.features.vivado_path_groups",
-            reason="Vivado generated path-group validation has not run yet for this case.",
+            reason="Generated path-group Tcl has not been rendered yet.",
+        ),
+        contracts.GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT: _pending_artifact(
+            artifact_name=contracts.GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT,
+            schema_or_contract_version=GENERATED_PATH_GROUP_RESOLUTION_SCHEMA,
+            producer="fpl26_agent.features.vivado_path_groups",
+            reason="Generated path-group Tcl cheap resolution has not run yet.",
+        ),
+        contracts.PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT: _pending_artifact(
+            artifact_name=contracts.PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT,
+            schema_or_contract_version=PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_SCHEMA,
+            producer="fpl26_agent.features.extraction",
+            reason="Seed-clustering checkpoint has not run yet for this case.",
         ),
         contracts.GLOBAL_CONTEXT_ARTIFACT: _pending_artifact(
             artifact_name=contracts.GLOBAL_CONTEXT_ARTIFACT,
@@ -5392,10 +5249,17 @@ def _candidate_path_group_snapshot_status(
             timing = group.get("timing")
             if isinstance(timing, dict):
                 first_timing_source = first_timing_source or timing.get("source")
-                if timing.get("source") == "Vivado get_timing_paths":
+                if timing.get("source") in {
+                    "Vivado get_timing_paths",
+                    "Vivado failing seed pool",
+                }:
                     validated_group_count += 1
             selector = group.get("selector")
             if isinstance(selector, dict) and selector.get("generated_group_path_tcl"):
+                generated_group_path_tcl_count += 1
+            elif isinstance(group.get("generated_group_path_tcl"), str) and group.get(
+                "generated_group_path_tcl"
+            ):
                 generated_group_path_tcl_count += 1
             evidence_limits = group.get("evidence_limits")
             if isinstance(evidence_limits, dict):
@@ -5485,9 +5349,9 @@ def _candidate_path_group_snapshot_status(
         "schema_or_contract_version": (
             contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION
         ),
-        "producer": "fpl26_agent.features.candidate_groups",
+        "producer": "fpl26_agent.features.extraction",
         "status": "ok",
-        "source": first_timing_source or "Vivado critical path export",
+        "source": first_timing_source or snapshot.get("source", "failing_seed_path_group_creation"),
         "top_k": top_k,
         "emitted_group_count": group_count,
         "validated_group_count": validated_group_count,
@@ -5525,51 +5389,6 @@ def _candidate_path_group_snapshot_status(
         "cross_group_reference_group_id": cross_group_reference_group_id,
         "cross_group_definition": cross_group_definition,
         "cross_group_relationship_count": cross_group_relationship_count,
-    }
-
-
-def _vivado_path_group_validation_status(
-    path_group_validation_export: VivadoPathGroupValidationExport,
-) -> dict[str, Any]:
-    results = path_group_validation_export.results
-    failed_groups = [
-        result.candidate_group_id for result in results if result.status != "ok"
-    ]
-    cleanup_failures = [
-        result.candidate_group_id for result in results if not result.cleanup_succeeded
-    ]
-    report_failures = [
-        result.candidate_group_id
-        for result in results
-        if not result.report_timing_group_succeeded
-    ]
-    return {
-        "artifact_name": contracts.VIVADO_PATH_GROUP_VALIDATION_ARTIFACT,
-        "schema_or_contract_version": VIVADO_PATH_GROUP_VALIDATION_SCHEMA,
-        "producer": "fpl26_agent.features.vivado_path_groups",
-        "status": (
-            "ok"
-            if not failed_groups and not cleanup_failures and not report_failures
-            else "diagnostic"
-        ),
-        "source": "Vivado group_path + report_timing -group",
-        "target_clock": path_group_validation_export.target_clock,
-        "report_timing_query": {
-            "max_paths_requested": path_group_validation_export.max_paths_requested,
-            "nworst_requested": path_group_validation_export.nworst_requested,
-        },
-        "cleanup_strategy": "group_path_default",
-        "validated_group_count": len(results),
-        "created_group_count": sum(1 for result in results if result.created),
-        "report_timing_success_count": sum(
-            1 for result in results if result.report_timing_group_succeeded
-        ),
-        "cleanup_success_count": sum(
-            1 for result in results if result.cleanup_succeeded
-        ),
-        "failed_candidate_group_ids": failed_groups,
-        "report_timing_failed_candidate_group_ids": report_failures,
-        "cleanup_failed_candidate_group_ids": cleanup_failures,
     }
 
 
@@ -5646,54 +5465,6 @@ def _derived_evidence_flags_diagnostics_status(report: dict[str, Any]) -> dict[s
         "source_unavailable_flag_count": source_unavailable_count,
         "not_computed_flag_count": not_computed_count,
         "true_counts": true_counts,
-    }
-
-
-def _selector_validation_status(
-    selector_validation_export: SelectorValidationExport,
-) -> dict[str, Any]:
-    results = selector_validation_export.results
-    failed_results = [
-        result.candidate_group_id
-        for result in results
-        if result.status != "ok"
-    ]
-    truncated_results = [
-        result.candidate_group_id
-        for result in results
-        if result.validation.get("truncated_by_cap") is True
-    ]
-    return {
-        "artifact_name": contracts.SELECTOR_VALIDATION_ARTIFACT,
-        "schema_or_contract_version": VIVADO_SELECTOR_VALIDATION_SCHEMA,
-        "producer": "fpl26_agent.features.vivado_timing.selector_validation",
-        "status": "ok" if not failed_results else "diagnostic",
-        "source": "Vivado get_timing_paths",
-        "target_clock": selector_validation_export.target_clock,
-        "setup_query": {
-            "max_paths_requested": selector_validation_export.max_paths_requested,
-            "nworst_requested": selector_validation_export.nworst_requested,
-            "timing_path_max_ordered_pins": (
-                selector_validation_export.timing_path_max_ordered_pins
-            ),
-            "timing_path_max_ordered_cells": (
-                selector_validation_export.timing_path_max_ordered_cells
-            ),
-            "timing_path_max_branch_records": (
-                selector_validation_export.timing_path_max_branch_records
-            ),
-            "timing_path_branch_pair_scan_limit": (
-                selector_validation_export.timing_path_branch_pair_scan_limit
-            ),
-            "timing_path_segment_fallback_limit": (
-                selector_validation_export.timing_path_segment_fallback_limit
-            ),
-        },
-        "queried_selector_count": len(results),
-        "failed_selector_count": len(failed_results),
-        "failed_candidate_group_ids": failed_results,
-        "truncated_by_cap_count": len(truncated_results),
-        "truncated_candidate_group_ids": truncated_results,
     }
 
 

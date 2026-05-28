@@ -281,51 +281,21 @@ class TclContractTests(unittest.TestCase):
         self.assertNotIn("get_timing_paths", body)
         self.assertNotIn("set_false_path", body)
 
-    def test_feature_selector_validation_uses_timing_startpoint_as_from(self) -> None:
+    def test_generated_path_group_resolution_uses_read_only_object_resolution(self) -> None:
         helper = self._feature_extraction_helper()
+        start = helper.index("proc fpl26_resolve_generated_path_group_tcl")
+        end = helper.index("\nproc ", start + 1)
+        body = helper[start:end]
 
-        self.assertIn(
-            "proc fpl26_feature_selector_timing_paths {analysis from_pin endpoint_pins max_paths nworst}",
-            helper,
-        )
-        self.assertIn(
-            "proc fpl26_validate_candidate_selector {\n    target_clock\n    candidate_group_id\n    timing_startpoint_pin\n    timing_endpoint_pins",
-            helper,
-        )
-        self.assertIn(
-            "set from_pin [fpl26_feature_resolve_exact_pin timing_startpoint_pin $timing_startpoint_pin]",
-            helper,
-        )
-        self.assertIn(
-            "get_timing_paths -$analysis -from $from_pin",
-            helper,
-        )
-        self.assertNotIn(
-            "set from_pin [fpl26_feature_resolve_exact_pin first_data_source_pin $first_data_source_pin]",
-            helper,
-        )
-        self.assertNotIn("fpl26_feature_resolve_exact_pin_list through_data_pins", helper)
-        self.assertNotIn("lappend command -through", helper)
-
-    def test_generated_path_group_has_no_data_source_fallback(self) -> None:
-        helper = self._feature_extraction_helper()
-
-        self.assertIn(
-            "proc fpl26_validate_generated_path_group {\n    target_clock\n    candidate_group_id\n    generated_vivado_path_group_name\n    timing_startpoint_pin\n    timing_endpoint_pins",
-            helper,
-        )
-        self.assertIn(
-            "proc fpl26_feature_path_group_command {mode group_name from_pin endpoint_pins}",
-            helper,
-        )
-        self.assertIn(
-            "set actual_group_path_from_pin $timing_startpoint_pin",
-            helper,
-        )
-        self.assertNotIn("used_timing_startpoint_fallback", helper)
-        self.assertNotIn("Vivado rejected first_data_source_pin", helper)
-        self.assertNotIn("first_data_source_pin group_path failed", helper)
-        self.assertNotIn("timing_startpoint_pin fallback", helper)
+        self.assertIn("fpl26_feature_resolve_pin_list generated_path_group_from", body)
+        self.assertIn("fpl26_feature_resolve_pin_list generated_path_group_to", body)
+        self.assertIn("fpl26_feature_resolve_exact_emit_through_object", body)
+        self.assertNotIn("group_path", body)
+        self.assertNotIn("report_timing -group", body)
+        self.assertNotIn("get_timing_paths", body)
+        self.assertNotIn("set_false_path", body)
+        self.assertNotIn("fpl26_validate_candidate_selector", helper)
+        self.assertNotIn("fpl26_validate_generated_path_group", helper)
 
 
 if __name__ == "__main__":
