@@ -3,6 +3,7 @@
 from fpl26_agent.runtime.context import RunBudget, RunContext, RunIdentity, RunPaths
 from fpl26_agent.runtime.loop import run_optimizer_loop
 from fpl26_agent.runtime.measurement import CurrentMeasurement, measure_current_best
+from fpl26_agent.runtime.measurement_provider import MeasurementProvider
 from fpl26_agent.runtime.results import (
     ActionAttemptRecord,
     PromotionSummary,
@@ -23,6 +24,7 @@ __all__ = [
     "ActionAttemptRecord",
     "ActionToolContract",
     "CurrentMeasurement",
+    "MeasurementProvider",
     "DesignEngine",
     "DesignLoadState",
     "PromotionSummary",

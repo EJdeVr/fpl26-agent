@@ -39,7 +39,13 @@ Planner implementations should be pure and easy to test. They should not import 
 
 Normal planner requests receive executable action specs only. Metadata-only preset entries are for diagnostics and compatibility views, not for planner choice.
 
-Feature projections are available through `fpl26_agent.features.views` for global features, path-group indexes, most-critical group data, one-group summaries, and overlap summaries. The runtime still builds planner requests from the current measurement result; this checkout does not include a separate external `planner_boundary` or `FeatureProvider` package.
+Feature projections are available through `FeatureProvider` and `fpl26_agent.features.views` for global features, path-group indexes, most-critical group data, one-group summaries, overlap summaries, pair overlap, and runtime scope. The runtime still builds legacy `PlanningRequest` objects from the current measurement result; runtime-loop migration to consume the provider boundary directly is intentionally deferred.
+
+## Planner Boundary Feature Requests
+
+`src/fpl26_agent/planner_boundary/` provides a narrow Python request layer for feature views. `PlannerBoundaryDispatcher` accepts feature-only request objects such as `GetGlobalFeatures`, `ListPathGroups`, `GetMostCriticalGroupFeatures`, `GetPathGroupFeatures`, `GetOverlapSummary`, `GetOverlapFeatures`, and `GetRuntimeScope`.
+
+The boundary delegates to `FeatureGateway`, which delegates to `FeatureProvider`. Responses are compact `PlannerBoundaryResponse` envelopes with structured errors for invalid requests or unknown group IDs. This package does not execute actions, translate physopt requests, validate action params, call Vivado/RapidWright directly, or add LLM JSON schemas. Runtime-scope requests may expose generated Tcl needed for execution; ordinary feature responses do not expose raw/generated Tcl text.
 
 ## Current Planners
 
@@ -65,7 +71,7 @@ The safe integration point is:
 4. Parse a structured response into `PlannerDecision`.
 5. Let Python validate action ID and params against `ActionRegistry`.
 
-This repository does not currently implement live LLM calls, an OpenRouter client, prompt templates, network policy, or external planner-boundary request/response modules. When added, remote LLM access must use OpenRouter with `OPENROUTER_API_KEY` and must not contact any other LLM service.
+This repository does not currently implement live LLM calls, an OpenRouter client, prompt templates, network policy, JSON schemas, or planner-boundary action requests. When added, remote LLM access must use OpenRouter with `OPENROUTER_API_KEY` and must not contact any other LLM service.
 
 ## Hard Boundary
 

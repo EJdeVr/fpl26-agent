@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from copy import deepcopy
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -184,7 +185,215 @@ def test_feature_provider_is_lazy_exported_from_feature_packages() -> None:
     assert core_provider is FeatureProvider
 
 
-def _provider(extraction_fn: Any):
+def test_provider_no_cache_behavior_remains_phase9_compatible() -> None:
+    calls = 0
+    result = _feature_result()
+
+    def extraction_fn(**_: Any) -> FeatureEvidenceExtractionResult:
+        nonlocal calls
+        calls += 1
+        return result
+
+    provider = _provider(extraction_fn, previous_attempts=())
+
+    assert provider.get_global_features()["benchmark_id"] == "fixture"
+    assert provider.get_group_index()["candidate_path_groups"][0]["candidate_group_id"] == "PG_AUTO_0"
+    assert provider.get_cache_accesses() == ()
+    assert calls == 1
+
+
+def test_provider_cache_reuses_full_result_across_equivalent_providers() -> None:
+    from fpl26_agent.features.core.cache import FeatureStageCache
+
+    cache = FeatureStageCache()
+    result = _feature_result()
+    calls = 0
+
+    def extraction_fn(**_: Any) -> FeatureEvidenceExtractionResult:
+        nonlocal calls
+        calls += 1
+        return result
+
+    first = _provider(
+        extraction_fn,
+        cache=cache,
+        design_state=_design_state(),
+        previous_attempts=(),
+    )
+    second = _provider(
+        lambda **_: pytest.fail("cache hit should avoid recompute"),
+        cache=cache,
+        design_state=_design_state(),
+        previous_attempts=(),
+    )
+
+    assert first.get_full_production_result() is result
+    assert second.get_full_production_result() is result
+    assert calls == 1
+    assert [access.hit for access in first.get_cache_accesses()] == [False]
+    assert [access.hit for access in second.get_cache_accesses()] == [True]
+
+
+def test_provider_cache_reuses_view_outputs_and_misses_for_request_changes() -> None:
+    from fpl26_agent.features.core.cache import FeatureStageCache
+
+    cache = FeatureStageCache()
+    result = _feature_result(feature_snapshot=_two_group_snapshot_object())
+    provider = _provider(
+        lambda **_: result,
+        cache=cache,
+        design_state=_design_state(),
+        previous_attempts=(),
+    )
+
+    first_group = provider.get_group_features("PG_AUTO_0")
+    second_group = provider.get_group_features("PG_AUTO_0")
+    other_group = provider.get_group_features("PG_AUTO_1")
+    first_scope = provider.get_runtime_scope(["PG_AUTO_0"])
+    second_scope = provider.get_runtime_scope(["PG_AUTO_0"])
+    reordered_scope = provider.get_runtime_scope(["PG_AUTO_1", "PG_AUTO_0"])
+
+    assert first_group is second_group
+    assert other_group is not first_group
+    assert first_scope is second_scope
+    assert reordered_scope is not first_scope
+    assert [access.hit for access in provider.get_cache_accesses()] == [
+        False,
+        False,
+        True,
+        False,
+        False,
+        True,
+        False,
+    ]
+
+
+def test_provider_cache_misses_when_config_or_design_state_changes() -> None:
+    from fpl26_agent.features.core.cache import FeatureStageCache
+
+    cache = FeatureStageCache()
+    calls = 0
+
+    def extraction_fn(**_: Any) -> FeatureEvidenceExtractionResult:
+        nonlocal calls
+        calls += 1
+        return _feature_result()
+
+    _provider(
+        extraction_fn,
+        cache=cache,
+        design_state=_design_state(generation_id=1),
+        config={"critical_path_count": 10},
+        previous_attempts=(),
+    ).get_full_production_result()
+    _provider(
+        extraction_fn,
+        cache=cache,
+        design_state=_design_state(generation_id=2),
+        config={"critical_path_count": 10},
+        previous_attempts=(),
+    ).get_full_production_result()
+    _provider(
+        extraction_fn,
+        cache=cache,
+        design_state=_design_state(generation_id=1),
+        config={"critical_path_count": 11},
+        previous_attempts=(),
+    ).get_full_production_result()
+
+    assert calls == 3
+
+
+def test_provider_cache_uses_lifecycle_design_state_and_fails_closed() -> None:
+    from fpl26_agent.features.core.cache import FeatureStageCache
+    from fpl26_agent.features.core.provider import FeatureProviderCacheError
+
+    cache = FeatureStageCache()
+    lifecycle = FakeLifecycle(generation_id=5, checkpoint=_checkpoint_identity())
+    provider = _provider(
+        lambda **_: _feature_result(),
+        cache=cache,
+        lifecycle=lifecycle,
+        previous_attempts=(),
+    )
+
+    provider.get_full_production_result()
+
+    assert lifecycle.feature_identity_requested is True
+    assert provider.get_cache_accesses()[0].key.design_state.generation_id == 5
+
+    unsafe = _provider(
+        lambda **_: _feature_result(),
+        cache=FeatureStageCache(),
+        lifecycle=FakeLifecycle(
+            generation_id=5,
+            checkpoint=_checkpoint_identity(),
+            error=RuntimeError("RapidWright is stale"),
+        ),
+        previous_attempts=(),
+    )
+    with pytest.raises(RuntimeError, match="RapidWright is stale"):
+        unsafe.get_full_production_result()
+
+    no_state = _provider(
+        lambda **_: _feature_result(),
+        cache=FeatureStageCache(),
+        previous_attempts=(),
+    )
+    with pytest.raises(FeatureProviderCacheError, match="design_state"):
+        no_state.get_full_production_result()
+
+
+def test_previous_attempt_overlay_bypasses_design_cache_without_poisoning_it() -> None:
+    from fpl26_agent.features.core.cache import FeatureStageCache
+
+    cache = FeatureStageCache()
+    cached_result = _feature_result()
+    overlay_result = _feature_result()
+    calls = {"cached": 0, "overlay": 0}
+
+    def cached_extraction(**_: Any) -> FeatureEvidenceExtractionResult:
+        calls["cached"] += 1
+        return cached_result
+
+    def overlay_extraction(**_: Any) -> FeatureEvidenceExtractionResult:
+        calls["overlay"] += 1
+        return overlay_result
+
+    _provider(
+        cached_extraction,
+        cache=cache,
+        design_state=_design_state(),
+        previous_attempts=(),
+    ).get_full_production_result()
+    overlay_provider = _provider(
+        overlay_extraction,
+        cache=cache,
+        design_state=_design_state(),
+        previous_attempts=({"action": "prior"},),
+    )
+    second_cached = _provider(
+        lambda **_: pytest.fail("design cache should still contain the clean result"),
+        cache=cache,
+        design_state=_design_state(),
+        previous_attempts=(),
+    )
+
+    assert overlay_provider.get_full_production_result() is overlay_result
+    assert overlay_provider.get_cache_accesses() == ()
+    assert second_cached.get_full_production_result() is cached_result
+    assert calls == {"cached": 1, "overlay": 1}
+
+
+def _provider(
+    extraction_fn: Any,
+    *,
+    cache: Any | None = None,
+    lifecycle: Any | None = None,
+    design_state: Any | None = None,
+    config: Any | None = None,
+    previous_attempts: tuple[dict[str, Any], ...] | None = None,
+):
     from fpl26_agent.features.core.provider import FeatureProvider
 
     return FeatureProvider(
@@ -194,9 +403,14 @@ def _provider(extraction_fn: Any):
         checkpoint_identity={"checkpoint_id": "fixture"},
         vivado_session=object(),
         rw_worker=object(),
-        config=None,
-        previous_attempts=({"action": "prior"},),
+        config=config,
+        previous_attempts=(
+            ({"action": "prior"},) if previous_attempts is None else previous_attempts
+        ),
         extraction_fn=extraction_fn,
+        cache=cache,
+        lifecycle=lifecycle,
+        design_state=design_state,
     )
 
 
@@ -339,3 +553,42 @@ def _contains_key(value: Any, key: str) -> bool:
         return any(_contains_key(child, key) for child in value)
     return False
 
+
+def _design_state(*, generation_id: int = 1):
+    from fpl26_agent.features.core import FeatureDesignState
+
+    return FeatureDesignState(
+        generation_id=generation_id,
+        checkpoint=_checkpoint_identity(),
+        target_clock="clk_fpl26contest",
+    )
+
+
+def _checkpoint_identity():
+    from fpl26_agent.types import CheckpointIdentity
+
+    return CheckpointIdentity(
+        path=Path("designs/current_best.dcp"),
+        byte_count=1234,
+        sha256="abc123",
+    )
+
+
+class FakeLifecycle:
+    def __init__(
+        self,
+        *,
+        generation_id: object,
+        checkpoint: Any,
+        error: Exception | None = None,
+    ) -> None:
+        self.generation_id = generation_id
+        self.checkpoint = checkpoint
+        self.error = error
+        self.feature_identity_requested = False
+
+    def feature_checkpoint_identity(self) -> Any:
+        self.feature_identity_requested = True
+        if self.error is not None:
+            raise self.error
+        return self.checkpoint

@@ -1,0 +1,247 @@
+from __future__ import annotations
+
+from collections.abc import Mapping, Sequence
+from copy import deepcopy
+from dataclasses import dataclass
+from typing import Any, Protocol
+
+from fpl26_agent.planner_boundary.requests import (
+    GetGlobalFeatures,
+    GetMostCriticalGroupFeatures,
+    GetOverlapFeatures,
+    GetOverlapSummary,
+    GetPathGroupFeatures,
+    GetRuntimeScope,
+    ListPathGroups,
+    PlannerBoundaryRequest,
+    request_kind,
+)
+from fpl26_agent.planner_boundary.responses import PlannerBoundaryResponse
+
+
+class FeatureProviderProtocol(Protocol):
+    def get_global_features(self) -> Mapping[str, Any]: ...
+    def get_group_index(self) -> Mapping[str, Any]: ...
+    def get_group_features(self, group_id: str) -> Mapping[str, Any]: ...
+    def get_most_critical_group_features(self) -> Mapping[str, Any] | None: ...
+    def get_overlap_summary(self) -> Mapping[str, Any]: ...
+    def get_overlap_features(
+        self,
+        left_group_id: str,
+        right_group_id: str,
+    ) -> Mapping[str, Any]: ...
+    def get_runtime_scope(self, group_ids: Sequence[str]) -> Mapping[str, Any]: ...
+
+
+_TCL_FIELDS = {
+    "cleanup_group_path_commands",
+    "generated_group_path_tcl",
+    "generated_tcl_text",
+    "group_path_commands",
+    "raw_tcl",
+    "vivado_tcl",
+}
+
+
+@dataclass(frozen=True)
+class FeatureGateway:
+    provider: FeatureProviderProtocol
+
+    def handle(self, request: PlannerBoundaryRequest) -> PlannerBoundaryResponse:
+        if isinstance(request, GetGlobalFeatures):
+            return self.get_global_features()
+        if isinstance(request, ListPathGroups):
+            return self.list_path_groups()
+        if isinstance(request, GetMostCriticalGroupFeatures):
+            return self.get_most_critical_group_features()
+        if isinstance(request, GetPathGroupFeatures):
+            return self.get_group_features(request.group_id)
+        if isinstance(request, GetOverlapSummary):
+            return self.get_overlap_summary()
+        if isinstance(request, GetOverlapFeatures):
+            return self.get_overlap_features(
+                request.left_group_id,
+                request.right_group_id,
+            )
+        if isinstance(request, GetRuntimeScope):
+            return self.get_runtime_scope(request.group_ids)
+        return PlannerBoundaryResponse.failure(
+            kind="unsupported_request",
+            request_kind=request_kind(request),
+            code="unsupported_request",
+            message=f"unsupported planner-boundary request {type(request).__name__}",
+        )
+
+    def get_global_features(self) -> PlannerBoundaryResponse:
+        return self._success(
+            kind="global_features",
+            request_kind=GetGlobalFeatures.kind,
+            payload=self.provider.get_global_features(),
+            evidence_refs=("feature:global",),
+        )
+
+    def list_path_groups(self) -> PlannerBoundaryResponse:
+        return self._success(
+            kind="path_group_index",
+            request_kind=ListPathGroups.kind,
+            payload=self.provider.get_group_index(),
+            evidence_refs=("feature:path_group_index",),
+        )
+
+    def get_most_critical_group_features(self) -> PlannerBoundaryResponse:
+        payload = self.provider.get_most_critical_group_features()
+        return self._success(
+            kind="most_critical_group_features",
+            request_kind=GetMostCriticalGroupFeatures.kind,
+            payload=payload,
+            evidence_refs=("feature:most_critical_group",),
+        )
+
+    def get_group_features(self, group_id: str) -> PlannerBoundaryResponse:
+        invalid = self._unknown_group_response(
+            request_kind=GetPathGroupFeatures.kind,
+            group_ids=(group_id,),
+            field="group_id",
+        )
+        if invalid is not None:
+            return invalid
+        return self._success(
+            kind="path_group_features",
+            request_kind=GetPathGroupFeatures.kind,
+            payload=self.provider.get_group_features(group_id),
+            evidence_refs=(f"feature:path_group:{group_id}",),
+        )
+
+    def get_overlap_summary(self) -> PlannerBoundaryResponse:
+        return self._success(
+            kind="overlap_summary",
+            request_kind=GetOverlapSummary.kind,
+            payload=self.provider.get_overlap_summary(),
+            evidence_refs=("feature:overlap_summary",),
+        )
+
+    def get_overlap_features(
+        self,
+        left_group_id: str,
+        right_group_id: str,
+    ) -> PlannerBoundaryResponse:
+        invalid = self._unknown_group_response(
+            request_kind=GetOverlapFeatures.kind,
+            group_ids=(left_group_id, right_group_id),
+            field="group_ids",
+        )
+        if invalid is not None:
+            return invalid
+        return self._success(
+            kind="overlap_features",
+            request_kind=GetOverlapFeatures.kind,
+            payload=self.provider.get_overlap_features(left_group_id, right_group_id),
+            evidence_refs=(
+                f"feature:overlap:{left_group_id}:{right_group_id}",
+            ),
+        )
+
+    def get_runtime_scope(self, group_ids: Sequence[str]) -> PlannerBoundaryResponse:
+        group_id_tuple = tuple(group_ids)
+        invalid = self._unknown_group_response(
+            request_kind=GetRuntimeScope.kind,
+            group_ids=group_id_tuple,
+            field="group_ids",
+        )
+        if invalid is not None:
+            return invalid
+        return self._success(
+            kind="runtime_scope",
+            request_kind=GetRuntimeScope.kind,
+            payload=self.provider.get_runtime_scope(group_id_tuple),
+            evidence_refs=(
+                "feature:runtime_scope:" + ",".join(group_id_tuple),
+            ),
+            allow_tcl=True,
+        )
+
+    def _unknown_group_response(
+        self,
+        *,
+        request_kind: str,
+        group_ids: Sequence[str],
+        field: str,
+    ) -> PlannerBoundaryResponse | None:
+        known = self._known_group_ids()
+        unknown = [group_id for group_id in group_ids if group_id not in known]
+        if not unknown:
+            return None
+        return PlannerBoundaryResponse.failure(
+            kind="validation_error",
+            request_kind=request_kind,
+            code="unknown_group_id",
+            message="unknown candidate group id(s): " + ", ".join(unknown),
+            field=field,
+        )
+
+    def _known_group_ids(self) -> set[str]:
+        index = self.provider.get_group_index()
+        groups = index.get("candidate_path_groups")
+        if not isinstance(groups, Sequence) or isinstance(groups, (str, bytes, bytearray)):
+            return set()
+        result: set[str] = set()
+        for group in groups:
+            if isinstance(group, Mapping):
+                group_id = group.get("candidate_group_id")
+                if isinstance(group_id, str) and group_id:
+                    result.add(group_id)
+        return result
+
+    def _success(
+        self,
+        *,
+        kind: str,
+        request_kind: str,
+        payload: Mapping[str, Any] | None,
+        evidence_refs: Sequence[str],
+        allow_tcl: bool = False,
+    ) -> PlannerBoundaryResponse:
+        projected_payload = (
+            _copy_json_like(payload) if allow_tcl else _strip_tcl_fields(payload)
+        )
+        return PlannerBoundaryResponse.success(
+            kind=kind,
+            request_kind=request_kind,
+            payload=projected_payload,
+            evidence_refs=evidence_refs,
+            cache_status=self._cache_status(),
+        )
+
+    def _cache_status(self) -> Mapping[str, Any] | None:
+        get_cache_accesses = getattr(self.provider, "get_cache_accesses", None)
+        if not callable(get_cache_accesses):
+            return None
+        accesses = tuple(get_cache_accesses())
+        if not accesses:
+            return {"available": True, "access_count": 0}
+        last = accesses[-1]
+        key = getattr(last, "key", None)
+        return {
+            "available": True,
+            "access_count": len(accesses),
+            "last_hit": bool(getattr(last, "hit", False)),
+            "last_stage": getattr(key, "stage", None),
+        }
+
+
+def _strip_tcl_fields(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        return {
+            key: _strip_tcl_fields(item)
+            for key, item in value.items()
+            if key not in _TCL_FIELDS
+        }
+    if isinstance(value, list):
+        return [_strip_tcl_fields(item) for item in value]
+    if isinstance(value, tuple):
+        return [_strip_tcl_fields(item) for item in value]
+    return deepcopy(value)
+
+
+def _copy_json_like(value: Any) -> Any:
+    return deepcopy(value)
