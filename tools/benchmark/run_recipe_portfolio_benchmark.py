@@ -76,7 +76,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "physopt.critical_pin_opt, physopt.hold_fix, "
             "physopt.aggressive_hold_fix, physopt.clock_opt, "
             "physopt.restruct_opt, physopt.placement_opt, "
-            "physopt.critical_cell_opt, policy."
+            "physopt.critical_cell_opt, policy, feature_extraction."
         ),
     )
     parser.add_argument(

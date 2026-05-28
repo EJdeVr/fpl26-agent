@@ -41,7 +41,7 @@ from fpl26_agent.runtime.compat import (
     catalog_mode_for_action,
     run_compatible_control_loop,
 )
-from fpl26_agent.runtime.loop import run_optimizer_loop
+from fpl26_agent.runtime.loop import MEASURE_ONLY, run_optimizer_loop
 from fpl26_agent.resources import ResourcePlan, resolve_resource_plan
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
@@ -52,6 +52,7 @@ from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
 from discovery import discover_benchmark_cases, discover_dcps, is_generated_benchmark_dcp
 from manifest import (
     DEFAULT_SCENARIOS,
+    FEATURE_EXTRACTION_SCENARIO,
     POLICY_SCENARIO,
     BenchmarkSpec,
     ScenarioSpec,
@@ -1133,6 +1134,12 @@ def classify_control_loop_safety(
             f"unexpected_rw_reload_count:{event_counts.get('rw_reload_count')} > {expected_max_rw_reloads}"
         )
     if not candidate_records:
+        if result.stop_reason == MEASURE_ONLY:
+            return SafetyClassification(
+                status="failed" if failures else "succeeded",
+                failures=tuple(sorted(set(failures))),
+                warnings=tuple(sorted(set(warnings))),
+            )
         no_scope = [
             p for p in provenance_records
             if p.get("failure_reason_code") in DETOUR_MOVE_NO_SCOPE_REASONS
@@ -1269,6 +1276,10 @@ def _tool_state_counter(
 
 def scenario_iterations(value: int | None, scenario: ScenarioSpec) -> int:
     selected = scenario.max_iterations if scenario.max_iterations is not None else value
+    if scenario.id == FEATURE_EXTRACTION_SCENARIO:
+        if selected not in (None, 0):
+            raise ValueError("feature_extraction scenario requires max_iterations 0")
+        return 0
     if selected is not None:
         if selected <= 0:
             raise ValueError("--max-iterations must be positive when provided")

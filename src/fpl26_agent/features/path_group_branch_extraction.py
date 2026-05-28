@@ -296,6 +296,10 @@ def validate_path_group_branch_extraction_report(
     previous_order: tuple[int, str, int] | None = None
     actual_resolved = 0
     actual_unresolved = 0
+    unresolved_reason_counts: dict[str, int] = {}
+    site_internal_or_hard_macro_count = 0
+    zero_pip_site_internal_count = 0
+    routed_unresolved_count = 0
     for index, segment_value in enumerate(segments):
         segment = _mapping(segment_value, f"segments[{index}]")
         path_id = _non_empty_string(segment.get("path_id"), f"segments[{index}].path_id")
@@ -331,6 +335,17 @@ def validate_path_group_branch_extraction_report(
                 raise PathGroupBranchExtractionError(
                     f"segments[{index}].unresolved_reason invalid: {reason}"
                 )
+            unresolved_reason_counts[reason] = unresolved_reason_counts.get(reason, 0) + 1
+            net_pip_count = _non_negative_int(
+                segment.get("net_pip_count"),
+                f"segments[{index}].net_pip_count",
+            )
+            if reason == UNRESOLVED_REASON_SITE_INTERNAL_ONLY:
+                site_internal_or_hard_macro_count += 1
+                if net_pip_count == 0:
+                    zero_pip_site_internal_count += 1
+            else:
+                routed_unresolved_count += 1
     if actual_resolved != resolved_count or actual_unresolved != unresolved_count:
         raise PathGroupBranchExtractionError("segment status counts mismatch")
     metrics = _mapping(report.get("cache_metrics"), "cache_metrics")
@@ -351,7 +366,19 @@ def validate_path_group_branch_extraction_report(
             expected_payload=expected_payload,
         )
     _reject_non_finite_numbers(report)
-    return PathGroupBranchExtractionReport(_json_copy(report))
+    normalized = _json_copy(report)
+    normalized["segment_diagnostics"] = {
+        "resolved_route_segment_count": actual_resolved,
+        "site_internal_or_hard_macro_segment_count": (
+            site_internal_or_hard_macro_count
+        ),
+        "zero_pip_site_internal_or_hard_macro_segment_count": (
+            zero_pip_site_internal_count
+        ),
+        "routed_unresolved_segment_count": routed_unresolved_count,
+        "unresolved_reason_counts": dict(sorted(unresolved_reason_counts.items())),
+    }
+    return PathGroupBranchExtractionReport(normalized)
 
 
 def _validate_resolved_segment(segment: Mapping[str, Any], index: int) -> None:

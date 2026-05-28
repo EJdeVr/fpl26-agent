@@ -14,7 +14,10 @@ from fpl26_agent.features.path_group_anchor_resolution import (
     EMIT_THROUGH_STATUS_UNRESOLVED,
     PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA,
     PathGroupAnchorResolutionError,
+    EmitThroughResolutionExport,
+    EmitThroughResolutionRecord,
     build_branch_anchor_candidates,
+    build_lazy_path_groups_with_anchor_resolution,
     build_path_group_anchor_resolution,
     parse_emit_through_resolution_output,
 )
@@ -230,6 +233,75 @@ def test_parser_rejects_malformed_resolution_output(mutate, match: str) -> None:
         parse_emit_through_resolution_output("\n".join(lines))
 
 
+def test_lazy_resolution_ranks_overlap_before_vivado_resolution() -> None:
+    requested: list[tuple[str, str]] = []
+
+    def resolver(candidates):
+        records = []
+        for candidate in candidates:
+            key = (candidate.object_kind, candidate.object_name)
+            requested.append(key)
+            status = (
+                EMIT_THROUGH_STATUS_RESOLVED
+                if key == ("net", "top/net_a")
+                else EMIT_THROUGH_STATUS_UNRESOLVED
+            )
+            records.append(
+                EmitThroughResolutionRecord(
+                    anchor_instance_id=candidate.anchor_instance_id,
+                    object_kind=candidate.object_kind,
+                    object_name=candidate.object_name,
+                    getter=candidate.getter,
+                    status=status,
+                    resolved_name=candidate.object_name
+                    if status == EMIT_THROUGH_STATUS_RESOLVED
+                    else None,
+                    resolved_names=(candidate.object_name,)
+                    if status == EMIT_THROUGH_STATUS_RESOLVED
+                    else (),
+                    resolved_count=1
+                    if status == EMIT_THROUGH_STATUS_RESOLVED
+                    else 0,
+                )
+            )
+        return EmitThroughResolutionExport(
+            requested_object_count=len(records),
+            unique_lookup_count=len(records),
+            resolved_object_count=sum(
+                1 for record in records if record.status == EMIT_THROUGH_STATUS_RESOLVED
+            ),
+            unresolved_object_count=sum(
+                1 for record in records if record.status == EMIT_THROUGH_STATUS_UNRESOLVED
+            ),
+            ambiguous_object_count=0,
+            records=tuple(records),
+        )
+
+    result = build_lazy_path_groups_with_anchor_resolution(
+        None,
+        seed_pool_export=_multi_seed_pool(),
+        branch_extraction_report=_multi_branch_report(),
+        requested_groups=1,
+        max_group_width=4,
+        batch_size=1,
+        emit_through_resolver=resolver,
+    )
+
+    clustering = result.path_group_clustering.to_dict()
+    anchor_resolution = result.anchor_resolution.to_dict()
+    group = clustering["groups"][0]
+
+    assert requested == [("pin", "top/shared/D"), ("net", "top/net_a")]
+    assert group["group_kind"] == "critical_path_branch_cluster"
+    assert group["covered_seed_count"] == 2
+    assert group["emit_through"]["object_kind"] == "net"
+    assert group["emit_through"]["object_name"] == "top/net_a"
+    assert anchor_resolution["lazy_resolution_diagnostics"]["resolver_batch_count"] == 2
+    assert anchor_resolution["lazy_resolution_diagnostics"]["raw_anchor_count"] > (
+        anchor_resolution["anchor_count"]
+    )
+
+
 def _seed_pool() -> dict[str, object]:
     return {
         "path_group_seed_pool_export_schema": "path_group_seed_pool_v1",
@@ -254,6 +326,66 @@ def _seed_pool() -> dict[str, object]:
                 "net_source_pins": ["top/src1/Q"],
                 "net_sink_pins": ["top/mid1/D"],
             }
+        ],
+    }
+
+
+def _multi_seed_pool() -> dict[str, object]:
+    return {
+        "path_group_seed_pool_export_schema": "path_group_seed_pool_v1",
+        "source": "Vivado get_timing_paths",
+        "target_clock": "clk_fpl26contest",
+        "query": {
+            "mode": "path_group_seed_pool",
+            "setup": True,
+            "max_paths_requested": 100,
+            "nworst_requested": 100,
+            "failing_path_count": 3,
+        },
+        "paths": [
+            {
+                "path_rank": 1,
+                "slack_ns": -0.30,
+                "timing_startpoint_pin": "top/src1/C",
+                "timing_endpoint_pin": "top/dst1/D",
+                "ordered_pins": [
+                    "top/src1/C",
+                    "top/src1/Q",
+                    "top/shared/D",
+                    "top/dst1/D",
+                ],
+                "ordered_cells": ["top/src1", "top/shared", "top/dst1"],
+                "ordered_nets": ["top/net_a"],
+                "net_source_pins": ["top/src1/Q"],
+                "net_sink_pins": ["top/shared/D"],
+            },
+            {
+                "path_rank": 2,
+                "slack_ns": -0.20,
+                "timing_startpoint_pin": "top/src2/C",
+                "timing_endpoint_pin": "top/dst2/D",
+                "ordered_pins": [
+                    "top/src2/C",
+                    "top/src2/Q",
+                    "top/shared/D",
+                    "top/dst2/D",
+                ],
+                "ordered_cells": ["top/src2", "top/shared", "top/dst2"],
+                "ordered_nets": ["top/net_a"],
+                "net_source_pins": ["top/src2/Q"],
+                "net_sink_pins": ["top/shared/D"],
+            },
+            {
+                "path_rank": 3,
+                "slack_ns": -0.10,
+                "timing_startpoint_pin": "top/src3/C",
+                "timing_endpoint_pin": "top/dst3/D",
+                "ordered_pins": ["top/src3/C", "top/src3/Q", "top/other/D"],
+                "ordered_cells": ["top/src3", "top/other"],
+                "ordered_nets": ["top/net_b"],
+                "net_source_pins": ["top/src3/Q"],
+                "net_sink_pins": ["top/other/D"],
+            },
         ],
     }
 
@@ -301,6 +433,58 @@ def _branch_report() -> dict[str, object]:
             "max_branch_walk_pips": 1024,
         },
     }
+
+
+def _multi_branch_report() -> dict[str, object]:
+    report = _branch_report()
+    report["requested_seed_path_count"] = 3
+    report["requested_segment_count"] = 3
+    report["resolved_segment_count"] = 3
+    report["segments"] = [
+        {
+            "path_id": "seed_path_0001",
+            "path_rank": 1,
+            "segment_index": 0,
+            "net_name": "top/net_a",
+            "source_pin": "top/src1/Q",
+            "sink_pin": "top/shared/D",
+            "branch_status": "resolved",
+            "pip_names": ["INT_X1Y2:3->4", "INT_X1Y2:4->5"],
+            "node_names": ["INT_X1Y2:n0", "INT_X1Y2:n1", "INT_X1Y2:n2"],
+            "branch_pip_count": 2,
+            "branch_node_count": 3,
+            "net_pip_count": 7,
+        },
+        {
+            "path_id": "seed_path_0002",
+            "path_rank": 2,
+            "segment_index": 0,
+            "net_name": "top/net_a",
+            "source_pin": "top/src2/Q",
+            "sink_pin": "top/shared/D",
+            "branch_status": "resolved",
+            "pip_names": ["INT_X1Y2:3->4", "INT_X1Y2:4->5"],
+            "node_names": ["INT_X1Y2:n0", "INT_X1Y2:n1", "INT_X1Y2:n2"],
+            "branch_pip_count": 2,
+            "branch_node_count": 3,
+            "net_pip_count": 7,
+        },
+        {
+            "path_id": "seed_path_0003",
+            "path_rank": 3,
+            "segment_index": 0,
+            "net_name": "top/net_b",
+            "source_pin": "top/src3/Q",
+            "sink_pin": "top/other/D",
+            "branch_status": "resolved",
+            "pip_names": ["INT_X9Y9:1->2"],
+            "node_names": ["INT_X9Y9:n0", "INT_X9Y9:n1"],
+            "branch_pip_count": 1,
+            "branch_node_count": 2,
+            "net_pip_count": 4,
+        },
+    ]
+    return report
 
 
 def _resolution_output(

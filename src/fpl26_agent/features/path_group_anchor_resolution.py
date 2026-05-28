@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import json
 import math
-from collections.abc import Mapping, Sequence
+from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass
 from hashlib import sha256
 from pathlib import Path
@@ -15,20 +15,50 @@ from fpl26_agent.features.path_group_branch_extraction import (
     validate_path_group_branch_extraction_report,
 )
 from fpl26_agent.features.path_group_creation import (
+    ADMISSION_REASON_PLAUSIBLE_SAME_THROUGH_UNKNOWN_BRANCH,
+    ADMISSION_REASON_PROVEN_BRANCH_OVERLAP,
     ANCHOR_KIND_BRANCH_SIGNATURE,
     ANCHOR_KIND_NET_SEGMENT,
     ANCHOR_KIND_NODE,
     ANCHOR_KIND_PIP,
+    BRANCH_ATTEMPT_STATUS_BRANCH_CLUSTER_CREATED,
+    BRANCH_ATTEMPT_STATUS_BRANCH_EMIT_THROUGH_UNAVAILABLE,
+    BRANCH_ATTEMPT_STATUS_BRANCH_NO_COMPANION_DECISIVE,
+    BRANCH_ATTEMPT_STATUS_BRANCH_NO_USABLE_ANCHOR,
+    BRANCH_ATTEMPT_STATUS_BRANCH_WIDTH_CAP_NO_COMPANION,
+    BRANCH_RELATION_CONTAINS_ANCHOR,
+    BRANCH_RELATION_MISSING_THROUGH_OBJECT,
+    BRANCH_RELATION_SAME_THROUGH_DEFINITE_DIFFERENT_BRANCH,
+    BRANCH_RELATION_SAME_THROUGH_UNKNOWN_BRANCH,
+    EXACT_SEED_BOUNDARY_SOURCE,
     EMIT_THROUGH_KIND_CELL,
     EMIT_THROUGH_KIND_NET,
     EMIT_THROUGH_KIND_PIN,
     EmitThroughObject,
+    GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER,
+    LOW_AMBIGUITY_HIGH_FANOUT_THRESHOLD_DEFAULT,
+    MAX_GROUP_WIDTH,
     MatchAnchor,
+    N_GROUPS,
+    PG_AUTO_NAME_PREFIX,
+    PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA,
+    PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SOURCE,
+    RAPIDWRIGHT_BRANCH_ANCHOR_SOURCE,
+    REJECTION_REASON_MISSING_THROUGH_OBJECT,
+    REJECTION_REASON_SAME_THROUGH_DEFINITE_DIFFERENT_BRANCH,
+    PathGroupBranchClustering,
+    PathGroupPredicate,
+    RejectedSeedPath,
+    SeedPathRecord,
+    SeedPoolMetadata,
     UNUSABLE_ANCHOR_REASON_EMIT_THROUGH_AMBIGUOUS as UNUSABLE_REASON_EMIT_THROUGH_AMBIGUOUS,
     UNUSABLE_ANCHOR_REASON_EMIT_THROUGH_UNRESOLVED as UNUSABLE_REASON_EMIT_THROUGH_UNRESOLVED,
     UNUSABLE_ANCHOR_REASON_MISSING_BRANCH_RESOURCES as UNUSABLE_REASON_MISSING_BRANCH_RESOURCES,
     UNUSABLE_ANCHOR_REASON_NO_EMIT_THROUGH_CANDIDATE as UNUSABLE_REASON_NO_EMIT_THROUGH_CANDIDATE,
     UNUSABLE_ANCHOR_REASON_UNSUPPORTED_ANCHOR_KIND as UNUSABLE_REASON_UNSUPPORTED_ANCHOR_KIND,
+    admit_seed_paths_under_width_cap,
+    build_clustered_path_group_predicate,
+    build_exact_seed_boundary_predicate,
 )
 from fpl26_agent.features.vivado_timing import (
     PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
@@ -86,10 +116,27 @@ OBJECT_KIND_ORDER = (
     EMIT_THROUGH_KIND_NET,
     EMIT_THROUGH_KIND_CELL,
 )
+LAZY_EMIT_THROUGH_BATCH_SIZE = 16
+LAZY_ANCHOR_RESOLUTION_SOURCE = (
+    "Prompt 2 seed pool + Prompt 3 RapidWright branch extraction + "
+    "overlap-first lazy Vivado emit-through resolution"
+)
+_LAZY_BRANCH_RELATIONS = (
+    BRANCH_RELATION_CONTAINS_ANCHOR,
+    BRANCH_RELATION_MISSING_THROUGH_OBJECT,
+    BRANCH_RELATION_SAME_THROUGH_DEFINITE_DIFFERENT_BRANCH,
+    BRANCH_RELATION_SAME_THROUGH_UNKNOWN_BRANCH,
+)
 
 
 class PathGroupAnchorResolutionError(ValueError):
     """Raised when branch-anchor or emit-through resolution data is malformed."""
+
+
+@dataclass(frozen=True)
+class LazyPathGroupResolutionResult:
+    anchor_resolution: PathGroupBranchAnchorResolution
+    path_group_clustering: PathGroupBranchClustering
 
 
 @dataclass(frozen=True)
@@ -479,6 +526,38 @@ class PathGroupBranchAnchorResolution:
         )
 
 
+@dataclass(frozen=True)
+class _LazySeedPath:
+    record: SeedPathRecord
+    ordered_pins: frozenset[str]
+    ordered_nets: frozenset[str]
+    ordered_cells: frozenset[str]
+
+    def contains_emit_candidate(self, candidate: EmitThroughCandidate) -> bool:
+        if candidate.object_kind == EMIT_THROUGH_KIND_PIN:
+            return candidate.object_name in self.ordered_pins
+        if candidate.object_kind == EMIT_THROUGH_KIND_NET:
+            return candidate.object_name in self.ordered_nets
+        if candidate.object_kind == EMIT_THROUGH_KIND_CELL:
+            return candidate.object_name in self.ordered_cells
+        return False
+
+
+@dataclass(frozen=True)
+class _LazyAnchorPairEvaluation:
+    rank: int
+    anchor: BranchAnchorCandidate
+    emit_candidate: EmitThroughCandidate
+    admission: Any
+    rejected_paths: tuple[RejectedSeedPath, ...]
+    relation_counts: dict[str, int]
+    score: tuple[float | int | str, ...]
+
+    @property
+    def object_key(self) -> tuple[str, str]:
+        return (self.emit_candidate.object_kind, self.emit_candidate.object_name)
+
+
 def build_branch_anchor_candidates(
     *,
     seed_pool_export: VivadoPathGroupSeedPoolExport | Mapping[str, Any],
@@ -624,6 +703,359 @@ def resolve_branch_anchor_emit_throughs(
     )
 
 
+def build_lazy_path_groups_with_anchor_resolution(
+    vivado_session: VivadoSession | None,
+    *,
+    seed_pool_export: VivadoPathGroupSeedPoolExport | Mapping[str, Any],
+    branch_extraction_report: PathGroupBranchExtractionReport | Mapping[str, Any],
+    anchors: Sequence[BranchAnchorCandidate] | None = None,
+    requested_groups: int = N_GROUPS,
+    max_group_width: int = MAX_GROUP_WIDTH,
+    rejection_sample_limit: int = 20,
+    batch_size: int = LAZY_EMIT_THROUGH_BATCH_SIZE,
+    emit_through_resolver: Callable[
+        [Sequence[EmitThroughCandidate]],
+        EmitThroughResolutionExport,
+    ]
+    | None = None,
+) -> LazyPathGroupResolutionResult:
+    """Build path groups by ranking physical overlap before Vivado resolution.
+
+    The eager implementation resolves every possible emit-through object for every
+    physical anchor. This routine keeps the same seed-only group contract, but
+    asks Vivado only for the top-ranked `(anchor, emit-through)` candidates needed
+    to emit the requested groups.
+    """
+
+    requested_groups = _non_negative_int(requested_groups, "requested_groups")
+    max_group_width = _positive_int(max_group_width, "max_group_width")
+    rejection_sample_limit = _non_negative_int(
+        rejection_sample_limit,
+        "rejection_sample_limit",
+    )
+    batch_size = _positive_int(batch_size, "batch_size")
+    seed_payload = _seed_pool_payload(seed_pool_export)
+    branch_payload = _branch_report_payload(branch_extraction_report)
+    all_anchors = tuple(
+        anchors
+        if anchors is not None
+        else build_branch_anchor_candidates(
+            seed_pool_export=seed_payload,
+            branch_extraction_report=branch_payload,
+        )
+    )
+    _validate_anchor_sequence(all_anchors)
+    seed_paths = _lazy_seed_paths_from_seed_pool(seed_payload)
+    seed_by_id = {path.record.path_id: path for path in seed_paths}
+    anchors_by_path = _lazy_anchors_by_path(all_anchors)
+    seed_pool_metadata = _lazy_seed_pool_metadata(seed_payload, len(seed_paths))
+    branch_counts = _lazy_branch_resolution_status_counts(branch_payload)
+    failing_seed_pool_path_ids = tuple(path.record.path_id for path in seed_paths)
+    uncovered_ids = [path.record.path_id for path in seed_paths]
+    predicates: list[PathGroupPredicate] = []
+    group_entries: list[dict[str, Any]] = []
+    relation_counts = {relation: 0 for relation in _LAZY_BRANCH_RELATIONS}
+    duplicate_keys: set[str] = set()
+    selected_anchors: list[BranchAnchorCandidate] = []
+    selected_anchor_keys: set[tuple[str, str, str]] = set()
+    resolution_cache: dict[tuple[str, str], EmitThroughResolutionRecord] = {}
+    resolver_batch_count = 0
+    candidate_pairs_scored = 0
+    candidate_pairs_resolution_failed = 0
+    fallback_count = 0
+    clustered_count = 0
+    lazy_group_diagnostics: list[dict[str, Any]] = []
+
+    def resolve_batch(
+        candidates: Sequence[EmitThroughCandidate],
+    ) -> None:
+        nonlocal resolver_batch_count
+        requests = _unresolved_unique_candidate_requests(candidates, resolution_cache)
+        if not requests:
+            return
+        resolver_batch_count += 1
+        if emit_through_resolver is None:
+            if vivado_session is None:
+                raise PathGroupAnchorResolutionError(
+                    "vivado_session is required when emit_through_resolver is absent"
+                )
+            export = resolve_emit_through_candidate_requests(vivado_session, requests)
+        else:
+            export = emit_through_resolver(requests)
+        for record in export.records:
+            resolution_cache[(record.object_kind, record.object_name)] = record
+
+    while len(predicates) < requested_groups and uncovered_ids:
+        seed = seed_by_id[uncovered_ids[0]]
+        uncovered = [seed_by_id[path_id] for path_id in uncovered_ids]
+        pairs = _rank_lazy_anchor_emit_pairs(
+            seed_path=seed,
+            uncovered_seed_paths=uncovered,
+            anchors_by_path=anchors_by_path,
+            max_group_width=max_group_width,
+        )
+        candidate_pairs_scored += len(pairs)
+        selected_pair: _LazyAnchorPairEvaluation | None = None
+        selected_record: EmitThroughResolutionRecord | None = None
+        attempted_pairs = 0
+        for batch in _chunks(pairs, batch_size):
+            resolve_batch([pair.emit_candidate for pair in batch])
+            for pair in batch:
+                attempted_pairs += 1
+                record = resolution_cache.get(pair.object_key)
+                if record is None:
+                    raise PathGroupAnchorResolutionError(
+                        "emit-through resolver did not return a record for "
+                        f"{pair.object_key}"
+                    )
+                if record.status == EMIT_THROUGH_STATUS_RESOLVED:
+                    selected_pair = pair
+                    selected_record = record
+                    break
+                candidate_pairs_resolution_failed += 1
+            if selected_pair is not None:
+                break
+
+        if selected_pair is None or selected_record is None:
+            predicate = build_exact_seed_boundary_predicate(
+                seed.record,
+                seed_pool_metadata=seed_pool_metadata,
+                failing_seed_pool_path_ids=failing_seed_pool_path_ids,
+                max_group_width=max_group_width,
+                branch_resolution_status_counts=branch_counts,
+                debug_notes=(
+                    "lazy_no_resolved_anchor_candidate"
+                    if pairs
+                    else "lazy_no_viable_anchor_candidate"
+                ),
+            )
+            branch_attempt_status = (
+                BRANCH_ATTEMPT_STATUS_BRANCH_EMIT_THROUGH_UNAVAILABLE
+                if pairs
+                else _lazy_no_candidate_status(
+                    seed=seed,
+                    anchors_by_path=anchors_by_path,
+                    uncovered_seed_paths=uncovered,
+                    max_group_width=max_group_width,
+                )
+            )
+            group_relation_counts = {relation: 0 for relation in _LAZY_BRANCH_RELATIONS}
+            fallback_count += 1
+            lazy_group_diagnostics.append(
+                {
+                    "group_index": len(group_entries),
+                    "seed_path_id": seed.record.path_id,
+                    "candidate_pairs_ranked": len(pairs),
+                    "candidate_pairs_attempted": attempted_pairs,
+                    "selected": False,
+                    "fallback_reason": branch_attempt_status,
+                }
+            )
+            anchor_entry_details: Mapping[str, Any] | None = None
+        else:
+            emit_through = EmitThroughObject(
+                object_kind=selected_pair.emit_candidate.object_kind,
+                object_name=(
+                    selected_record.resolved_name
+                    or selected_pair.emit_candidate.object_name
+                ),
+                resolver_kind=selected_pair.emit_candidate.getter,
+                resolver_status=EMIT_THROUGH_STATUS_RESOLVED,
+            )
+            predicate = build_clustered_path_group_predicate(
+                seed_path=seed.record,
+                covered_seed_paths=selected_pair.admission.admitted_paths,
+                match_anchor=selected_pair.anchor.match_anchor(),
+                emit_through=emit_through,
+                seed_pool_metadata=seed_pool_metadata,
+                failing_seed_pool_path_ids=failing_seed_pool_path_ids,
+                max_group_width=max_group_width,
+                rejection_samples=_cap_lazy_rejections(
+                    (
+                        *selected_pair.rejected_paths,
+                        *selected_pair.admission.rejected_paths,
+                    ),
+                    rejection_sample_limit,
+                ),
+                resolver_status=EMIT_THROUGH_STATUS_RESOLVED,
+                branch_extraction_source="RapidWright routed DCP",
+                branch_resolution_status_counts=branch_counts,
+                debug_notes=("lazy_branch_based_clustering",),
+            )
+            branch_attempt_status = BRANCH_ATTEMPT_STATUS_BRANCH_CLUSTER_CREATED
+            group_relation_counts = selected_pair.relation_counts
+            for relation, count in group_relation_counts.items():
+                relation_counts[relation] = relation_counts.get(relation, 0) + count
+            clustered_count += 1
+            relevant_anchors = _lazy_relevant_anchors_for_pair(
+                selected_pair,
+                anchors_by_path=anchors_by_path,
+                path_ids=uncovered_ids,
+            )
+            for anchor in relevant_anchors:
+                trimmed = _anchor_with_single_emit_candidate(
+                    anchor,
+                    selected_pair.object_key,
+                )
+                key = (
+                    trimmed.anchor_instance_id,
+                    selected_pair.emit_candidate.object_kind,
+                    selected_pair.emit_candidate.object_name,
+                )
+                if key in selected_anchor_keys:
+                    continue
+                selected_anchor_keys.add(key)
+                selected_anchors.append(trimmed)
+            lazy_group_diagnostics.append(
+                {
+                    "group_index": len(group_entries),
+                    "seed_path_id": seed.record.path_id,
+                    "candidate_pairs_ranked": len(pairs),
+                    "candidate_pairs_attempted": attempted_pairs,
+                    "selected": True,
+                    "selected_anchor_instance_id": selected_pair.anchor.anchor_instance_id,
+                    "selected_anchor_key": selected_pair.anchor.anchor_key,
+                    "selected_object_kind": selected_pair.emit_candidate.object_kind,
+                    "selected_object_name": selected_pair.emit_candidate.object_name,
+                    "covered_seed_count": predicate.covered_seed_count,
+                }
+            )
+            anchor_entry_details = {
+                "chosen_anchor_tie_break_fields": list(selected_pair.score),
+                "classification_summary": dict(sorted(group_relation_counts.items())),
+                "lazy_candidate_rank": selected_pair.rank,
+                "lazy_candidate_pairs_attempted": attempted_pairs,
+            }
+
+        duplicate_key_json = json.dumps(
+            predicate.duplicate_key(),
+            sort_keys=True,
+            separators=(",", ":"),
+            allow_nan=False,
+        )
+        if duplicate_key_json in duplicate_keys:
+            raise PathGroupAnchorResolutionError(
+                "duplicate generated path-group predicate"
+            )
+        duplicate_keys.add(duplicate_key_json)
+        predicates.append(predicate)
+        group_entries.append(
+            _lazy_path_group_artifact_entry(
+                predicate=predicate,
+                group_index=len(group_entries),
+                branch_attempt_status=branch_attempt_status,
+                evidence_source=(
+                    RAPIDWRIGHT_BRANCH_ANCHOR_SOURCE
+                    if predicate.group_kind == GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER
+                    else EXACT_SEED_BOUNDARY_SOURCE
+                ),
+                details=anchor_entry_details,
+            )
+        )
+        covered = set(predicate.covered_seed_path_ids)
+        uncovered_ids = [path_id for path_id in uncovered_ids if path_id not in covered]
+
+    resolution_export = _resolution_export_from_cache(resolution_cache)
+    anchor_resolution = build_path_group_anchor_resolution(
+        seed_pool_export=seed_payload,
+        branch_extraction_report=branch_payload,
+        anchors=selected_anchors,
+        emit_through_resolution=resolution_export,
+    )
+    anchor_payload = anchor_resolution.to_dict()
+    anchor_payload["source"] = LAZY_ANCHOR_RESOLUTION_SOURCE
+    anchor_payload["lazy_resolution_diagnostics"] = {
+        "enabled": True,
+        "raw_anchor_count": len(all_anchors),
+        "raw_candidate_emit_through_count": sum(
+            len(anchor.emit_through_candidates) for anchor in all_anchors
+        ),
+        "selected_anchor_count": len(selected_anchors),
+        "candidate_pairs_scored": candidate_pairs_scored,
+        "candidate_pairs_resolution_failed": candidate_pairs_resolution_failed,
+        "resolver_batch_count": resolver_batch_count,
+        "resolved_object_count": sum(
+            1
+            for record in resolution_cache.values()
+            if record.status == EMIT_THROUGH_STATUS_RESOLVED
+        ),
+        "unresolved_object_count": sum(
+            1
+            for record in resolution_cache.values()
+            if record.status == EMIT_THROUGH_STATUS_UNRESOLVED
+        ),
+        "ambiguous_object_count": sum(
+            1
+            for record in resolution_cache.values()
+            if record.status == EMIT_THROUGH_STATUS_AMBIGUOUS
+        ),
+        "batch_size": batch_size,
+        "groups": lazy_group_diagnostics,
+    }
+    anchor_resolution = PathGroupBranchAnchorResolution(anchor_payload)
+    covered_ids = sorted(
+        {
+            path_id
+            for predicate in predicates
+            for path_id in predicate.covered_seed_path_ids
+        },
+        key=lambda path_id: (seed_by_id[path_id].record.rank, path_id),
+    )
+    clustering_payload = {
+        "schema_version": PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA,
+        "status": "ok",
+        "source": PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SOURCE,
+        "source_artifacts": {
+            "seed_pool_schema": seed_payload.get(
+                "path_group_seed_pool_export_schema",
+            ),
+            "anchor_resolution_schema": anchor_payload.get("schema_version"),
+            "branch_extraction_schema": _mapping(
+                anchor_payload.get("source_artifacts", {}),
+                "source_artifacts",
+            ).get("branch_extraction_schema"),
+        },
+        "target_clock": seed_payload.get("target_clock"),
+        "requested_groups": requested_groups,
+        "generated_groups": len(group_entries),
+        "seed_pool_size": seed_pool_metadata.seed_pool_size,
+        "seed_pool_nworst": seed_pool_metadata.seed_pool_nworst,
+        "failing_seed_count": seed_pool_metadata.failing_seed_count,
+        "seed_pool_covered_by_generated_groups": len(covered_ids),
+        "covered_seed_path_ids": covered_ids,
+        "uncovered_seed_path_ids": list(uncovered_ids),
+        "max_group_width": max_group_width,
+        "groups": group_entries,
+        "diagnostics": {
+            "clustered_group_count": clustered_count,
+            "branch_clustered_group_count": clustered_count,
+            "exact_seed_boundary_fallback_count": fallback_count,
+            "usable_anchor_count": len(selected_anchors),
+            "relation_counts": dict(sorted(relation_counts.items())),
+            "duplicate_predicate_count": 0,
+            "rejection_sample_limit": rejection_sample_limit,
+            "low_ambiguity_vivado_object_fallback": {
+                "enabled": False,
+                "attempt_count": 0,
+                "clustered_group_count": 0,
+                "candidate_count": 0,
+                "rejected_candidate_count": 0,
+                "high_fanout_threshold": LOW_AMBIGUITY_HIGH_FANOUT_THRESHOLD_DEFAULT,
+                "reason": "lazy_branch_anchor_resolution",
+            },
+            "lazy_emit_through_resolution": anchor_payload[
+                "lazy_resolution_diagnostics"
+            ],
+            "generated_group_tcl": "deferred_to_seam_7",
+        },
+    }
+    _reject_non_finite_numbers(clustering_payload)
+    return LazyPathGroupResolutionResult(
+        anchor_resolution=anchor_resolution,
+        path_group_clustering=PathGroupBranchClustering(clustering_payload),
+    )
+
+
 def resolve_emit_through_candidates(
     vivado_session: VivadoSession,
     anchors: Sequence[BranchAnchorCandidate],
@@ -643,6 +1075,31 @@ def resolve_emit_through_candidates(
         script,
         operation="resolve_path_group_emit_through_objects",
     ).stdout
+
+
+def resolve_emit_through_candidate_requests(
+    vivado_session: VivadoSession,
+    requests: Sequence[EmitThroughCandidate],
+) -> EmitThroughResolutionExport:
+    unique_requests = _unique_candidate_requests(requests)
+    if not unique_requests:
+        return empty_emit_through_resolution_export()
+    tcl_path = Path(vivado_session.project_root) / "tcl" / "feature_extraction.tcl"
+    script = "\n".join(
+        [
+            f"source {tcl_word(tcl_path)}",
+            (
+                "fpl26_resolve_path_group_emit_through_objects "
+                f"{_tcl_nested_request_list_word(unique_requests)}"
+            ),
+        ]
+    )
+    return parse_emit_through_resolution_output(
+        vivado_session.run_tcl(
+            script,
+            operation="resolve_path_group_emit_through_objects",
+        ).stdout
+    )
 
 
 def parse_emit_through_resolution_output(output: str) -> EmitThroughResolutionExport:
@@ -826,6 +1283,496 @@ def build_path_group_anchor_resolution(
     }
     _reject_non_finite_numbers(payload)
     return PathGroupBranchAnchorResolution(payload)
+
+
+def _validate_anchor_sequence(anchors: Sequence[BranchAnchorCandidate]) -> None:
+    for index, anchor in enumerate(anchors):
+        if not isinstance(anchor, BranchAnchorCandidate):
+            raise PathGroupAnchorResolutionError(
+                f"anchors[{index}] must be a BranchAnchorCandidate"
+            )
+
+
+def _lazy_seed_paths_from_seed_pool(
+    seed_payload: Mapping[str, Any],
+) -> tuple[_LazySeedPath, ...]:
+    result: list[_LazySeedPath] = []
+    for index, path_value in enumerate(_sequence(seed_payload.get("paths"), "paths")):
+        path = _mapping(path_value, f"paths[{index}]")
+        rank = _positive_int(path.get("path_rank"), f"paths[{index}].path_rank")
+        result.append(
+            _LazySeedPath(
+                record=SeedPathRecord(
+                    path_id=f"seed_path_{rank:04d}",
+                    rank=rank,
+                    slack=_finite_float(
+                        path.get("slack_ns"),
+                        f"paths[{index}].slack_ns",
+                    ),
+                    startpoint=_non_empty_string(
+                        path.get("timing_startpoint_pin"),
+                        f"paths[{index}].timing_startpoint_pin",
+                    ),
+                    endpoint=_non_empty_string(
+                        path.get("timing_endpoint_pin"),
+                        f"paths[{index}].timing_endpoint_pin",
+                    ),
+                ),
+                ordered_pins=frozenset(
+                    _string_sequence(path.get("ordered_pins"), "ordered_pins")
+                ),
+                ordered_nets=frozenset(
+                    _string_sequence(path.get("ordered_nets"), "ordered_nets")
+                ),
+                ordered_cells=frozenset(
+                    _string_sequence(path.get("ordered_cells"), "ordered_cells")
+                ),
+            )
+        )
+    return tuple(sorted(result, key=lambda item: (item.record.rank, item.record.path_id)))
+
+
+def _lazy_seed_pool_metadata(
+    seed_payload: Mapping[str, Any],
+    failing_seed_count: int,
+) -> SeedPoolMetadata:
+    query = _mapping(seed_payload.get("query"), "query")
+    return SeedPoolMetadata(
+        seed_pool_size=_positive_int(
+            query.get("max_paths_requested"),
+            "query.max_paths_requested",
+        ),
+        seed_pool_nworst=_positive_int(
+            query.get("nworst_requested"),
+            "query.nworst_requested",
+        ),
+        failing_seed_count=failing_seed_count,
+    )
+
+
+def _lazy_branch_resolution_status_counts(
+    branch_payload: Mapping[str, Any],
+) -> dict[str, int]:
+    return {
+        "resolved": _non_negative_int(
+            branch_payload.get("resolved_segment_count"),
+            "resolved_segment_count",
+        ),
+        "unresolved": _non_negative_int(
+            branch_payload.get("unresolved_segment_count"),
+            "unresolved_segment_count",
+        ),
+    }
+
+
+def _lazy_anchors_by_path(
+    anchors: Sequence[BranchAnchorCandidate],
+) -> dict[str, tuple[BranchAnchorCandidate, ...]]:
+    result: dict[str, list[BranchAnchorCandidate]] = {}
+    for anchor in anchors:
+        result.setdefault(anchor.path_id, []).append(anchor)
+    return {
+        path_id: tuple(sorted(path_anchors, key=_anchor_sort_key))
+        for path_id, path_anchors in result.items()
+    }
+
+
+def _rank_lazy_anchor_emit_pairs(
+    *,
+    seed_path: _LazySeedPath,
+    uncovered_seed_paths: Sequence[_LazySeedPath],
+    anchors_by_path: Mapping[str, tuple[BranchAnchorCandidate, ...]],
+    max_group_width: int,
+) -> tuple[_LazyAnchorPairEvaluation, ...]:
+    result: list[_LazyAnchorPairEvaluation] = []
+    seed_anchors = anchors_by_path.get(seed_path.record.path_id, ())
+    rank = 0
+    for anchor in seed_anchors:
+        for emit_candidate in anchor.emit_through_candidates:
+            evaluation = _evaluate_lazy_anchor_emit_pair(
+                seed_path=seed_path,
+                anchor=anchor,
+                emit_candidate=emit_candidate,
+                uncovered_seed_paths=uncovered_seed_paths,
+                anchors_by_path=anchors_by_path,
+                max_group_width=max_group_width,
+            )
+            if evaluation is None:
+                continue
+            result.append(
+                _LazyAnchorPairEvaluation(
+                    rank=rank,
+                    anchor=anchor,
+                    emit_candidate=emit_candidate,
+                    admission=evaluation["admission"],
+                    rejected_paths=evaluation["rejected_paths"],
+                    relation_counts=evaluation["relation_counts"],
+                    score=evaluation["score"],
+                )
+            )
+            rank += 1
+    return tuple(
+        _replace_lazy_pair_rank(pair, index)
+        for index, pair in enumerate(sorted(result, key=lambda item: item.score))
+    )
+
+
+def _replace_lazy_pair_rank(
+    pair: _LazyAnchorPairEvaluation,
+    rank: int,
+) -> _LazyAnchorPairEvaluation:
+    return _LazyAnchorPairEvaluation(
+        rank=rank,
+        anchor=pair.anchor,
+        emit_candidate=pair.emit_candidate,
+        admission=pair.admission,
+        rejected_paths=pair.rejected_paths,
+        relation_counts=pair.relation_counts,
+        score=pair.score,
+    )
+
+
+def _evaluate_lazy_anchor_emit_pair(
+    *,
+    seed_path: _LazySeedPath,
+    anchor: BranchAnchorCandidate,
+    emit_candidate: EmitThroughCandidate,
+    uncovered_seed_paths: Sequence[_LazySeedPath],
+    anchors_by_path: Mapping[str, tuple[BranchAnchorCandidate, ...]],
+    max_group_width: int,
+) -> dict[str, Any] | None:
+    if not seed_path.contains_emit_candidate(emit_candidate):
+        return None
+    proven: list[SeedPathRecord] = []
+    plausible: list[SeedPathRecord] = []
+    rejected: list[RejectedSeedPath] = []
+    relation_counts = {relation: 0 for relation in _LAZY_BRANCH_RELATIONS}
+    for candidate in sorted(
+        uncovered_seed_paths,
+        key=lambda path: (path.record.rank, path.record.path_id),
+    ):
+        if candidate.record.path_id == seed_path.record.path_id:
+            continue
+        relation = _classify_lazy_path_against_pair(
+            path=candidate,
+            anchor=anchor,
+            emit_candidate=emit_candidate,
+            path_anchors=anchors_by_path.get(candidate.record.path_id, ()),
+        )
+        relation_counts[relation] = relation_counts.get(relation, 0) + 1
+        if relation == BRANCH_RELATION_CONTAINS_ANCHOR:
+            proven.append(candidate.record)
+        elif relation == BRANCH_RELATION_SAME_THROUGH_UNKNOWN_BRANCH:
+            plausible.append(candidate.record)
+        else:
+            rejected.append(
+                RejectedSeedPath.from_seed_path(
+                    candidate.record,
+                    rejection_reason=(
+                        REJECTION_REASON_MISSING_THROUGH_OBJECT
+                        if relation == BRANCH_RELATION_MISSING_THROUGH_OBJECT
+                        else REJECTION_REASON_SAME_THROUGH_DEFINITE_DIFFERENT_BRANCH
+                    ),
+                    emit_through_present=(
+                        relation != BRANCH_RELATION_MISSING_THROUGH_OBJECT
+                    ),
+                )
+            )
+    admission = admit_seed_paths_under_width_cap(
+        seed_path=seed_path.record,
+        proven_same_branch_paths=tuple(proven),
+        plausible_same_through_unknown_branch_paths=tuple(plausible),
+        max_group_width=max_group_width,
+    )
+    if admission.should_emit_exact_seed_boundary_fallback:
+        return None
+    admitted_proven = [
+        path
+        for path in admission.admitted_paths
+        if path.admission_reason == ADMISSION_REASON_PROVEN_BRANCH_OVERLAP
+    ]
+    admitted_plausible = [
+        path
+        for path in admission.admitted_paths
+        if path.admission_reason
+        == ADMISSION_REASON_PLAUSIBLE_SAME_THROUGH_UNKNOWN_BRANCH
+    ]
+    score = (
+        -len(admitted_proven),
+        -sum(-path.slack for path in admitted_proven),
+        -len(admitted_plausible),
+        -sum(-path.slack for path in admitted_plausible),
+        _lazy_anchor_middle_distance(seed_path, anchor),
+        ANCHOR_KIND_SORT_INDEX[anchor.anchor_kind],
+        anchor.anchor_key,
+        anchor.anchor_instance_id,
+        emit_candidate.preference_rank,
+        emit_candidate.object_kind,
+        emit_candidate.object_name,
+    )
+    return {
+        "admission": admission,
+        "rejected_paths": tuple(rejected),
+        "relation_counts": relation_counts,
+        "score": score,
+    }
+
+
+def _classify_lazy_path_against_pair(
+    *,
+    path: _LazySeedPath,
+    anchor: BranchAnchorCandidate,
+    emit_candidate: EmitThroughCandidate,
+    path_anchors: Sequence[BranchAnchorCandidate],
+) -> str:
+    if not path.contains_emit_candidate(emit_candidate):
+        return BRANCH_RELATION_MISSING_THROUGH_OBJECT
+    object_key = (emit_candidate.object_kind, emit_candidate.object_name)
+    if any(_lazy_same_anchor_identity(candidate, anchor) for candidate in path_anchors):
+        return BRANCH_RELATION_CONTAINS_ANCHOR
+    if any(
+        candidate.anchor_kind == anchor.anchor_kind
+        and _anchor_has_emit_candidate(candidate, object_key)
+        for candidate in path_anchors
+    ):
+        return BRANCH_RELATION_SAME_THROUGH_DEFINITE_DIFFERENT_BRANCH
+    return BRANCH_RELATION_SAME_THROUGH_UNKNOWN_BRANCH
+
+
+def _lazy_same_anchor_identity(
+    left: BranchAnchorCandidate,
+    right: BranchAnchorCandidate,
+) -> bool:
+    return left.anchor_kind == right.anchor_kind and left.anchor_key == right.anchor_key
+
+
+def _anchor_has_emit_candidate(
+    anchor: BranchAnchorCandidate,
+    object_key: tuple[str, str],
+) -> bool:
+    return any(
+        (candidate.object_kind, candidate.object_name) == object_key
+        for candidate in anchor.emit_through_candidates
+    )
+
+
+def _lazy_anchor_middle_distance(
+    seed_path: _LazySeedPath,
+    anchor: BranchAnchorCandidate,
+) -> float:
+    anchors = max(1, len(seed_path.ordered_pins) - 1)
+    return abs(float(anchor.segment_index) - (float(anchors) / 2.0))
+
+
+def _lazy_no_candidate_status(
+    *,
+    seed: _LazySeedPath,
+    anchors_by_path: Mapping[str, tuple[BranchAnchorCandidate, ...]],
+    uncovered_seed_paths: Sequence[_LazySeedPath],
+    max_group_width: int,
+) -> str:
+    if not anchors_by_path.get(seed.record.path_id):
+        return BRANCH_ATTEMPT_STATUS_BRANCH_NO_USABLE_ANCHOR
+    any_width_blocked = False
+    for anchor in anchors_by_path.get(seed.record.path_id, ()):
+        for emit_candidate in anchor.emit_through_candidates:
+            if not seed.contains_emit_candidate(emit_candidate):
+                continue
+            proven = []
+            plausible = []
+            for candidate in uncovered_seed_paths:
+                if candidate.record.path_id == seed.record.path_id:
+                    continue
+                relation = _classify_lazy_path_against_pair(
+                    path=candidate,
+                    anchor=anchor,
+                    emit_candidate=emit_candidate,
+                    path_anchors=anchors_by_path.get(candidate.record.path_id, ()),
+                )
+                if relation == BRANCH_RELATION_CONTAINS_ANCHOR:
+                    proven.append(candidate.record)
+                elif relation == BRANCH_RELATION_SAME_THROUGH_UNKNOWN_BRANCH:
+                    plausible.append(candidate.record)
+            if not proven and not plausible:
+                continue
+            admission = admit_seed_paths_under_width_cap(
+                seed_path=seed.record,
+                proven_same_branch_paths=tuple(proven),
+                plausible_same_through_unknown_branch_paths=tuple(plausible),
+                max_group_width=max_group_width,
+            )
+            if admission.should_emit_exact_seed_boundary_fallback:
+                any_width_blocked = True
+    if any_width_blocked:
+        return BRANCH_ATTEMPT_STATUS_BRANCH_WIDTH_CAP_NO_COMPANION
+    return BRANCH_ATTEMPT_STATUS_BRANCH_NO_COMPANION_DECISIVE
+
+
+def _chunks(
+    values: Sequence[_LazyAnchorPairEvaluation],
+    size: int,
+) -> tuple[tuple[_LazyAnchorPairEvaluation, ...], ...]:
+    return tuple(tuple(values[index : index + size]) for index in range(0, len(values), size))
+
+
+def _unresolved_unique_candidate_requests(
+    candidates: Sequence[EmitThroughCandidate],
+    cache: Mapping[tuple[str, str], EmitThroughResolutionRecord],
+) -> tuple[EmitThroughCandidate, ...]:
+    return tuple(
+        candidate
+        for candidate in _unique_candidate_requests(candidates)
+        if (candidate.object_kind, candidate.object_name) not in cache
+    )
+
+
+def _unique_candidate_requests(
+    requests: Sequence[EmitThroughCandidate],
+) -> tuple[EmitThroughCandidate, ...]:
+    seen: set[tuple[str, str]] = set()
+    result: list[EmitThroughCandidate] = []
+    for request in requests:
+        if not isinstance(request, EmitThroughCandidate):
+            raise PathGroupAnchorResolutionError(
+                "emit-through requests must contain EmitThroughCandidate objects"
+            )
+        key = (request.object_kind, request.object_name)
+        if key in seen:
+            continue
+        seen.add(key)
+        result.append(request)
+    return tuple(result)
+
+
+def _resolution_export_from_cache(
+    cache: Mapping[tuple[str, str], EmitThroughResolutionRecord],
+) -> EmitThroughResolutionExport:
+    records = tuple(
+        sorted(
+            cache.values(),
+            key=lambda record: (
+                OBJECT_KIND_ORDER.index(record.object_kind),
+                record.object_name,
+                record.anchor_instance_id,
+            ),
+        )
+    )
+    return EmitThroughResolutionExport(
+        requested_object_count=len(records),
+        unique_lookup_count=len(records),
+        resolved_object_count=sum(
+            1 for record in records if record.status == EMIT_THROUGH_STATUS_RESOLVED
+        ),
+        unresolved_object_count=sum(
+            1 for record in records if record.status == EMIT_THROUGH_STATUS_UNRESOLVED
+        ),
+        ambiguous_object_count=sum(
+            1 for record in records if record.status == EMIT_THROUGH_STATUS_AMBIGUOUS
+        ),
+        records=records,
+    )
+
+
+def _cap_lazy_rejections(
+    rejections: Sequence[RejectedSeedPath],
+    limit: int,
+) -> tuple[RejectedSeedPath, ...]:
+    return tuple(
+        sorted(rejections, key=lambda path: (path.rank, path.path_id))[:limit]
+    )
+
+
+def _lazy_relevant_anchors_for_pair(
+    pair: _LazyAnchorPairEvaluation,
+    *,
+    anchors_by_path: Mapping[str, tuple[BranchAnchorCandidate, ...]],
+    path_ids: Sequence[str],
+) -> tuple[BranchAnchorCandidate, ...]:
+    object_key = pair.object_key
+    result: list[BranchAnchorCandidate] = []
+    for path_id in path_ids:
+        for anchor in anchors_by_path.get(path_id, ()):
+            if anchor.anchor_kind != pair.anchor.anchor_kind:
+                continue
+            if not _anchor_has_emit_candidate(anchor, object_key):
+                continue
+            result.append(anchor)
+    return tuple(sorted(result, key=_anchor_sort_key))
+
+
+def _anchor_with_single_emit_candidate(
+    anchor: BranchAnchorCandidate,
+    object_key: tuple[str, str],
+) -> BranchAnchorCandidate:
+    candidates = tuple(
+        candidate
+        for candidate in anchor.emit_through_candidates
+        if (candidate.object_kind, candidate.object_name) == object_key
+    )
+    if len(candidates) != 1:
+        raise PathGroupAnchorResolutionError(
+            "selected anchor does not contain the selected emit-through object"
+        )
+    return BranchAnchorCandidate(
+        anchor_instance_id=anchor.anchor_instance_id,
+        anchor_key=anchor.anchor_key,
+        anchor_kind=anchor.anchor_kind,
+        path_id=anchor.path_id,
+        path_rank=anchor.path_rank,
+        segment_index=anchor.segment_index,
+        net_name=anchor.net_name,
+        source_pin=anchor.source_pin,
+        sink_pin=anchor.sink_pin,
+        resource_name=anchor.resource_name,
+        resource_names=anchor.resource_names,
+        resource_order=anchor.resource_order,
+        branch_pip_names=anchor.branch_pip_names,
+        branch_node_names=anchor.branch_node_names,
+        branch_pip_count=anchor.branch_pip_count,
+        branch_node_count=anchor.branch_node_count,
+        net_pip_count=anchor.net_pip_count,
+        emit_through_candidates=candidates,
+        branch_status=anchor.branch_status,
+    )
+
+
+def _lazy_path_group_artifact_entry(
+    *,
+    predicate: PathGroupPredicate,
+    group_index: int,
+    branch_attempt_status: str,
+    evidence_source: str,
+    details: Mapping[str, Any] | None,
+) -> dict[str, Any]:
+    payload = predicate.to_dict()
+    auto_group_name = f"{PG_AUTO_NAME_PREFIX}{group_index}"
+    payload["predicate_group_id"] = predicate.group_id
+    payload["predicate_group_name"] = predicate.generated_group_name
+    payload["group_name"] = auto_group_name
+    payload["generated_group_name"] = auto_group_name
+    payload["group_index"] = group_index
+    payload["evidence_source"] = evidence_source
+    payload["branch_attempt_status"] = branch_attempt_status
+    payload["object_fallback_diagnostics"] = None
+    payload["chosen_object_fallback_tie_break_fields"] = None
+    if (
+        details is not None
+        and predicate.group_kind == GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER
+    ):
+        payload["chosen_anchor_tie_break_fields"] = details.get(
+            "chosen_anchor_tie_break_fields"
+        )
+        payload["classification_summary"] = details.get("classification_summary")
+        payload["lazy_candidate_rank"] = details.get("lazy_candidate_rank")
+        payload["lazy_candidate_pairs_attempted"] = details.get(
+            "lazy_candidate_pairs_attempted"
+        )
+    else:
+        payload["chosen_anchor_tie_break_fields"] = None
+        payload["classification_summary"] = None
+        payload["lazy_candidate_rank"] = None
+        payload["lazy_candidate_pairs_attempted"] = None
+    return payload
 
 
 def _anchor_candidate(
@@ -1306,6 +2253,20 @@ def _optional_non_empty_string(value: Any, field: str) -> str | None:
     return _non_empty_string(value, field)
 
 
+def _finite_float(value: Any, field: str) -> float:
+    if isinstance(value, bool):
+        raise PathGroupAnchorResolutionError(f"{field} must be a finite number")
+    try:
+        result = float(value)
+    except (TypeError, ValueError) as exc:
+        raise PathGroupAnchorResolutionError(
+            f"{field} must be a finite number"
+        ) from exc
+    if not math.isfinite(result):
+        raise PathGroupAnchorResolutionError(f"{field} must be finite")
+    return result
+
+
 def _positive_int(value: Any, field: str) -> int:
     result = _non_negative_int(value, field)
     if result <= 0:
@@ -1376,12 +2337,15 @@ __all__ = [
     "EmitThroughCandidate",
     "EmitThroughResolutionExport",
     "EmitThroughResolutionRecord",
+    "LazyPathGroupResolutionResult",
     "PathGroupAnchorResolutionError",
     "PathGroupBranchAnchorResolution",
     "build_branch_anchor_candidates",
+    "build_lazy_path_groups_with_anchor_resolution",
     "build_path_group_anchor_resolution",
     "empty_emit_through_resolution_export",
     "parse_emit_through_resolution_output",
     "resolve_branch_anchor_emit_throughs",
     "resolve_emit_through_candidates",
+    "resolve_emit_through_candidate_requests",
 ]

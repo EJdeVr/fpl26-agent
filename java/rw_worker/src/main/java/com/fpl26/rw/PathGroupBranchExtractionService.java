@@ -17,6 +17,7 @@ import java.util.Collections;
 import java.util.Comparator;
 import java.util.HashMap;
 import java.util.HashSet;
+import java.util.LinkedHashSet;
 import java.util.List;
 import java.util.Locale;
 import java.util.Map;
@@ -199,7 +200,7 @@ public final class PathGroupBranchExtractionService {
         }
         int netPipCount = net.getPIPs() == null ? 0 : net.getPIPs().size();
         if (netPipCount == 0) {
-            return BranchTemplate.unresolved("no_pips", 0);
+            return BranchTemplate.unresolved("site_internal_only", 0);
         }
         if (netPipCount > context.maxNetPipsForBranchExtraction) {
             return BranchTemplate.unresolved("budget_limited", netPipCount);
@@ -237,6 +238,7 @@ public final class PathGroupBranchExtractionService {
         if (graph.ambiguous) {
             return BranchTemplate.unresolved("unsupported_route_shape", netPipCount);
         }
+        BranchDiagnostics diagnostics = null;
         BranchWalk walk = routedBranchWalk(
             graph,
             sourceNode,
@@ -244,7 +246,31 @@ public final class PathGroupBranchExtractionService {
             context.maxBranchWalkPips
         );
         if (walk == null) {
-            return BranchTemplate.unresolved("disconnected", netPipCount);
+            AlternateBranchWalk alternate = alternateRoutedBranchWalk(
+                design,
+                net,
+                request,
+                graph,
+                sourcePin,
+                sinkPin,
+                context.maxBranchWalkPips
+            );
+            if (alternate.walk != null) {
+                walk = alternate.walk;
+                diagnostics = branchDiagnostics(
+                    sourcePin,
+                    sinkPin,
+                    sourceNode,
+                    sinkNode,
+                    alternate
+                );
+            } else {
+                return BranchTemplate.unresolved(
+                    "disconnected",
+                    netPipCount,
+                    branchDiagnostics(sourcePin, sinkPin, sourceNode, sinkNode, alternate)
+                );
+            }
         }
         if (walk.limited) {
             return BranchTemplate.unresolved("budget_limited", netPipCount);
@@ -261,7 +287,137 @@ public final class PathGroupBranchExtractionService {
         for (Node node : walk.nodes) {
             nodeNames.add(nodeKey(node));
         }
-        return BranchTemplate.resolved(pipNames, nodeNames, netPipCount);
+        return BranchTemplate.resolved(pipNames, nodeNames, netPipCount, diagnostics);
+    }
+
+    private static AlternateBranchWalk alternateRoutedBranchWalk(
+        Design design,
+        Net net,
+        SegmentRequest request,
+        RoutedNetGraph graph,
+        SitePinInst selectedSourcePin,
+        SitePinInst selectedSinkPin,
+        int maxBranchWalkPips
+    ) {
+        List<SitePinInst> sourceCandidates = candidateSitePinsForCellOnNet(
+            design,
+            net,
+            request.sourcePin,
+            true,
+            selectedSourcePin
+        );
+        List<SitePinInst> sinkCandidates = candidateSitePinsForCellOnNet(
+            design,
+            net,
+            request.sinkPin,
+            false,
+            selectedSinkPin
+        );
+        int pairCount = 0;
+        int nullNodeCount = 0;
+        int limitedCount = 0;
+        int siteInternalCount = 0;
+        for (SitePinInst sourceCandidate : sourceCandidates) {
+            Node sourceNode = connectedNode(sourceCandidate);
+            for (SitePinInst sinkCandidate : sinkCandidates) {
+                pairCount++;
+                Node sinkNode = connectedNode(sinkCandidate);
+                if (sourceNode == null || sinkNode == null) {
+                    nullNodeCount++;
+                    continue;
+                }
+                BranchWalk walk = routedBranchWalk(
+                    graph,
+                    sourceNode,
+                    sinkNode,
+                    maxBranchWalkPips
+                );
+                if (walk == null) {
+                    continue;
+                }
+                if (walk.limited) {
+                    limitedCount++;
+                    continue;
+                }
+                if (walk.pips.isEmpty()) {
+                    siteInternalCount++;
+                    continue;
+                }
+                return AlternateBranchWalk.resolved(
+                    walk,
+                    sourceCandidate,
+                    sinkCandidate,
+                    sourceNode,
+                    sinkNode,
+                    sourceCandidates,
+                    sinkCandidates,
+                    pairCount,
+                    nullNodeCount,
+                    limitedCount,
+                    siteInternalCount
+                );
+            }
+        }
+        return AlternateBranchWalk.unresolved(
+            sourceCandidates,
+            sinkCandidates,
+            pairCount,
+            nullNodeCount,
+            limitedCount,
+            siteInternalCount
+        );
+    }
+
+    private static List<SitePinInst> candidateSitePinsForCellOnNet(
+        Design design,
+        Net net,
+        String vivadoPinName,
+        boolean wantOutPin,
+        SitePinInst selectedPin
+    ) {
+        LinkedHashSet<SitePinInst> candidates = new LinkedHashSet<>();
+        if (selectedPin != null) {
+            candidates.add(selectedPin);
+        }
+        String cellName = cellNameFromPin(vivadoPinName);
+        Cell cell = cellName == null ? null : design.getCell(cellName);
+        if (cell == null || cell.getSiteInst() == null) {
+            return new ArrayList<>(candidates);
+        }
+        for (SitePinInst candidate : net.getPins()) {
+            if (
+                isUsableNetPin(net, candidate, wantOutPin)
+                    && cell.getSiteInst().equals(candidate.getSiteInst())
+            ) {
+                candidates.add(candidate);
+            }
+        }
+        return new ArrayList<>(candidates);
+    }
+
+    private static BranchDiagnostics branchDiagnostics(
+        SitePinInst sourcePin,
+        SitePinInst sinkPin,
+        Node sourceNode,
+        Node sinkNode,
+        AlternateBranchWalk alternate
+    ) {
+        return new BranchDiagnostics(
+            sitePinKey(sourcePin),
+            sitePinKey(sinkPin),
+            nodeKeyOrEmpty(sourceNode),
+            nodeKeyOrEmpty(sinkNode),
+            sitePinKeys(alternate.sourceCandidates),
+            sitePinKeys(alternate.sinkCandidates),
+            sitePinKey(alternate.resolvedSourcePin),
+            sitePinKey(alternate.resolvedSinkPin),
+            nodeKeyOrEmpty(alternate.resolvedSourceNode),
+            nodeKeyOrEmpty(alternate.resolvedSinkNode),
+            alternate.pairCount,
+            alternate.nullNodeCount,
+            alternate.limitedCount,
+            alternate.siteInternalCount
+        );
     }
 
     private static BranchWalk routedBranchWalk(
@@ -639,11 +795,65 @@ public final class PathGroupBranchExtractionService {
             appendStringArrayField(builder, "node_names", result.nodeNames);
             appendIntField(builder, "branch_pip_count", result.pipNames.size());
             appendIntField(builder, "branch_node_count", result.nodeNames.size());
+            if (result.diagnostics != null) {
+                appendBranchDiagnostics(builder, result.diagnostics);
+            }
         } else {
             appendStringField(builder, "unresolved_reason", result.unresolvedReason);
             appendIntField(builder, "branch_pip_count", 0);
             appendIntField(builder, "branch_node_count", 0);
+            if (result.diagnostics != null) {
+                appendBranchDiagnostics(builder, result.diagnostics);
+            }
         }
+        builder.append("}");
+    }
+
+    private static void appendBranchDiagnostics(
+        StringBuilder builder,
+        BranchDiagnostics diagnostics
+    ) {
+        appendFieldName(builder, "branch_diagnostics");
+        builder.append("{");
+        appendStringField(
+            builder,
+            "selected_source_site_pin",
+            diagnostics.selectedSourceSitePin
+        );
+        appendStringField(builder, "selected_sink_site_pin", diagnostics.selectedSinkSitePin);
+        appendStringField(builder, "source_node", diagnostics.sourceNode);
+        appendStringField(builder, "sink_node", diagnostics.sinkNode);
+        appendStringArrayField(
+            builder,
+            "source_candidate_site_pins",
+            diagnostics.sourceCandidateSitePins
+        );
+        appendStringArrayField(
+            builder,
+            "sink_candidate_site_pins",
+            diagnostics.sinkCandidateSitePins
+        );
+        appendStringField(
+            builder,
+            "resolved_source_site_pin",
+            diagnostics.resolvedSourceSitePin
+        );
+        appendStringField(builder, "resolved_sink_site_pin", diagnostics.resolvedSinkSitePin);
+        appendStringField(builder, "resolved_source_node", diagnostics.resolvedSourceNode);
+        appendStringField(builder, "resolved_sink_node", diagnostics.resolvedSinkNode);
+        appendBooleanField(
+            builder,
+            "resolved_with_alternate_site_pin",
+            diagnostics.resolvedWithAlternateSitePin
+        );
+        appendIntField(builder, "alternate_candidate_pair_count", diagnostics.pairCount);
+        appendIntField(builder, "alternate_null_node_pair_count", diagnostics.nullNodeCount);
+        appendIntField(builder, "alternate_limited_pair_count", diagnostics.limitedCount);
+        appendIntField(
+            builder,
+            "alternate_site_internal_pair_count",
+            diagnostics.siteInternalCount
+        );
         builder.append("}");
     }
 
@@ -729,6 +939,11 @@ public final class PathGroupBranchExtractionService {
         builder.append(value);
     }
 
+    private static void appendBooleanField(StringBuilder builder, String name, boolean value) {
+        appendFieldName(builder, name);
+        builder.append(value ? "true" : "false");
+    }
+
     private static String pipKey(PIP pip) {
         Tile tile = pip.getTile();
         String tileName = tile == null ? "<no-tile>" : tile.getName();
@@ -739,6 +954,36 @@ public final class PathGroupBranchExtractionService {
         Tile tile = node == null ? null : node.getTile();
         String tileName = tile == null ? "<no-tile>" : tile.getName();
         return tileName + ":" + String.valueOf(node);
+    }
+
+    private static String nodeKeyOrEmpty(Node node) {
+        return node == null ? "" : nodeKey(node);
+    }
+
+    private static String sitePinKey(SitePinInst pin) {
+        if (pin == null) {
+            return "";
+        }
+        String siteName = pin.getSiteInst() == null ? "<no-site>" : pin.getSiteInst().getName();
+        Tile tile = pin.getTile();
+        String tileName = tile == null ? "<no-tile>" : tile.getName();
+        return siteName
+            + "/"
+            + pin.getName()
+            + "|site_pin="
+            + pin.getSitePinName()
+            + "|tile="
+            + tileName
+            + "|out="
+            + String.valueOf(pin.isOutPin());
+    }
+
+    private static List<String> sitePinKeys(List<SitePinInst> pins) {
+        List<String> keys = new ArrayList<>();
+        for (SitePinInst pin : pins) {
+            keys.add(sitePinKey(pin));
+        }
+        return keys;
     }
 
     private static final class SeedPathRequest {
@@ -843,19 +1088,22 @@ public final class PathGroupBranchExtractionService {
         private final List<String> pipNames;
         private final List<String> nodeNames;
         private final int netPipCount;
+        private final BranchDiagnostics diagnostics;
 
         private BranchTemplate(
             String branchStatus,
             String unresolvedReason,
             List<String> pipNames,
             List<String> nodeNames,
-            int netPipCount
+            int netPipCount,
+            BranchDiagnostics diagnostics
         ) {
             this.branchStatus = branchStatus;
             this.unresolvedReason = unresolvedReason;
             this.pipNames = pipNames;
             this.nodeNames = nodeNames;
             this.netPipCount = netPipCount;
+            this.diagnostics = diagnostics;
         }
 
         private static BranchTemplate resolved(
@@ -863,16 +1111,41 @@ public final class PathGroupBranchExtractionService {
             List<String> nodeNames,
             int netPipCount
         ) {
-            return new BranchTemplate("resolved", "", pipNames, nodeNames, netPipCount);
+            return resolved(pipNames, nodeNames, netPipCount, null);
+        }
+
+        private static BranchTemplate resolved(
+            List<String> pipNames,
+            List<String> nodeNames,
+            int netPipCount,
+            BranchDiagnostics diagnostics
+        ) {
+            return new BranchTemplate(
+                "resolved",
+                "",
+                pipNames,
+                nodeNames,
+                netPipCount,
+                diagnostics
+            );
         }
 
         private static BranchTemplate unresolved(String reason, int netPipCount) {
+            return unresolved(reason, netPipCount, null);
+        }
+
+        private static BranchTemplate unresolved(
+            String reason,
+            int netPipCount,
+            BranchDiagnostics diagnostics
+        ) {
             return new BranchTemplate(
                 "unresolved",
                 reason,
                 Collections.emptyList(),
                 Collections.emptyList(),
-                netPipCount
+                netPipCount,
+                diagnostics
             );
         }
     }
@@ -884,6 +1157,7 @@ public final class PathGroupBranchExtractionService {
         private final List<String> pipNames;
         private final List<String> nodeNames;
         private final int netPipCount;
+        private final BranchDiagnostics diagnostics;
 
         private SegmentResult(
             SegmentRequest request,
@@ -891,7 +1165,8 @@ public final class PathGroupBranchExtractionService {
             String unresolvedReason,
             List<String> pipNames,
             List<String> nodeNames,
-            int netPipCount
+            int netPipCount,
+            BranchDiagnostics diagnostics
         ) {
             this.request = request;
             this.branchStatus = branchStatus;
@@ -899,6 +1174,7 @@ public final class PathGroupBranchExtractionService {
             this.pipNames = pipNames;
             this.nodeNames = nodeNames;
             this.netPipCount = netPipCount;
+            this.diagnostics = diagnostics;
         }
 
         private static SegmentResult fromTemplate(
@@ -911,7 +1187,157 @@ public final class PathGroupBranchExtractionService {
                 template.unresolvedReason,
                 template.pipNames,
                 template.nodeNames,
-                template.netPipCount
+                template.netPipCount,
+                template.diagnostics
+            );
+        }
+    }
+
+    private static final class BranchDiagnostics {
+        private final String selectedSourceSitePin;
+        private final String selectedSinkSitePin;
+        private final String sourceNode;
+        private final String sinkNode;
+        private final List<String> sourceCandidateSitePins;
+        private final List<String> sinkCandidateSitePins;
+        private final String resolvedSourceSitePin;
+        private final String resolvedSinkSitePin;
+        private final String resolvedSourceNode;
+        private final String resolvedSinkNode;
+        private final boolean resolvedWithAlternateSitePin;
+        private final int pairCount;
+        private final int nullNodeCount;
+        private final int limitedCount;
+        private final int siteInternalCount;
+
+        private BranchDiagnostics(
+            String selectedSourceSitePin,
+            String selectedSinkSitePin,
+            String sourceNode,
+            String sinkNode,
+            List<String> sourceCandidateSitePins,
+            List<String> sinkCandidateSitePins,
+            String resolvedSourceSitePin,
+            String resolvedSinkSitePin,
+            String resolvedSourceNode,
+            String resolvedSinkNode,
+            int pairCount,
+            int nullNodeCount,
+            int limitedCount,
+            int siteInternalCount
+        ) {
+            this.selectedSourceSitePin = selectedSourceSitePin;
+            this.selectedSinkSitePin = selectedSinkSitePin;
+            this.sourceNode = sourceNode;
+            this.sinkNode = sinkNode;
+            this.sourceCandidateSitePins = sourceCandidateSitePins;
+            this.sinkCandidateSitePins = sinkCandidateSitePins;
+            this.resolvedSourceSitePin = resolvedSourceSitePin;
+            this.resolvedSinkSitePin = resolvedSinkSitePin;
+            this.resolvedSourceNode = resolvedSourceNode;
+            this.resolvedSinkNode = resolvedSinkNode;
+            this.resolvedWithAlternateSitePin = (
+                !resolvedSourceSitePin.isEmpty()
+                    && !resolvedSourceSitePin.equals(selectedSourceSitePin)
+            )
+                || (
+                    !resolvedSinkSitePin.isEmpty()
+                        && !resolvedSinkSitePin.equals(selectedSinkSitePin)
+                );
+            this.pairCount = pairCount;
+            this.nullNodeCount = nullNodeCount;
+            this.limitedCount = limitedCount;
+            this.siteInternalCount = siteInternalCount;
+        }
+    }
+
+    private static final class AlternateBranchWalk {
+        private final BranchWalk walk;
+        private final SitePinInst resolvedSourcePin;
+        private final SitePinInst resolvedSinkPin;
+        private final Node resolvedSourceNode;
+        private final Node resolvedSinkNode;
+        private final List<SitePinInst> sourceCandidates;
+        private final List<SitePinInst> sinkCandidates;
+        private final int pairCount;
+        private final int nullNodeCount;
+        private final int limitedCount;
+        private final int siteInternalCount;
+
+        private AlternateBranchWalk(
+            BranchWalk walk,
+            SitePinInst resolvedSourcePin,
+            SitePinInst resolvedSinkPin,
+            Node resolvedSourceNode,
+            Node resolvedSinkNode,
+            List<SitePinInst> sourceCandidates,
+            List<SitePinInst> sinkCandidates,
+            int pairCount,
+            int nullNodeCount,
+            int limitedCount,
+            int siteInternalCount
+        ) {
+            this.walk = walk;
+            this.resolvedSourcePin = resolvedSourcePin;
+            this.resolvedSinkPin = resolvedSinkPin;
+            this.resolvedSourceNode = resolvedSourceNode;
+            this.resolvedSinkNode = resolvedSinkNode;
+            this.sourceCandidates = sourceCandidates;
+            this.sinkCandidates = sinkCandidates;
+            this.pairCount = pairCount;
+            this.nullNodeCount = nullNodeCount;
+            this.limitedCount = limitedCount;
+            this.siteInternalCount = siteInternalCount;
+        }
+
+        private static AlternateBranchWalk resolved(
+            BranchWalk walk,
+            SitePinInst resolvedSourcePin,
+            SitePinInst resolvedSinkPin,
+            Node resolvedSourceNode,
+            Node resolvedSinkNode,
+            List<SitePinInst> sourceCandidates,
+            List<SitePinInst> sinkCandidates,
+            int pairCount,
+            int nullNodeCount,
+            int limitedCount,
+            int siteInternalCount
+        ) {
+            return new AlternateBranchWalk(
+                walk,
+                resolvedSourcePin,
+                resolvedSinkPin,
+                resolvedSourceNode,
+                resolvedSinkNode,
+                sourceCandidates,
+                sinkCandidates,
+                pairCount,
+                nullNodeCount,
+                limitedCount,
+                siteInternalCount
+            );
+        }
+
+        private static AlternateBranchWalk unresolved(
+            List<SitePinInst> sourceCandidates,
+            List<SitePinInst> sinkCandidates,
+            int pairCount,
+            int nullNodeCount,
+            int limitedCount,
+            int siteInternalCount
+        ) {
+            return new AlternateBranchWalk(
+                null,
+                null,
+                null,
+                null,
+                null,
+                sourceCandidates,
+                sinkCandidates,
+                pairCount,
+                nullNodeCount,
+                limitedCount,
+                siteInternalCount
             );
         }
     }

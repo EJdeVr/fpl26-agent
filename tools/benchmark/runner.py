@@ -17,6 +17,7 @@ try:
     from .dcp_retention import DcpRetentionOptions
     from .discovery import discover_benchmark_cases
     from .manifest import (
+        FEATURE_EXTRACTION_SCENARIO,
         benchmark_specs_from_inputs,
         load_manifest,
         run_settings_from_inputs,
@@ -28,6 +29,7 @@ except ImportError:  # pragma: no cover - direct script loading path
     from dcp_retention import DcpRetentionOptions
     from discovery import discover_benchmark_cases
     from manifest import (
+        FEATURE_EXTRACTION_SCENARIO,
         benchmark_specs_from_inputs,
         load_manifest,
         run_settings_from_inputs,
@@ -185,6 +187,10 @@ def prepare_worker_classpath(
 
 def scenario_iterations(value: int | None, scenario) -> int:
     selected = scenario.max_iterations if scenario.max_iterations is not None else value
+    if scenario.id == FEATURE_EXTRACTION_SCENARIO:
+        if selected not in (None, 0):
+            raise ValueError("feature_extraction scenario requires max_iterations 0")
+        return 0
     if selected is not None:
         if selected <= 0:
             raise ValueError("--max-iterations must be positive when provided")

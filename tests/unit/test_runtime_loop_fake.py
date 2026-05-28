@@ -13,7 +13,7 @@ from fpl26_agent.metrics.hold_pulse import HoldPulseResult
 from fpl26_agent.metrics.route_status import FastGateResult
 from fpl26_agent.planning import NullPlanner, PlannedAction, ScriptedPlanner
 from fpl26_agent.runtime.context import RunContext, RunIdentity
-from fpl26_agent.runtime.loop import run_optimizer_loop
+from fpl26_agent.runtime.loop import MEASURE_ONLY, run_optimizer_loop
 from fpl26_agent.runtime.measurement import CurrentMeasurement
 from fpl26_agent.types import CandidateOutcome, CandidateResult, EquivalenceMode, EquivalenceOutcome
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
@@ -162,6 +162,25 @@ class RuntimeLoopFakeTests(unittest.TestCase):
         self.assertEqual(len(result.iterations), 1)
         self.assertEqual(vivado.physopt_calls, [])
 
+    def test_zero_iterations_measures_once_and_stops_measure_only(self) -> None:
+        measure = _measurement_factory()
+        vivado = FakeVivado()
+
+        result = run_optimizer_loop(
+            self._context(
+                planner=NullPlanner(),
+                vivado=vivado,
+                max_iterations=0,
+            ),
+            measure_fn=measure,
+        )
+
+        self.assertEqual(result.stop_reason, MEASURE_ONLY)
+        self.assertEqual(result.candidate_count, 0)
+        self.assertEqual(len(result.iterations), 0)
+        self.assertEqual(measure.calls, 1)
+        self.assertEqual(vivado.physopt_calls, [])
+
     def test_scripted_unknown_action_fails_before_tool_mutation(self) -> None:
         vivado = FakeVivado()
         result = run_optimizer_loop(
@@ -254,6 +273,7 @@ class RuntimeLoopFakeTests(unittest.TestCase):
         planner,
         vivado: FakeVivado | None = None,
         rw_worker: FakeRwWorker | None = None,
+        max_iterations: int = 1,
     ) -> RunContext:
         return RunContext.from_config(
             identity=RunIdentity(
@@ -264,7 +284,7 @@ class RuntimeLoopFakeTests(unittest.TestCase):
             config=self.config,
             input_dcp=self.input_dcp,
             official_output=self.output_dcp,
-            max_iterations=1,
+            max_iterations=max_iterations,
             vivado_session=vivado or FakeVivado(),
             rw_worker=rw_worker or FakeRwWorker(),
             action_registry=build_default_action_registry(),

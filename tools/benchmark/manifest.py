@@ -9,6 +9,7 @@ import yaml
 
 
 POLICY_SCENARIO = "policy"
+FEATURE_EXTRACTION_SCENARIO = "feature_extraction"
 DEFAULT_SCENARIOS = ("physopt.runtime",)
 SMOKE_ACTION_SCENARIOS = (
     "physopt.runtime",
@@ -41,6 +42,8 @@ class ScenarioSpec:
 
     @property
     def controller_scenario(self) -> str:
+        if self.id == FEATURE_EXTRACTION_SCENARIO:
+            return FEATURE_EXTRACTION_SCENARIO
         return self.action_id or POLICY_SCENARIO
 
 
@@ -161,11 +164,10 @@ def scenario_specs_from_inputs(
     raw_scenarios = manifest.get("scenarios")
     if raw_scenarios is None:
         return tuple(
-            ScenarioSpec(
-                id=scenario,
+            _cli_scenario_spec(
+                scenario,
                 planner=args.planner,
                 runtime=args.runtime,
-                action_id=None if scenario == POLICY_SCENARIO else scenario,
             )
             for scenario in parse_scenarios(args.scenarios)
         )
@@ -178,7 +180,10 @@ def scenario_specs_from_inputs(
         scenario_id = item.get("id")
         if not isinstance(scenario_id, str) or not scenario_id:
             raise ValueError("Each manifest scenario requires a non-empty string 'id'")
-        planner = item.get("planner", "current-policy")
+        planner = item.get(
+            "planner",
+            "null" if scenario_id == FEATURE_EXTRACTION_SCENARIO else "current-policy",
+        )
         if planner is None:
             planner = "null"
         if not isinstance(planner, str) or not planner:
@@ -193,13 +198,17 @@ def scenario_specs_from_inputs(
             raise ValueError(f"Scenario {scenario_id!r} action_id must be a string")
         actions = item.get("actions", ())
         action_records = normalize_manifest_actions(actions, scenario_id=scenario_id)
+        if scenario_id == FEATURE_EXTRACTION_SCENARIO:
+            if runtime != "loop":
+                raise ValueError("feature_extraction scenario requires runtime 'loop'")
+            if planner != "null":
+                raise ValueError("feature_extraction scenario requires planner 'null'")
+            if action_id is not None or action_records:
+                raise ValueError("feature_extraction scenario must not define actions")
         max_iterations = item.get("max_iterations")
-        if max_iterations is not None and (
-            not isinstance(max_iterations, int) or max_iterations <= 0
-        ):
-            raise ValueError(
-                f"Scenario {scenario_id!r} max_iterations must be a positive integer"
-            )
+        if scenario_id == FEATURE_EXTRACTION_SCENARIO and max_iterations is None:
+            max_iterations = 0
+        _validate_scenario_iterations(scenario_id, max_iterations)
         specs.append(
             ScenarioSpec(
                 id=scenario_id,
@@ -211,6 +220,47 @@ def scenario_specs_from_inputs(
             )
         )
     return tuple(specs)
+
+
+def _cli_scenario_spec(
+    scenario: str,
+    *,
+    planner: str,
+    runtime: str,
+) -> ScenarioSpec:
+    if scenario == FEATURE_EXTRACTION_SCENARIO:
+        return ScenarioSpec(
+            id=scenario,
+            planner="null",
+            runtime="loop",
+            action_id=None,
+            max_iterations=0,
+        )
+    return ScenarioSpec(
+        id=scenario,
+        planner=planner,
+        runtime=runtime,
+        action_id=None if scenario == POLICY_SCENARIO else scenario,
+    )
+
+
+def _validate_scenario_iterations(scenario_id: str, value: object) -> None:
+    if value is None:
+        return
+    if not isinstance(value, int):
+        raise ValueError(
+            f"Scenario {scenario_id!r} max_iterations must be an integer"
+        )
+    if scenario_id == FEATURE_EXTRACTION_SCENARIO:
+        if value != 0:
+            raise ValueError(
+                "feature_extraction scenario requires max_iterations 0"
+            )
+        return
+    if value <= 0:
+        raise ValueError(
+            f"Scenario {scenario_id!r} max_iterations must be a positive integer"
+        )
 
 
 def normalize_manifest_actions(
@@ -253,7 +303,11 @@ def parse_scenarios(value: str) -> tuple[str, ...]:
     scenarios = tuple(item.strip() for item in value.split(",") if item.strip())
     if not scenarios:
         raise ValueError("At least one scenario is required")
-    allowed = set(DEFAULT_SCENARIOS) | set(SMOKE_ACTION_SCENARIOS) | {POLICY_SCENARIO}
+    allowed = (
+        set(DEFAULT_SCENARIOS)
+        | set(SMOKE_ACTION_SCENARIOS)
+        | {POLICY_SCENARIO, FEATURE_EXTRACTION_SCENARIO}
+    )
     unknown = sorted(set(scenarios) - allowed)
     if unknown:
         raise ValueError(f"Unknown scenario(s): {', '.join(unknown)}")

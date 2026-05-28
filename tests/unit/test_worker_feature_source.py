@@ -58,7 +58,6 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "net_unresolved",
             "sink_pin_unresolved",
             "source_pin_unresolved",
-            "no_pips",
             "budget_limited",
             "disconnected",
             "site_internal_only",
@@ -66,6 +65,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         ):
             with self.subTest(reason=reason):
                 self.assertIn(reason, service_source)
+        self.assertNotIn("no_pips", service_source)
         self.assertNotIn("getAllNodes()", service_source)
         self.assertNotIn("getAllPIPs()", service_source)
 

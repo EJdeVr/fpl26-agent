@@ -270,7 +270,8 @@ def run_optimizer_loop(
                         )
                     )
             else:
-                stop_reason = ITERATION_BOUND
+                if context.budget.max_iterations > 0:
+                    stop_reason = ITERATION_BOUND
 
     tool_state_snapshots.append(_tool_state_record("final", tool_state))
     promoted_ids = tuple(

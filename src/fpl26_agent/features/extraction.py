@@ -34,7 +34,8 @@ from fpl26_agent.features.llm_matrix import (
 from fpl26_agent.features.path_group_anchor_resolution import (
     PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA,
     PathGroupBranchAnchorResolution,
-    resolve_branch_anchor_emit_throughs,
+    build_branch_anchor_candidates,
+    build_lazy_path_groups_with_anchor_resolution,
 )
 from fpl26_agent.features.path_group_branch_extraction import (
     PATH_GROUP_BRANCH_EXTRACTION_SCHEMA,
@@ -49,7 +50,6 @@ from fpl26_agent.features.path_group_creation import (
     N_GROUPS,
     PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA,
     PathGroupBranchClustering,
-    build_path_groups_with_object_fallback,
 )
 from fpl26_agent.features.rapidwright_mapping import (
     PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_SCHEMA,
@@ -779,8 +779,7 @@ def extract_feature_evidence(
         "resolve_path_group_anchors",
         {"requested_segment_count": branch_extraction_report.requested_segment_count},
     ):
-        anchor_resolution = resolve_branch_anchor_emit_throughs(
-            vivado_session,
+        anchor_candidates = build_branch_anchor_candidates(
             seed_pool_export=seed_pool_export,
             branch_extraction_report=branch_extraction_report,
         )
@@ -792,12 +791,16 @@ def extract_feature_evidence(
             "max_group_width": MAX_GROUP_WIDTH,
         },
     ):
-        path_group_clustering = build_path_groups_with_object_fallback(
+        lazy_group_result = build_lazy_path_groups_with_anchor_resolution(
+            vivado_session,
             seed_pool_export=seed_pool_export,
-            branch_anchor_resolution=anchor_resolution,
+            branch_extraction_report=branch_extraction_report,
+            anchors=anchor_candidates,
             requested_groups=N_GROUPS,
             max_group_width=MAX_GROUP_WIDTH,
         )
+        anchor_resolution = lazy_group_result.anchor_resolution
+        path_group_clustering = lazy_group_result.path_group_clustering
 
     with timed_operation(
         "render_generated_path_group_tcl",

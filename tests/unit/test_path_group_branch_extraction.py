@@ -11,6 +11,7 @@ from fpl26_agent.features.path_group_branch_extraction import (
     BRANCH_STATUS_RESOLVED,
     BRANCH_STATUS_UNRESOLVED,
     UNRESOLVED_REASON_NET_UNRESOLVED,
+    UNRESOLVED_REASON_SITE_INTERNAL_ONLY,
     PathGroupBranchExtractionError,
     build_path_group_branch_extraction_payload,
     extract_path_group_seed_branches,
@@ -105,6 +106,35 @@ def test_response_validator_accepts_resolved_and_unresolved_segments() -> None:
     assert report.resolved_segment_count == 1
     assert report.unresolved_segment_count == 1
     assert report.to_dict()["segments"][0]["pip_names"] == ["INT_X1Y2:3->4"]
+    assert report.to_dict()["segment_diagnostics"] == {
+        "resolved_route_segment_count": 1,
+        "site_internal_or_hard_macro_segment_count": 0,
+        "zero_pip_site_internal_or_hard_macro_segment_count": 0,
+        "routed_unresolved_segment_count": 1,
+        "unresolved_reason_counts": {"net_unresolved": 1},
+    }
+
+
+def test_response_validator_classifies_zero_pip_site_internal_segments() -> None:
+    payload = build_path_group_branch_extraction_payload(
+        checkpoint=_checkpoint(),
+        seed_pool_export=_seed_pool(paths=[_path_record(rank=1)]),
+    )
+    raw_report = _branch_report(payload)
+    raw_report["segments"][1]["unresolved_reason"] = UNRESOLVED_REASON_SITE_INTERNAL_ONLY
+
+    report = validate_path_group_branch_extraction_report(
+        raw_report,
+        expected_payload=payload,
+    ).to_dict()
+
+    assert report["segment_diagnostics"] == {
+        "resolved_route_segment_count": 1,
+        "site_internal_or_hard_macro_segment_count": 1,
+        "zero_pip_site_internal_or_hard_macro_segment_count": 1,
+        "routed_unresolved_segment_count": 0,
+        "unresolved_reason_counts": {"site_internal_only": 1},
+    }
 
 
 @pytest.mark.parametrize(

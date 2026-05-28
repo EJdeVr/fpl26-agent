@@ -7,6 +7,7 @@ from pathlib import Path
 
 from fpl26_agent.config import repo_root
 from tools.benchmark.manifest import (
+    FEATURE_EXTRACTION_SCENARIO,
     benchmark_specs_from_inputs,
     load_manifest,
     run_settings_from_inputs,
@@ -80,6 +81,47 @@ class BenchmarkManifestTests(unittest.TestCase):
         self.assertEqual(scenario.action_id, "physopt.runtime")
         self.assertEqual(scenario.max_iterations, 1)
         self.assertEqual(scenario.actions[0]["action_id"], "physopt.runtime")
+
+    def test_cli_feature_extraction_scenario_is_measure_only(self) -> None:
+        scenario = scenario_specs_from_inputs(
+            _args(scenarios=FEATURE_EXTRACTION_SCENARIO),
+            {},
+        )[0]
+
+        self.assertEqual(scenario.id, FEATURE_EXTRACTION_SCENARIO)
+        self.assertEqual(scenario.runtime, "loop")
+        self.assertEqual(scenario.planner, "null")
+        self.assertIsNone(scenario.action_id)
+        self.assertEqual(scenario.max_iterations, 0)
+        self.assertEqual(scenario.controller_scenario, FEATURE_EXTRACTION_SCENARIO)
+
+    def test_manifest_feature_extraction_scenario_allows_only_zero_iterations(self) -> None:
+        manifest = {
+            "scenarios": [
+                {
+                    "id": FEATURE_EXTRACTION_SCENARIO,
+                    "max_iterations": 0,
+                }
+            ]
+        }
+
+        scenario = scenario_specs_from_inputs(_args(), manifest)[0]
+
+        self.assertEqual(scenario.id, FEATURE_EXTRACTION_SCENARIO)
+        self.assertEqual(scenario.runtime, "loop")
+        self.assertEqual(scenario.planner, "null")
+        self.assertEqual(scenario.max_iterations, 0)
+
+        bad_manifest = {
+            "scenarios": [
+                {
+                    "id": FEATURE_EXTRACTION_SCENARIO,
+                    "max_iterations": 1,
+                }
+            ]
+        }
+        with self.assertRaisesRegex(ValueError, "requires max_iterations 0"):
+            scenario_specs_from_inputs(_args(), bad_manifest)
 
     def test_invalid_scripted_action_fails_before_tool_execution(self) -> None:
         manifest = {
