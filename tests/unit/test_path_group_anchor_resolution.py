@@ -4,6 +4,7 @@ import re
 
 import pytest
 
+from fpl26_agent.features.path_groups import anchor_resolution as lazy_anchor_impl
 from fpl26_agent.features.path_group_anchor_resolution import (
     ANCHOR_KIND_BRANCH_SIGNATURE,
     ANCHOR_KIND_NET_SEGMENT,
@@ -20,6 +21,18 @@ from fpl26_agent.features.path_group_anchor_resolution import (
     build_lazy_path_groups_with_anchor_resolution,
     build_path_group_anchor_resolution,
     parse_emit_through_resolution_output,
+)
+from fpl26_agent.features.path_groups.anchor_candidates import (
+    BranchAnchorCandidate,
+    EmitThroughCandidate,
+)
+from fpl26_agent.features.path_groups.models import (
+    BRANCH_RELATION_CONTAINS_ANCHOR,
+    BRANCH_RELATION_MISSING_THROUGH_OBJECT,
+    BRANCH_RELATION_SAME_THROUGH_DEFINITE_DIFFERENT_BRANCH,
+    BRANCH_RELATION_SAME_THROUGH_UNKNOWN_BRANCH,
+    EMIT_THROUGH_KIND_NET,
+    SeedPathRecord,
 )
 
 
@@ -302,6 +315,138 @@ def test_lazy_resolution_ranks_overlap_before_vivado_resolution() -> None:
     )
 
 
+def test_lazy_anchor_bitset_evaluator_matches_scan_reference_relations() -> None:
+    seed = _lazy_path("seed_path_0001", 1, nets=("top/shared",))
+    same_anchor = _lazy_path("seed_path_0002", 2, nets=("top/shared",))
+    different_branch = _lazy_path("seed_path_0003", 3, nets=("top/shared",))
+    unknown_branch = _lazy_path("seed_path_0004", 4, nets=("top/shared",))
+    missing_object = _lazy_path("seed_path_0005", 5, nets=("top/other",))
+    unordered_paths = (
+        different_branch,
+        missing_object,
+        seed,
+        unknown_branch,
+        same_anchor,
+    )
+    anchor = _manual_anchor(
+        path_id=seed.record.path_id,
+        path_rank=seed.record.rank,
+        anchor_key="pip:shared",
+        anchor_instance_id="anchor_seed",
+        object_name="top/shared",
+    )
+    anchors_by_path = {
+        seed.record.path_id: (anchor,),
+        same_anchor.record.path_id: (
+            _manual_anchor(
+                path_id=same_anchor.record.path_id,
+                path_rank=same_anchor.record.rank,
+                anchor_key="pip:shared",
+                anchor_instance_id="anchor_same",
+                object_name="top/shared",
+            ),
+        ),
+        different_branch.record.path_id: (
+            _manual_anchor(
+                path_id=different_branch.record.path_id,
+                path_rank=different_branch.record.rank,
+                anchor_key="pip:different",
+                anchor_instance_id="anchor_different",
+                object_name="top/shared",
+            ),
+        ),
+    }
+    emit_candidate = anchor.emit_through_candidates[0]
+    lazy_index = lazy_anchor_impl._LazyAnchorIndex.build(
+        uncovered_seed_paths=unordered_paths,
+        anchors_by_path=anchors_by_path,
+    )
+
+    scan = lazy_anchor_impl._evaluate_lazy_anchor_emit_pair_scan_reference(
+        seed_path=seed,
+        anchor=anchor,
+        emit_candidate=emit_candidate,
+        uncovered_seed_paths=unordered_paths,
+        anchors_by_path=anchors_by_path,
+        max_group_width=25,
+    )
+    indexed = lazy_anchor_impl._evaluate_lazy_anchor_emit_pair_indexed(
+        seed_path=seed,
+        anchor=anchor,
+        emit_candidate=emit_candidate,
+        lazy_index=lazy_index,
+        max_group_width=25,
+    )
+
+    assert scan is not None
+    assert indexed is not None
+    assert indexed["relation_counts"] == scan["relation_counts"] == {
+        BRANCH_RELATION_CONTAINS_ANCHOR: 1,
+        BRANCH_RELATION_MISSING_THROUGH_OBJECT: 1,
+        BRANCH_RELATION_SAME_THROUGH_DEFINITE_DIFFERENT_BRANCH: 1,
+        BRANCH_RELATION_SAME_THROUGH_UNKNOWN_BRANCH: 1,
+    }
+    assert _admitted_path_ids(indexed) == _admitted_path_ids(scan)
+    assert _rejected_path_reasons(indexed) == _rejected_path_reasons(scan)
+    assert indexed["score"] == scan["score"]
+
+
+def test_lazy_anchor_bitset_materializes_records_in_rank_path_order() -> None:
+    seed = _lazy_path("seed_path_0001", 1, nets=("top/shared",))
+    late_exact = _lazy_path("seed_path_0005", 5, nets=("top/shared",))
+    early_exact = _lazy_path("seed_path_0002", 2, nets=("top/shared",))
+    middle_unknown = _lazy_path("seed_path_0004", 4, nets=("top/shared",))
+    unordered_paths = (late_exact, middle_unknown, seed, early_exact)
+    anchor = _manual_anchor(
+        path_id=seed.record.path_id,
+        path_rank=seed.record.rank,
+        anchor_key="pip:shared",
+        anchor_instance_id="anchor_seed",
+        object_name="top/shared",
+    )
+    anchors_by_path = {
+        seed.record.path_id: (anchor,),
+        early_exact.record.path_id: (
+            _manual_anchor(
+                path_id=early_exact.record.path_id,
+                path_rank=early_exact.record.rank,
+                anchor_key="pip:shared",
+                anchor_instance_id="anchor_early",
+                object_name="top/shared",
+            ),
+        ),
+        late_exact.record.path_id: (
+            _manual_anchor(
+                path_id=late_exact.record.path_id,
+                path_rank=late_exact.record.rank,
+                anchor_key="pip:shared",
+                anchor_instance_id="anchor_late",
+                object_name="top/shared",
+            ),
+        ),
+    }
+    lazy_index = lazy_anchor_impl._LazyAnchorIndex.build(
+        uncovered_seed_paths=unordered_paths,
+        anchors_by_path=anchors_by_path,
+    )
+
+    indexed = lazy_anchor_impl._evaluate_lazy_anchor_emit_pair_indexed(
+        seed_path=seed,
+        anchor=anchor,
+        emit_candidate=anchor.emit_through_candidates[0],
+        lazy_index=lazy_index,
+        max_group_width=25,
+    )
+
+    assert indexed is not None
+    assert _admitted_path_ids(indexed) == [
+        "seed_path_0001",
+        "seed_path_0002",
+        "seed_path_0005",
+        "seed_path_0004",
+    ]
+
+
 def _seed_pool() -> dict[str, object]:
     return {
         "path_group_seed_pool_export_schema": "path_group_seed_pool_v1",
@@ -485,6 +630,81 @@ def _multi_branch_report() -> dict[str, object]:
         },
     ]
     return report
+
+
+def _lazy_path(
+    path_id: str,
+    rank: int,
+    *,
+    nets: tuple[str, ...],
+    pins: tuple[str, ...] = (),
+    cells: tuple[str, ...] = (),
+) -> lazy_anchor_impl._LazySeedPath:
+    return lazy_anchor_impl._LazySeedPath(
+        record=SeedPathRecord(
+            path_id=path_id,
+            rank=rank,
+            slack=-float(rank) / 10.0,
+            startpoint=f"top/src{rank}/C",
+            endpoint=f"top/dst{rank}/D",
+        ),
+        ordered_pins=frozenset(pins),
+        ordered_nets=frozenset(nets),
+        ordered_cells=frozenset(cells),
+    )
+
+
+def _manual_anchor(
+    *,
+    path_id: str,
+    path_rank: int,
+    anchor_key: str,
+    anchor_instance_id: str,
+    object_name: str,
+) -> BranchAnchorCandidate:
+    emit_candidate = EmitThroughCandidate(
+        anchor_instance_id=anchor_instance_id,
+        object_kind=EMIT_THROUGH_KIND_NET,
+        object_name=object_name,
+        getter="get_nets",
+        preference_rank=0,
+        candidate_source="unit_test",
+    )
+    return BranchAnchorCandidate(
+        anchor_instance_id=anchor_instance_id,
+        anchor_key=anchor_key,
+        anchor_kind=ANCHOR_KIND_PIP,
+        path_id=path_id,
+        path_rank=path_rank,
+        segment_index=0,
+        net_name=object_name,
+        source_pin=f"top/src{path_rank}/Q",
+        sink_pin=f"top/dst{path_rank}/D",
+        resource_name=f"INT_X{path_rank}Y0:0->1",
+        resource_names=(f"INT_X{path_rank}Y0:0->1",),
+        resource_order=0,
+        branch_pip_names=(f"INT_X{path_rank}Y0:0->1",),
+        branch_node_names=(f"INT_X{path_rank}Y0:n0",),
+        branch_pip_count=1,
+        branch_node_count=1,
+        net_pip_count=1,
+        emit_through_candidates=(emit_candidate,),
+    )
+
+
+def _admitted_path_ids(evaluation: dict[str, object]) -> list[str]:
+    admission = evaluation["admission"]
+    return [path.path_id for path in admission.admitted_paths]
+
+
+def _rejected_path_reasons(
+    evaluation: dict[str, object],
+) -> list[tuple[str, str, bool]]:
+    rejected_paths = evaluation["rejected_paths"]
+    return [
+        (path.path_id, path.rejection_reason, path.emit_through_present)
+        for path in rejected_paths
+    ]
 
 
 def _resolution_output(

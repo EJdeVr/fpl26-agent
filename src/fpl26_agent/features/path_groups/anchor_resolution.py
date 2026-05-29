@@ -353,6 +353,83 @@ class _LazyAnchorPairEvaluation:
         return (self.emit_candidate.object_kind, self.emit_candidate.object_name)
 
 
+@dataclass(frozen=True)
+class _LazyAnchorIndex:
+    seed_paths: tuple[_LazySeedPath, ...]
+    path_bit_by_id: Mapping[str, int]
+    uncovered_mask: int
+    object_mask: Mapping[tuple[str, str], int]
+    anchor_mask: Mapping[tuple[str, str], int]
+    kind_object_mask: Mapping[tuple[str, str, str], int]
+
+    @classmethod
+    def build(
+        cls,
+        *,
+        uncovered_seed_paths: Sequence[_LazySeedPath],
+        anchors_by_path: Mapping[str, tuple[BranchAnchorCandidate, ...]],
+    ) -> _LazyAnchorIndex:
+        seed_paths = tuple(
+            sorted(
+                uncovered_seed_paths,
+                key=lambda path: (path.record.rank, path.record.path_id),
+            )
+        )
+        path_bit_by_id: dict[str, int] = {}
+        object_mask: dict[tuple[str, str], int] = {}
+        anchor_mask: dict[tuple[str, str], int] = {}
+        kind_object_mask: dict[tuple[str, str, str], int] = {}
+        uncovered_mask = 0
+
+        def add_mask(mapping: dict[Any, int], key: Any, bit: int) -> None:
+            mapping[key] = mapping.get(key, 0) | bit
+
+        for bit_index, path in enumerate(seed_paths):
+            bit = 1 << bit_index
+            path_bit_by_id[path.record.path_id] = bit
+            uncovered_mask |= bit
+            for pin in path.ordered_pins:
+                add_mask(object_mask, (EMIT_THROUGH_KIND_PIN, pin), bit)
+            for net in path.ordered_nets:
+                add_mask(object_mask, (EMIT_THROUGH_KIND_NET, net), bit)
+            for cell in path.ordered_cells:
+                add_mask(object_mask, (EMIT_THROUGH_KIND_CELL, cell), bit)
+            for anchor in anchors_by_path.get(path.record.path_id, ()):
+                add_mask(anchor_mask, (anchor.anchor_kind, anchor.anchor_key), bit)
+                for candidate in anchor.emit_through_candidates:
+                    add_mask(
+                        kind_object_mask,
+                        (
+                            anchor.anchor_kind,
+                            candidate.object_kind,
+                            candidate.object_name,
+                        ),
+                        bit,
+                    )
+
+        return cls(
+            seed_paths=seed_paths,
+            path_bit_by_id=path_bit_by_id,
+            uncovered_mask=uncovered_mask,
+            object_mask=object_mask,
+            anchor_mask=anchor_mask,
+            kind_object_mask=kind_object_mask,
+        )
+
+    def comparison_mask_for_seed(self, seed_path: _LazySeedPath) -> int:
+        return self.uncovered_mask & ~self.path_bit_by_id.get(
+            seed_path.record.path_id,
+            0,
+        )
+
+    def seed_paths_from_mask(self, mask: int) -> tuple[_LazySeedPath, ...]:
+        return tuple(
+            path
+            for bit_index, path in enumerate(self.seed_paths)
+            if mask & (1 << bit_index)
+        )
+
+
 def build_lazy_path_groups_with_anchor_resolution(
     vivado_session: VivadoSession | None,
     *,
@@ -1044,15 +1121,18 @@ def _rank_lazy_anchor_emit_pairs(
 ) -> tuple[_LazyAnchorPairEvaluation, ...]:
     result: list[_LazyAnchorPairEvaluation] = []
     seed_anchors = anchors_by_path.get(seed_path.record.path_id, ())
+    lazy_index = _LazyAnchorIndex.build(
+        uncovered_seed_paths=uncovered_seed_paths,
+        anchors_by_path=anchors_by_path,
+    )
     rank = 0
     for anchor in seed_anchors:
         for emit_candidate in anchor.emit_through_candidates:
-            evaluation = _evaluate_lazy_anchor_emit_pair(
+            evaluation = _evaluate_lazy_anchor_emit_pair_indexed(
                 seed_path=seed_path,
                 anchor=anchor,
                 emit_candidate=emit_candidate,
-                uncovered_seed_paths=uncovered_seed_paths,
-                anchors_by_path=anchors_by_path,
+                lazy_index=lazy_index,
                 max_group_width=max_group_width,
             )
             if evaluation is None:
@@ -1099,6 +1179,100 @@ def _evaluate_lazy_anchor_emit_pair(
     anchors_by_path: Mapping[str, tuple[BranchAnchorCandidate, ...]],
     max_group_width: int,
 ) -> dict[str, Any] | None:
+    lazy_index = _LazyAnchorIndex.build(
+        uncovered_seed_paths=uncovered_seed_paths,
+        anchors_by_path=anchors_by_path,
+    )
+    return _evaluate_lazy_anchor_emit_pair_indexed(
+        seed_path=seed_path,
+        anchor=anchor,
+        emit_candidate=emit_candidate,
+        lazy_index=lazy_index,
+        max_group_width=max_group_width,
+    )
+
+
+def _evaluate_lazy_anchor_emit_pair_indexed(
+    *,
+    seed_path: _LazySeedPath,
+    anchor: BranchAnchorCandidate,
+    emit_candidate: EmitThroughCandidate,
+    lazy_index: _LazyAnchorIndex,
+    max_group_width: int,
+) -> dict[str, Any] | None:
+    if not seed_path.contains_emit_candidate(emit_candidate):
+        return None
+    object_key = (emit_candidate.object_kind, emit_candidate.object_name)
+    comparison_mask = lazy_index.comparison_mask_for_seed(seed_path)
+    object_paths = lazy_index.object_mask.get(object_key, 0) & comparison_mask
+    exact_anchor_paths = (
+        lazy_index.anchor_mask.get((anchor.anchor_kind, anchor.anchor_key), 0)
+        & comparison_mask
+    )
+    same_kind_object_paths = (
+        lazy_index.kind_object_mask.get(
+            (anchor.anchor_kind, emit_candidate.object_kind, emit_candidate.object_name),
+            0,
+        )
+        & comparison_mask
+    )
+    proven_mask = object_paths & exact_anchor_paths
+    definite_different_mask = object_paths & same_kind_object_paths & ~exact_anchor_paths
+    plausible_mask = object_paths & ~exact_anchor_paths & ~definite_different_mask
+    missing_mask = comparison_mask & ~object_paths
+
+    proven = tuple(path.record for path in lazy_index.seed_paths_from_mask(proven_mask))
+    plausible = tuple(
+        path.record for path in lazy_index.seed_paths_from_mask(plausible_mask)
+    )
+    relation_counts = {relation: 0 for relation in _LAZY_BRANCH_RELATIONS}
+    relation_counts[BRANCH_RELATION_CONTAINS_ANCHOR] = proven_mask.bit_count()
+    relation_counts[BRANCH_RELATION_MISSING_THROUGH_OBJECT] = missing_mask.bit_count()
+    relation_counts[BRANCH_RELATION_SAME_THROUGH_DEFINITE_DIFFERENT_BRANCH] = (
+        definite_different_mask.bit_count()
+    )
+    relation_counts[BRANCH_RELATION_SAME_THROUGH_UNKNOWN_BRANCH] = (
+        plausible_mask.bit_count()
+    )
+    rejected: list[RejectedSeedPath] = []
+    for candidate in lazy_index.seed_paths_from_mask(
+        missing_mask | definite_different_mask,
+    ):
+        missing_through = bool(
+            missing_mask & lazy_index.path_bit_by_id[candidate.record.path_id]
+        )
+        rejected.append(
+            RejectedSeedPath.from_seed_path(
+                candidate.record,
+                rejection_reason=(
+                    REJECTION_REASON_MISSING_THROUGH_OBJECT
+                    if missing_through
+                    else REJECTION_REASON_SAME_THROUGH_DEFINITE_DIFFERENT_BRANCH
+                ),
+                emit_through_present=not missing_through,
+            )
+        )
+    return _finish_lazy_anchor_emit_pair_evaluation(
+        seed_path=seed_path,
+        anchor=anchor,
+        emit_candidate=emit_candidate,
+        proven=proven,
+        plausible=plausible,
+        rejected=tuple(rejected),
+        relation_counts=relation_counts,
+        max_group_width=max_group_width,
+    )
+
+
+def _evaluate_lazy_anchor_emit_pair_scan_reference(
+    *,
+    seed_path: _LazySeedPath,
+    anchor: BranchAnchorCandidate,
+    emit_candidate: EmitThroughCandidate,
+    uncovered_seed_paths: Sequence[_LazySeedPath],
+    anchors_by_path: Mapping[str, tuple[BranchAnchorCandidate, ...]],
+    max_group_width: int,
+) -> dict[str, Any] | None:
     if not seed_path.contains_emit_candidate(emit_candidate):
         return None
     proven: list[SeedPathRecord] = []
@@ -1136,6 +1310,29 @@ def _evaluate_lazy_anchor_emit_pair(
                     ),
                 )
             )
+    return _finish_lazy_anchor_emit_pair_evaluation(
+        seed_path=seed_path,
+        anchor=anchor,
+        emit_candidate=emit_candidate,
+        proven=tuple(proven),
+        plausible=tuple(plausible),
+        rejected=tuple(rejected),
+        relation_counts=relation_counts,
+        max_group_width=max_group_width,
+    )
+
+
+def _finish_lazy_anchor_emit_pair_evaluation(
+    *,
+    seed_path: _LazySeedPath,
+    anchor: BranchAnchorCandidate,
+    emit_candidate: EmitThroughCandidate,
+    proven: Sequence[SeedPathRecord],
+    plausible: Sequence[SeedPathRecord],
+    rejected: tuple[RejectedSeedPath, ...],
+    relation_counts: dict[str, int],
+    max_group_width: int,
+) -> dict[str, Any] | None:
     admission = admit_seed_paths_under_width_cap(
         seed_path=seed_path.record,
         proven_same_branch_paths=tuple(proven),
@@ -1170,7 +1367,7 @@ def _evaluate_lazy_anchor_emit_pair(
     )
     return {
         "admission": admission,
-        "rejected_paths": tuple(rejected),
+        "rejected_paths": rejected,
         "relation_counts": relation_counts,
         "score": score,
     }
