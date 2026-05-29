@@ -96,6 +96,8 @@ def test_lazy_resolution_diagnostics_helper_stays_compact() -> None:
         raw_candidate_emit_through_count=50,
         selected_anchor_count=2,
         candidate_pairs_scored=8,
+        candidate_pairs_before_semantic_dedup=12,
+        candidate_pairs_after_semantic_dedup=8,
         candidate_pairs_resolution_failed=1,
         resolver_batch_count=1,
         resolved_object_count=2,
@@ -111,6 +113,9 @@ def test_lazy_resolution_diagnostics_helper_stays_compact() -> None:
         "raw_candidate_emit_through_count",
         "selected_anchor_count",
         "candidate_pairs_scored",
+        "candidate_pairs_before_semantic_dedup",
+        "candidate_pairs_after_semantic_dedup",
+        "candidate_pairs_deduped_count",
         "candidate_pairs_resolution_failed",
         "resolver_batch_count",
         "resolved_object_count",
@@ -119,3 +124,4 @@ def test_lazy_resolution_diagnostics_helper_stays_compact() -> None:
         "batch_size",
         "groups",
     }
+    assert diagnostics["candidate_pairs_deduped_count"] == 4

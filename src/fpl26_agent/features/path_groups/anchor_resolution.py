@@ -354,6 +354,13 @@ class _LazyAnchorPairEvaluation:
 
 
 @dataclass(frozen=True)
+class _LazyAnchorPairRanking:
+    pairs: tuple[_LazyAnchorPairEvaluation, ...]
+    candidate_pairs_before_semantic_dedup: int
+    candidate_pairs_after_semantic_dedup: int
+
+
+@dataclass(frozen=True)
 class _LazyAnchorIndex:
     seed_paths: tuple[_LazySeedPath, ...]
     path_bit_by_id: Mapping[str, int]
@@ -488,6 +495,8 @@ def build_lazy_path_groups_with_anchor_resolution(
     resolution_cache: dict[tuple[str, str], EmitThroughResolutionRecord] = {}
     resolver_batch_count = 0
     candidate_pairs_scored = 0
+    candidate_pairs_before_semantic_dedup = 0
+    candidate_pairs_after_semantic_dedup = 0
     candidate_pairs_resolution_failed = 0
     fallback_count = 0
     clustered_count = 0
@@ -515,13 +524,20 @@ def build_lazy_path_groups_with_anchor_resolution(
     while len(predicates) < requested_groups and uncovered_ids:
         seed = seed_by_id[uncovered_ids[0]]
         uncovered = [seed_by_id[path_id] for path_id in uncovered_ids]
-        pairs = _rank_lazy_anchor_emit_pairs(
+        ranking = _rank_lazy_anchor_emit_pair_candidates(
             seed_path=seed,
             uncovered_seed_paths=uncovered,
             anchors_by_path=anchors_by_path,
             max_group_width=max_group_width,
         )
+        pairs = ranking.pairs
         candidate_pairs_scored += len(pairs)
+        candidate_pairs_before_semantic_dedup += (
+            ranking.candidate_pairs_before_semantic_dedup
+        )
+        candidate_pairs_after_semantic_dedup += (
+            ranking.candidate_pairs_after_semantic_dedup
+        )
         selected_pair: _LazyAnchorPairEvaluation | None = None
         selected_record: EmitThroughResolutionRecord | None = None
         attempted_pairs = 0
@@ -698,6 +714,8 @@ def build_lazy_path_groups_with_anchor_resolution(
         ),
         selected_anchor_count=len(selected_anchors),
         candidate_pairs_scored=candidate_pairs_scored,
+        candidate_pairs_before_semantic_dedup=candidate_pairs_before_semantic_dedup,
+        candidate_pairs_after_semantic_dedup=candidate_pairs_after_semantic_dedup,
         candidate_pairs_resolution_failed=candidate_pairs_resolution_failed,
         resolver_batch_count=resolver_batch_count,
         resolved_object_count=sum(
@@ -1119,39 +1137,112 @@ def _rank_lazy_anchor_emit_pairs(
     anchors_by_path: Mapping[str, tuple[BranchAnchorCandidate, ...]],
     max_group_width: int,
 ) -> tuple[_LazyAnchorPairEvaluation, ...]:
+    return _rank_lazy_anchor_emit_pair_candidates(
+        seed_path=seed_path,
+        uncovered_seed_paths=uncovered_seed_paths,
+        anchors_by_path=anchors_by_path,
+        max_group_width=max_group_width,
+    ).pairs
+
+
+def _rank_lazy_anchor_emit_pair_candidates(
+    *,
+    seed_path: _LazySeedPath,
+    uncovered_seed_paths: Sequence[_LazySeedPath],
+    anchors_by_path: Mapping[str, tuple[BranchAnchorCandidate, ...]],
+    max_group_width: int,
+) -> _LazyAnchorPairRanking:
     result: list[_LazyAnchorPairEvaluation] = []
     seed_anchors = anchors_by_path.get(seed_path.record.path_id, ())
+    raw_candidates = _lazy_anchor_emit_candidates(seed_anchors)
+    deduped_candidates = _dedupe_lazy_anchor_emit_candidates(seed_anchors)
     lazy_index = _LazyAnchorIndex.build(
         uncovered_seed_paths=uncovered_seed_paths,
         anchors_by_path=anchors_by_path,
     )
     rank = 0
-    for anchor in seed_anchors:
-        for emit_candidate in anchor.emit_through_candidates:
-            evaluation = _evaluate_lazy_anchor_emit_pair_indexed(
-                seed_path=seed_path,
+    for anchor, emit_candidate in deduped_candidates:
+        evaluation = _evaluate_lazy_anchor_emit_pair_indexed(
+            seed_path=seed_path,
+            anchor=anchor,
+            emit_candidate=emit_candidate,
+            lazy_index=lazy_index,
+            max_group_width=max_group_width,
+        )
+        if evaluation is None:
+            continue
+        result.append(
+            _LazyAnchorPairEvaluation(
+                rank=rank,
                 anchor=anchor,
                 emit_candidate=emit_candidate,
-                lazy_index=lazy_index,
-                max_group_width=max_group_width,
+                admission=evaluation["admission"],
+                rejected_paths=evaluation["rejected_paths"],
+                relation_counts=evaluation["relation_counts"],
+                score=evaluation["score"],
             )
-            if evaluation is None:
-                continue
-            result.append(
-                _LazyAnchorPairEvaluation(
-                    rank=rank,
-                    anchor=anchor,
-                    emit_candidate=emit_candidate,
-                    admission=evaluation["admission"],
-                    rejected_paths=evaluation["rejected_paths"],
-                    relation_counts=evaluation["relation_counts"],
-                    score=evaluation["score"],
-                )
-            )
-            rank += 1
+        )
+        rank += 1
+    return _LazyAnchorPairRanking(
+        pairs=tuple(
+            _replace_lazy_pair_rank(pair, index)
+            for index, pair in enumerate(sorted(result, key=lambda item: item.score))
+        ),
+        candidate_pairs_before_semantic_dedup=len(raw_candidates),
+        candidate_pairs_after_semantic_dedup=len(deduped_candidates),
+    )
+
+
+def _lazy_anchor_emit_candidates(
+    seed_anchors: Sequence[BranchAnchorCandidate],
+) -> tuple[tuple[BranchAnchorCandidate, EmitThroughCandidate], ...]:
     return tuple(
-        _replace_lazy_pair_rank(pair, index)
-        for index, pair in enumerate(sorted(result, key=lambda item: item.score))
+        (anchor, emit_candidate)
+        for anchor in seed_anchors
+        for emit_candidate in anchor.emit_through_candidates
+    )
+
+
+def _dedupe_lazy_anchor_emit_candidates(
+    seed_anchors: Sequence[BranchAnchorCandidate],
+) -> tuple[tuple[BranchAnchorCandidate, EmitThroughCandidate], ...]:
+    best_by_key: dict[
+        tuple[str, str, str, str],
+        tuple[BranchAnchorCandidate, EmitThroughCandidate],
+    ] = {}
+    for anchor, emit_candidate in _lazy_anchor_emit_candidates(seed_anchors):
+        key = _lazy_anchor_emit_candidate_semantic_key(anchor, emit_candidate)
+        current = best_by_key.get(key)
+        candidate_pair = (anchor, emit_candidate)
+        if current is None or _lazy_anchor_emit_pair_sort_key(
+            candidate_pair,
+        ) < _lazy_anchor_emit_pair_sort_key(current):
+            best_by_key[key] = candidate_pair
+    return tuple(sorted(best_by_key.values(), key=_lazy_anchor_emit_pair_sort_key))
+
+
+def _lazy_anchor_emit_candidate_semantic_key(
+    anchor: BranchAnchorCandidate,
+    emit_candidate: EmitThroughCandidate,
+) -> tuple[str, str, str, str]:
+    return (
+        anchor.anchor_kind,
+        anchor.anchor_key,
+        emit_candidate.object_kind,
+        emit_candidate.object_name,
+    )
+
+
+def _lazy_anchor_emit_pair_sort_key(
+    pair: tuple[BranchAnchorCandidate, EmitThroughCandidate],
+) -> tuple[Any, ...]:
+    anchor, emit_candidate = pair
+    return (
+        _anchor_sort_key(anchor),
+        emit_candidate.preference_rank,
+        emit_candidate.object_kind,
+        emit_candidate.object_name,
+        anchor.anchor_instance_id,
     )
 
 

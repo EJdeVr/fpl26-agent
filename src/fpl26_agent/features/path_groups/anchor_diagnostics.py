@@ -96,6 +96,8 @@ def build_lazy_resolution_diagnostics(
     raw_candidate_emit_through_count: int,
     selected_anchor_count: int,
     candidate_pairs_scored: int,
+    candidate_pairs_before_semantic_dedup: int,
+    candidate_pairs_after_semantic_dedup: int,
     candidate_pairs_resolution_failed: int,
     resolver_batch_count: int,
     resolved_object_count: int,
@@ -110,6 +112,16 @@ def build_lazy_resolution_diagnostics(
         "raw_candidate_emit_through_count": raw_candidate_emit_through_count,
         "selected_anchor_count": selected_anchor_count,
         "candidate_pairs_scored": candidate_pairs_scored,
+        "candidate_pairs_before_semantic_dedup": (
+            candidate_pairs_before_semantic_dedup
+        ),
+        "candidate_pairs_after_semantic_dedup": (
+            candidate_pairs_after_semantic_dedup
+        ),
+        "candidate_pairs_deduped_count": (
+            candidate_pairs_before_semantic_dedup
+            - candidate_pairs_after_semantic_dedup
+        ),
         "candidate_pairs_resolution_failed": candidate_pairs_resolution_failed,
         "resolver_batch_count": resolver_batch_count,
         "resolved_object_count": resolved_object_count,

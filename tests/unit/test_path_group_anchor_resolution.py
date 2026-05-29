@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from dataclasses import replace
 import re
 
 import pytest
@@ -310,9 +311,124 @@ def test_lazy_resolution_ranks_overlap_before_vivado_resolution() -> None:
     assert group["emit_through"]["object_kind"] == "net"
     assert group["emit_through"]["object_name"] == "top/net_a"
     assert anchor_resolution["lazy_resolution_diagnostics"]["resolver_batch_count"] == 2
+    diagnostics = anchor_resolution["lazy_resolution_diagnostics"]
+    assert diagnostics["candidate_pairs_before_semantic_dedup"] >= (
+        diagnostics["candidate_pairs_after_semantic_dedup"]
+    )
+    assert diagnostics["candidate_pairs_deduped_count"] == (
+        diagnostics["candidate_pairs_before_semantic_dedup"]
+        - diagnostics["candidate_pairs_after_semantic_dedup"]
+    )
     assert anchor_resolution["lazy_resolution_diagnostics"]["raw_anchor_count"] > (
         anchor_resolution["anchor_count"]
     )
+
+
+def test_lazy_anchor_semantic_dedup_keeps_deterministic_representative() -> None:
+    preferred = _manual_anchor(
+        path_id="seed_path_0001",
+        path_rank=1,
+        anchor_key="pip:shared",
+        anchor_instance_id="anchor_a",
+        object_name="top/shared",
+    )
+    duplicate = _manual_anchor(
+        path_id="seed_path_0001",
+        path_rank=1,
+        anchor_key="pip:shared",
+        anchor_instance_id="anchor_z",
+        object_name="top/shared",
+    )
+
+    deduped = lazy_anchor_impl._dedupe_lazy_anchor_emit_candidates(
+        (duplicate, preferred),
+    )
+
+    assert len(deduped) == 1
+    assert deduped[0][0].anchor_instance_id == "anchor_a"
+    assert lazy_anchor_impl._lazy_anchor_emit_candidate_semantic_key(
+        deduped[0][0],
+        deduped[0][1],
+    ) == (
+        ANCHOR_KIND_PIP,
+        "pip:shared",
+        EMIT_THROUGH_KIND_NET,
+        "top/shared",
+    )
+
+
+def test_lazy_anchor_semantic_dedup_preserves_different_anchor_keys() -> None:
+    left = _manual_anchor(
+        path_id="seed_path_0001",
+        path_rank=1,
+        anchor_key="pip:left",
+        anchor_instance_id="anchor_left",
+        object_name="top/shared",
+    )
+    right = _manual_anchor(
+        path_id="seed_path_0001",
+        path_rank=1,
+        anchor_key="pip:right",
+        anchor_instance_id="anchor_right",
+        object_name="top/shared",
+    )
+
+    deduped = lazy_anchor_impl._dedupe_lazy_anchor_emit_candidates((right, left))
+
+    assert len(deduped) == 2
+    assert {
+        lazy_anchor_impl._lazy_anchor_emit_candidate_semantic_key(anchor, candidate)
+        for anchor, candidate in deduped
+    } == {
+        (ANCHOR_KIND_PIP, "pip:left", EMIT_THROUGH_KIND_NET, "top/shared"),
+        (ANCHOR_KIND_PIP, "pip:right", EMIT_THROUGH_KIND_NET, "top/shared"),
+    }
+
+
+def test_lazy_clustering_semantic_dedup_preserves_duplicate_anchor_result() -> None:
+    base_anchors = build_branch_anchor_candidates(
+        seed_pool_export=_multi_seed_pool(),
+        branch_extraction_report=_multi_branch_report(),
+    )
+    duplicate = _clone_anchor_with_instance_id(base_anchors[0], "zz_duplicate_anchor")
+
+    base_result = build_lazy_path_groups_with_anchor_resolution(
+        None,
+        seed_pool_export=_multi_seed_pool(),
+        branch_extraction_report=_multi_branch_report(),
+        anchors=base_anchors,
+        requested_groups=1,
+        max_group_width=4,
+        batch_size=1,
+        emit_through_resolver=_net_a_resolver,
+    )
+    duplicate_result = build_lazy_path_groups_with_anchor_resolution(
+        None,
+        seed_pool_export=_multi_seed_pool(),
+        branch_extraction_report=_multi_branch_report(),
+        anchors=(duplicate, *base_anchors),
+        requested_groups=1,
+        max_group_width=4,
+        batch_size=1,
+        emit_through_resolver=_net_a_resolver,
+    )
+
+    base_group = base_result.path_group_clustering.to_dict()["groups"][0]
+    duplicate_group = duplicate_result.path_group_clustering.to_dict()["groups"][0]
+    duplicate_diagnostics = duplicate_result.anchor_resolution.to_dict()[
+        "lazy_resolution_diagnostics"
+    ]
+
+    assert duplicate_group["group_kind"] == base_group["group_kind"]
+    assert duplicate_group["covered_seed_path_ids"] == base_group["covered_seed_path_ids"]
+    assert duplicate_group["group_width"] == base_group["group_width"]
+    assert duplicate_group["from_set"] == base_group["from_set"]
+    assert duplicate_group["to_set"] == base_group["to_set"]
+    assert duplicate_group["emit_through"] == base_group["emit_through"]
+    assert duplicate_diagnostics["candidate_pairs_before_semantic_dedup"] > (
+        duplicate_diagnostics["candidate_pairs_after_semantic_dedup"]
+    )
+    assert duplicate_diagnostics["candidate_pairs_deduped_count"] > 0
 
 
 def test_lazy_anchor_bitset_evaluator_matches_scan_reference_relations() -> None:
@@ -689,6 +805,61 @@ def _manual_anchor(
         branch_node_count=1,
         net_pip_count=1,
         emit_through_candidates=(emit_candidate,),
+    )
+
+
+def _clone_anchor_with_instance_id(
+    anchor: BranchAnchorCandidate,
+    anchor_instance_id: str,
+) -> BranchAnchorCandidate:
+    return replace(
+        anchor,
+        anchor_instance_id=anchor_instance_id,
+        emit_through_candidates=tuple(
+            replace(candidate, anchor_instance_id=anchor_instance_id)
+            for candidate in anchor.emit_through_candidates
+        ),
+    )
+
+
+def _net_a_resolver(candidates) -> EmitThroughResolutionExport:
+    records = []
+    for candidate in candidates:
+        key = (candidate.object_kind, candidate.object_name)
+        status = (
+            EMIT_THROUGH_STATUS_RESOLVED
+            if key == ("net", "top/net_a")
+            else EMIT_THROUGH_STATUS_UNRESOLVED
+        )
+        records.append(
+            EmitThroughResolutionRecord(
+                anchor_instance_id=candidate.anchor_instance_id,
+                object_kind=candidate.object_kind,
+                object_name=candidate.object_name,
+                getter=candidate.getter,
+                status=status,
+                resolved_name=candidate.object_name
+                if status == EMIT_THROUGH_STATUS_RESOLVED
+                else None,
+                resolved_names=(candidate.object_name,)
+                if status == EMIT_THROUGH_STATUS_RESOLVED
+                else (),
+                resolved_count=1
+                if status == EMIT_THROUGH_STATUS_RESOLVED
+                else 0,
+            )
+        )
+    return EmitThroughResolutionExport(
+        requested_object_count=len(records),
+        unique_lookup_count=len(records),
+        resolved_object_count=sum(
+            1 for record in records if record.status == EMIT_THROUGH_STATUS_RESOLVED
+        ),
+        unresolved_object_count=sum(
+            1 for record in records if record.status == EMIT_THROUGH_STATUS_UNRESOLVED
+        ),
+        ambiguous_object_count=0,
+        records=tuple(records),
     )
 
 
