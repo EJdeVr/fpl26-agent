@@ -22,20 +22,28 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 final class CandidateGroupMapper {
-    List<GroupMapping> mapGroups(Design design, List<GroupInput> inputs) {
+    List<GroupMapping> mapGroups(
+        Design design,
+        DcpAnalysisCache analysisCache,
+        List<GroupInput> inputs
+    ) {
         List<GroupMapping> groups = new ArrayList<>();
         for (GroupInput input : inputs) {
-            groups.add(mapGroup(design, input));
+            groups.add(mapGroup(design, analysisCache, input));
         }
         return groups;
     }
     Summary summarize(List<GroupMapping> groups) {
         return summarizeGroups(groups);
     }
-    private static GroupMapping mapGroup(Design design, GroupInput input) {
+    private static GroupMapping mapGroup(
+        Design design,
+        DcpAnalysisCache analysisCache,
+        GroupInput input
+    ) {
             GroupMapping result = new GroupMapping(input);
             for (String cellName : uniqueOrdered(input.orderedCells)) {
-                Cell cell = design.getCell(cellName);
+                Cell cell = analysisCache.cellByName(design, cellName);
                 if (cell == null) {
                     result.unresolvedCells.add(new Unresolved(cellName, "cell_not_found"));
                     continue;
@@ -46,7 +54,7 @@ final class CandidateGroupMapper {
             }
             List<Net> resolvedNets = new ArrayList<>();
             for (String netName : uniqueOrdered(input.orderedNets)) {
-                Net net = design.getNet(netName);
+                Net net = analysisCache.netByName(design, netName);
                 if (net == null) {
                     result.unresolvedNets.add(new Unresolved(netName, "net_not_found"));
                     continue;
@@ -57,7 +65,7 @@ final class CandidateGroupMapper {
                 includeNetRoute(result, net);
             }
             for (String pinName : uniqueOrdered(input.orderedPins)) {
-                PinResolution resolution = resolvePin(design, pinName);
+                PinResolution resolution = resolvePin(design, analysisCache, pinName);
                 if (resolution.sitePin == null) {
                     result.unresolvedPins.add(new Unresolved(pinName, resolution.reason));
                     continue;
@@ -75,7 +83,11 @@ final class CandidateGroupMapper {
             result.routeAvailability.uniqueRoutePipCount = result.routePipKeys.size();
             return result;
         }
-    private static PinResolution resolvePin(Design design, String pinName) {
+    private static PinResolution resolvePin(
+        Design design,
+        DcpAnalysisCache analysisCache,
+        String pinName
+    ) {
             if (pinName == null || pinName.isBlank()) {
                 return new PinResolution(null, "pin_name_empty");
             }
@@ -85,7 +97,7 @@ final class CandidateGroupMapper {
             }
             String cellName = pinName.substring(0, slashIndex);
             String logicalPinName = pinName.substring(slashIndex + 1);
-            Cell cell = design.getCell(cellName);
+            Cell cell = analysisCache.cellByName(design, cellName);
             if (cell == null) {
                 return new PinResolution(null, "cell_not_found_for_pin");
             }

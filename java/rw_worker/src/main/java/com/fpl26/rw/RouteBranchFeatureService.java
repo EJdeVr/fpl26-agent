@@ -13,7 +13,6 @@ import java.nio.file.Path;
 import java.util.ArrayList;
 import java.util.Collections;
 import java.util.Comparator;
-import java.util.HashMap;
 import java.util.HashSet;
 import java.util.LinkedHashMap;
 import java.util.LinkedHashSet;
@@ -24,8 +23,8 @@ import java.util.Set;
 final class RouteBranchFeatureService {
     RouteBranchResult compute(
             Design design,
+            DcpAnalysisCache analysisCache,
             GroupMapping group,
-            Map<Net, RoutedNetGraph> routedNetGraphs,
             EnrichmentOptions options
         ) {
             RouteBranchResult result = new RouteBranchResult();
@@ -70,9 +69,9 @@ final class RouteBranchFeatureService {
                 BranchAccumulator branch = rankedCandidates.get(index);
                 RouteBranchComputation computation = computeRouteBranchEvidence(
                     design,
+                    analysisCache,
                     group,
                     branch,
-                    routedNetGraphs,
                     options.maxNetPipsForBranchGeometry,
                     options.maxBranchWalkPips
                 );
@@ -199,9 +198,9 @@ final class RouteBranchFeatureService {
         }
     private static RouteBranchComputation computeRouteBranchEvidence(
             Design design,
+            DcpAnalysisCache analysisCache,
             GroupMapping group,
             BranchAccumulator branch,
-            Map<Net, RoutedNetGraph> routedNetGraphs,
             int maxNetPipsForBranchGeometry,
             int maxBranchWalkPips
         ) {
@@ -214,6 +213,7 @@ final class RouteBranchFeatureService {
             }
             RoutePinResolution sourcePin = resolveBranchPin(
                 design,
+                analysisCache,
                 net,
                 group,
                 key.sourcePinName,
@@ -226,6 +226,7 @@ final class RouteBranchFeatureService {
             }
             RoutePinResolution sinkPin = resolveBranchPin(
                 design,
+                analysisCache,
                 net,
                 group,
                 key.sinkPinName,
@@ -311,7 +312,12 @@ final class RouteBranchFeatureService {
                 );
                 return RouteBranchComputation.fallback(fallback, diagnostic);
             }
-            RoutedNetGraph graph = routedNetGraphs.computeIfAbsent(net, RoutedNetGraph::new);
+            RoutedNetGraph graph = analysisCache.routedNetGraph(net);
+            if (graph == null) {
+                return RouteBranchComputation.diagnostic(
+                    routeDiagnostic(group, branch, "routed_graph_unavailable")
+                );
+            }
             if (graph.ambiguous) {
                 return RouteBranchComputation.diagnostic(
                     routeDiagnostic(group, branch, "ambiguous_routed_graph")
@@ -503,6 +509,7 @@ final class RouteBranchFeatureService {
         }
     private static RoutePinResolution resolveBranchPin(
             Design design,
+            DcpAnalysisCache analysisCache,
             Net net,
             GroupMapping group,
             String pinName,
@@ -515,12 +522,19 @@ final class RouteBranchFeatureService {
             if (mapped != null && isNetPin(net, mapped) && mapped.isOutPin() == wantOutPin) {
                 return new RoutePinResolution(mapped, "", "mapping_bridge_exact_pin");
             }
-            SitePinInst fromVivado = sitePinFromVivadoPinOnNet(design, net, pinName, wantOutPin);
+            SitePinInst fromVivado = sitePinFromVivadoPinOnNet(
+                design,
+                analysisCache,
+                net,
+                pinName,
+                wantOutPin
+            );
             if (fromVivado != null) {
                 return new RoutePinResolution(fromVivado, "", "net_specific_logical_pin");
             }
             UniquePinResolution uniqueCellPin = uniqueSitePinForCellOnNet(
                 design,
+                analysisCache,
                 net,
                 pinName,
                 wantOutPin
@@ -541,13 +555,14 @@ final class RouteBranchFeatureService {
         }
     private static SitePinInst sitePinFromVivadoPinOnNet(
             Design design,
+            DcpAnalysisCache analysisCache,
             Net net,
             String pinName,
             boolean wantOutPin
         ) {
             String cellName = CandidateGroupMapper.cellNameFromPin(pinName);
             String logicalPinName = logicalPinNameFromPin(pinName);
-            Cell cell = cellName == null ? null : design.getCell(cellName);
+            Cell cell = cellName == null ? null : analysisCache.cellByName(design, cellName);
             if (cell != null && logicalPinName != null) {
                 SitePinInst fromCell = CandidateGroupMapper.safeSitePinFromLogicalPin(cell, logicalPinName);
                 if (isUsableNetPin(net, fromCell, wantOutPin)) {
@@ -577,12 +592,13 @@ final class RouteBranchFeatureService {
         }
     private static UniquePinResolution uniqueSitePinForCellOnNet(
             Design design,
+            DcpAnalysisCache analysisCache,
             Net net,
             String vivadoPinName,
             boolean wantOutPin
         ) {
             String cellName = CandidateGroupMapper.cellNameFromPin(vivadoPinName);
-            Cell cell = cellName == null ? null : design.getCell(cellName);
+            Cell cell = cellName == null ? null : analysisCache.cellByName(design, cellName);
             if (cell == null || cell.getSiteInst() == null) {
                 return new UniquePinResolution(null, null);
             }

@@ -123,17 +123,20 @@ final class CandidateGroupEnrichmentResult {
     final java.util.List<RouteBranchResult> routeBranchResults;
     final java.util.List<FanoutResult> fanoutResults;
     final java.util.List<OverlapResult> overlapResults;
+    final DcpAnalysisCache.CacheMetrics analysisCacheMetrics;
 
     CandidateGroupEnrichmentResult(
         java.util.List<GeometryResult> geometries,
         java.util.List<RouteBranchResult> routeBranchResults,
         java.util.List<FanoutResult> fanoutResults,
-        java.util.List<OverlapResult> overlapResults
+        java.util.List<OverlapResult> overlapResults,
+        DcpAnalysisCache.CacheMetrics analysisCacheMetrics
     ) {
         this.geometries = geometries;
         this.routeBranchResults = routeBranchResults;
         this.fanoutResults = fanoutResults;
         this.overlapResults = overlapResults;
+        this.analysisCacheMetrics = analysisCacheMetrics;
     }
 }
 
@@ -1511,42 +1514,6 @@ final class UniquePinResolution {
     UniquePinResolution(SitePinInst sitePin, String reason) {
         this.sitePin = sitePin;
         this.reason = reason;
-    }
-}
-
-final class BranchStep {
-    final Node upstreamNode;
-    final PIP pip;
-
-    BranchStep(Node upstreamNode, PIP pip) {
-        this.upstreamNode = upstreamNode;
-        this.pip = pip;
-    }
-}
-
-final class RoutedNetGraph {
-    final Map<Node, BranchStep> upstreamByDownstream;
-    final boolean ambiguous;
-
-    RoutedNetGraph(Net net) {
-        Map<Node, BranchStep> steps = new HashMap<>();
-        boolean hasAmbiguousStep = false;
-        for (PIP pip : net.getPIPs()) {
-            Node upstreamNode = pip.isReversed() ? pip.getEndNode() : pip.getStartNode();
-            Node downstreamNode = pip.isReversed() ? pip.getStartNode() : pip.getEndNode();
-            if (upstreamNode == null || downstreamNode == null) {
-                continue;
-            }
-            BranchStep previous = steps.put(
-                downstreamNode,
-                new BranchStep(upstreamNode, pip)
-            );
-            if (previous != null && !previous.upstreamNode.equals(upstreamNode)) {
-                hasAmbiguousStep = true;
-            }
-        }
-        this.upstreamByDownstream = Collections.unmodifiableMap(steps);
-        this.ambiguous = hasAmbiguousStep;
     }
 }
 

@@ -93,7 +93,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("StringBuilder", engine_source)
 
         self.assertIn("GroupMapping mapGroup", mapper_source)
-        self.assertIn("resolvePin(Design design, String pinName)", mapper_source)
+        self.assertIn("resolvePin(", mapper_source)
+        self.assertIn("DcpAnalysisCache analysisCache", mapper_source)
         self.assertIn("includeNetRoute", mapper_source)
         self.assertIn("computeEndpointMix", geometry_source)
         self.assertIn("computeClbHeadroom", geometry_source)
@@ -128,18 +129,21 @@ class WorkerFeatureSourceTests(unittest.TestCase):
     def test_path_group_branch_extraction_rpc_derives_seed_segments_from_ordered_pins(self) -> None:
         server_source = java_source("RwWorkerServer.java")
         service_source = java_source("PathGroupBranchExtractionService.java")
+        routed_graph_source = java_source("RoutedNetGraph.java")
 
         self.assertIn("new PathGroupBranchExtractionService(dcpStore)", server_source)
         self.assertIn('case "extract_path_group_seed_branches"', server_source)
-        self.assertIn("store.requireCurrentForIdentity", service_source)
+        self.assertIn("store.requireCurrentContextForIdentity", service_source)
         self.assertIn("SeedPathBranchResolver.resolve(design, paramsJson)", service_source)
         self.assertNotIn("JsonSupport.requiredArrayField(seedJson, \"segments\")", service_source)
         self.assertIn("net.getPIPs()", service_source)
-        self.assertIn("routeMapCache", service_source)
+        self.assertIn("analysisCache.routedNetGraph(net)", service_source)
         self.assertIn("branchCache", service_source)
         self.assertIn("route_map_cache_hits", service_source)
         self.assertIn("branch_cache_hits", service_source)
         self.assertIn("pips_inspected", service_source)
+        self.assertIn("final class RoutedNetGraph", routed_graph_source)
+        self.assertNotIn("private static final class RoutedNetGraph", service_source)
         for reason in (
             "net_unresolved",
             "sink_pin_unresolved",
@@ -154,6 +158,62 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("no_pips", service_source)
         self.assertNotIn("getAllNodes()", service_source)
         self.assertNotIn("getAllPIPs()", service_source)
+
+    def test_feature_services_use_checkpoint_scoped_analysis_cache(self) -> None:
+        store_source = java_source("DcpStore.java")
+        context_source = java_source("DcpContext.java")
+        cache_source = java_source("DcpAnalysisCache.java")
+        feature_service_source = java_source("CandidateGroupFeatureService.java")
+        engine_source = java_source("CandidateGroupEnrichmentEngine.java")
+        route_branch_source = java_source("RouteBranchFeatureService.java")
+        mapper_source = java_source("CandidateGroupMapper.java")
+        models_source = java_source("CandidateGroupModels.java")
+        branch_extraction_source = java_source("PathGroupBranchExtractionService.java")
+        routed_graph_source = java_source("RoutedNetGraph.java")
+        cache_source_for_count = "\n".join(
+            (
+                routed_graph_source,
+                java_source("DcpAnalysisCache.java"),
+                branch_extraction_source,
+                route_branch_source,
+                engine_source,
+                models_source,
+            )
+        )
+
+        self.assertIn("private DcpAnalysisCache currentAnalysisCache", store_source)
+        self.assertIn("public synchronized DcpContext requireCurrentContextForIdentity", store_source)
+        self.assertIn("currentAnalysisCache = new DcpAnalysisCache();", store_source)
+        self.assertIn("new DcpContext(currentDesign, currentAnalysisCache", store_source)
+        for lifecycle_method in (
+            "loadCurrent",
+            "writeCurrent",
+            "cloneToScratch",
+        ):
+            method_index = store_source.index(f" {lifecycle_method}(")
+            reset_index = store_source.index(
+                "currentAnalysisCache = new DcpAnalysisCache();",
+                method_index,
+            )
+            self.assertGreater(reset_index, method_index)
+        self.assertIn("CheckpointState loaded = loadCurrent(dcpPath);", store_source)
+
+        self.assertIn("Design design", context_source)
+        self.assertIn("DcpAnalysisCache analysisCache", context_source)
+        self.assertIn("RoutedNetGraph routedNetGraph(Net net)", cache_source)
+        self.assertIn("Optional<Net>", cache_source)
+        self.assertIn("Optional<Cell>", cache_source)
+
+        self.assertIn("store.requireCurrentContextForIdentity", feature_service_source)
+        self.assertIn("engine.enrich(\n            context.design(),", feature_service_source)
+        self.assertIn("mapper.mapGroups(design, analysisCache", engine_source)
+        self.assertNotIn("new HashMap<Net, RoutedNetGraph>()", engine_source)
+        self.assertIn("analysisCache.routedNetGraph(net)", route_branch_source)
+        self.assertIn("analysisCache.cellByName(design", mapper_source)
+        self.assertIn("analysisCache.netByName(design", mapper_source)
+        self.assertIn("analysisCache.routedNetGraph(net)", branch_extraction_source)
+        self.assertNotIn("final class RoutedNetGraph", models_source)
+        self.assertEqual(cache_source_for_count.count("final class RoutedNetGraph"), 1)
 
     def test_worker_feature_sources_do_not_reintroduce_old_proxy_formulas(self) -> None:
         java_sources = "\n".join(

@@ -1,7 +1,5 @@
 package com.fpl26.rw;
 
-import com.xilinx.rapidwright.design.Design;
-
 public final class CandidateGroupFeatureService {
     private final DcpStore store;
     private final CandidateGroupInputParser parser;
@@ -17,12 +15,16 @@ public final class CandidateGroupFeatureService {
 
     public String enrichCandidatePathGroups(String paramsJson) {
         CandidateGroupRequest request = parser.parse(paramsJson);
-        Design design = store.requireCurrentForIdentity(
+        DcpContext context = store.requireCurrentContextForIdentity(
             request.checkpointPath,
             request.expectedByteCount,
             request.expectedSha256
         );
-        CandidateGroupResult result = engine.enrich(design, request);
+        CandidateGroupResult result = engine.enrich(
+            context.design(),
+            context.analysisCache(),
+            request
+        );
         String mappingReportFields = writer.buildMappingReportFields(request, result);
         if (request.mappingOnly) {
             return mappingReportFields;

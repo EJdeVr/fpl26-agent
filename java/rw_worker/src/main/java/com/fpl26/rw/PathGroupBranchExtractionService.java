@@ -42,11 +42,13 @@ public final class PathGroupBranchExtractionService {
         ).toAbsolutePath().normalize();
         long expectedByteCount = JsonSupport.requiredStrictLongField(checkpointJson, "byte_count");
         String expectedSha256 = JsonSupport.requiredStringField(checkpointJson, "sha256");
-        Design design = store.requireCurrentForIdentity(
+        DcpContext dcpContext = store.requireCurrentContextForIdentity(
             checkpointPath,
             expectedByteCount,
             expectedSha256
         );
+        Design design = dcpContext.design();
+        DcpAnalysisCache analysisCache = dcpContext.analysisCache();
         String limitsJson = JsonSupport.optionalObjectField(paramsJson, "limits");
         if (limitsJson.isEmpty()) {
             limitsJson = "{}";
@@ -102,6 +104,7 @@ public final class PathGroupBranchExtractionService {
         );
 
         BranchExtractionContext context = new BranchExtractionContext(
+            analysisCache,
             maxNetPips,
             maxBranchWalkPips
         );
@@ -154,7 +157,7 @@ public final class PathGroupBranchExtractionService {
         SegmentRequest request,
         BranchExtractionContext context
     ) {
-        Net net = design.getNet(request.netName);
+        Net net = context.analysisCache.netByName(design, request.netName);
         if (net == null) {
             return BranchTemplate.unresolved("net_unresolved", -1);
         }
@@ -167,6 +170,7 @@ public final class PathGroupBranchExtractionService {
         }
         SitePinInst sourcePin = sitePinFromVivadoPinOnNet(
             design,
+            context.analysisCache,
             net,
             request.sourcePin,
             true
@@ -174,7 +178,13 @@ public final class PathGroupBranchExtractionService {
         if (sourcePin == null) {
             return BranchTemplate.unresolved("source_pin_unresolved", netPipCount);
         }
-        SitePinInst sinkPin = sitePinFromVivadoPinOnNet(design, net, request.sinkPin, false);
+        SitePinInst sinkPin = sitePinFromVivadoPinOnNet(
+            design,
+            context.analysisCache,
+            net,
+            request.sinkPin,
+            false
+        );
         if (sinkPin == null) {
             return BranchTemplate.unresolved("sink_pin_unresolved", netPipCount);
         }
@@ -186,14 +196,9 @@ public final class PathGroupBranchExtractionService {
         if (sinkNode == null) {
             return BranchTemplate.unresolved("sink_unresolved", netPipCount);
         }
-        RoutedNetGraph graph = context.routeMapCache.get(request.netName);
+        RoutedNetGraph graph = context.analysisCache.routedNetGraph(net);
         if (graph == null) {
-            context.routeMapCacheMisses++;
-            graph = new RoutedNetGraph(net);
-            context.pipsInspected += graph.pipsInspected;
-            context.routeMapCache.put(request.netName, graph);
-        } else {
-            context.routeMapCacheHits++;
+            return BranchTemplate.unresolved("unsupported_route_shape", netPipCount);
         }
         if (graph.ambiguous) {
             return BranchTemplate.unresolved("unsupported_route_shape", netPipCount);
@@ -208,6 +213,7 @@ public final class PathGroupBranchExtractionService {
         if (walk == null) {
             AlternateBranchWalk alternate = alternateRoutedBranchWalk(
                 design,
+                context.analysisCache,
                 net,
                 request,
                 graph,
@@ -252,6 +258,7 @@ public final class PathGroupBranchExtractionService {
 
     private static AlternateBranchWalk alternateRoutedBranchWalk(
         Design design,
+        DcpAnalysisCache analysisCache,
         Net net,
         SegmentRequest request,
         RoutedNetGraph graph,
@@ -261,6 +268,7 @@ public final class PathGroupBranchExtractionService {
     ) {
         List<SitePinInst> sourceCandidates = candidateSitePinsForCellOnNet(
             design,
+            analysisCache,
             net,
             request.sourcePin,
             true,
@@ -268,6 +276,7 @@ public final class PathGroupBranchExtractionService {
         );
         List<SitePinInst> sinkCandidates = candidateSitePinsForCellOnNet(
             design,
+            analysisCache,
             net,
             request.sinkPin,
             false,
@@ -330,6 +339,7 @@ public final class PathGroupBranchExtractionService {
 
     private static List<SitePinInst> candidateSitePinsForCellOnNet(
         Design design,
+        DcpAnalysisCache analysisCache,
         Net net,
         String vivadoPinName,
         boolean wantOutPin,
@@ -340,7 +350,7 @@ public final class PathGroupBranchExtractionService {
             candidates.add(selectedPin);
         }
         String cellName = cellNameFromPin(vivadoPinName);
-        Cell cell = cellName == null ? null : design.getCell(cellName);
+        Cell cell = cellName == null ? null : analysisCache.cellByName(design, cellName);
         if (cell == null || cell.getSiteInst() == null) {
             return new ArrayList<>(candidates);
         }
@@ -427,13 +437,14 @@ public final class PathGroupBranchExtractionService {
 
     private static SitePinInst sitePinFromVivadoPinOnNet(
         Design design,
+        DcpAnalysisCache analysisCache,
         Net net,
         String pinName,
         boolean wantOutPin
     ) {
         String cellName = cellNameFromPin(pinName);
         String logicalPinName = logicalPinNameFromPin(pinName);
-        Cell cell = cellName == null ? null : design.getCell(cellName);
+        Cell cell = cellName == null ? null : analysisCache.cellByName(design, cellName);
         if (cell != null && logicalPinName != null) {
             SitePinInst fromCell = safeSitePinFromLogicalPin(cell, logicalPinName);
             if (isUsableNetPin(net, fromCell, wantOutPin)) {
@@ -455,6 +466,7 @@ public final class PathGroupBranchExtractionService {
         }
         SitePinInst uniqueCellPin = uniqueSitePinForCellOnNet(
             design,
+            analysisCache,
             net,
             pinName,
             wantOutPin
@@ -482,12 +494,13 @@ public final class PathGroupBranchExtractionService {
 
     private static SitePinInst uniqueSitePinForCellOnNet(
         Design design,
+        DcpAnalysisCache analysisCache,
         Net net,
         String vivadoPinName,
         boolean wantOutPin
     ) {
         String cellName = cellNameFromPin(vivadoPinName);
-        Cell cell = cellName == null ? null : design.getCell(cellName);
+        Cell cell = cellName == null ? null : analysisCache.cellByName(design, cellName);
         if (cell == null || cell.getSiteInst() == null) {
             return null;
         }
@@ -826,14 +839,58 @@ public final class PathGroupBranchExtractionService {
         StringBuilder builder,
         BranchExtractionContext context
     ) {
+        DcpAnalysisCache.CacheMetrics metrics = context.analysisCache.snapshotMetrics();
+        DcpAnalysisCache.CacheMetrics initial = context.initialCacheMetrics;
         appendFieldName(builder, "cache_metrics");
         builder.append("{");
-        appendIntField(builder, "route_map_cache_hits", context.routeMapCacheHits);
-        appendIntField(builder, "route_map_cache_misses", context.routeMapCacheMisses);
+        appendLongField(
+            builder,
+            "route_map_cache_hits",
+            metrics.routedNetGraphHits - initial.routedNetGraphHits
+        );
+        appendLongField(
+            builder,
+            "route_map_cache_misses",
+            metrics.routedNetGraphMisses - initial.routedNetGraphMisses
+        );
         appendIntField(builder, "branch_cache_hits", context.branchCacheHits);
         appendIntField(builder, "branch_cache_misses", context.branchCacheMisses);
-        appendLongField(builder, "pips_inspected", context.pipsInspected);
+        appendLongField(
+            builder,
+            "pips_inspected",
+            metrics.routedNetGraphPipsInspected - initial.routedNetGraphPipsInspected
+        );
         appendIntField(builder, "max_branch_length", context.maxBranchLength);
+        appendLongField(
+            builder,
+            "analysis_cache_cell_lookup_hits",
+            metrics.cellLookupHits - initial.cellLookupHits
+        );
+        appendLongField(
+            builder,
+            "analysis_cache_cell_lookup_misses",
+            metrics.cellLookupMisses - initial.cellLookupMisses
+        );
+        appendLongField(
+            builder,
+            "analysis_cache_net_lookup_hits",
+            metrics.netLookupHits - initial.netLookupHits
+        );
+        appendLongField(
+            builder,
+            "analysis_cache_net_lookup_misses",
+            metrics.netLookupMisses - initial.netLookupMisses
+        );
+        appendLongField(
+            builder,
+            "analysis_cache_routed_net_graph_hits",
+            metrics.routedNetGraphHits - initial.routedNetGraphHits
+        );
+        appendLongField(
+            builder,
+            "analysis_cache_routed_net_graph_misses",
+            metrics.routedNetGraphMisses - initial.routedNetGraphMisses
+        );
         builder.append("}");
     }
 
@@ -1008,21 +1065,22 @@ public final class PathGroupBranchExtractionService {
     }
 
     private static final class BranchExtractionContext {
+        private final DcpAnalysisCache analysisCache;
+        private final DcpAnalysisCache.CacheMetrics initialCacheMetrics;
         private final int maxNetPipsForBranchExtraction;
         private final int maxBranchWalkPips;
-        private final Map<String, RoutedNetGraph> routeMapCache = new HashMap<>();
         private final Map<BranchKey, BranchTemplate> branchCache = new HashMap<>();
-        private int routeMapCacheHits;
-        private int routeMapCacheMisses;
         private int branchCacheHits;
         private int branchCacheMisses;
-        private long pipsInspected;
         private int maxBranchLength;
 
         private BranchExtractionContext(
+            DcpAnalysisCache analysisCache,
             int maxNetPipsForBranchExtraction,
             int maxBranchWalkPips
         ) {
+            this.analysisCache = analysisCache;
+            this.initialCacheMetrics = analysisCache.snapshotMetrics();
             this.maxNetPipsForBranchExtraction = maxNetPipsForBranchExtraction;
             this.maxBranchWalkPips = maxBranchWalkPips;
         }
@@ -1285,46 +1343,6 @@ public final class PathGroupBranchExtractionService {
                 limitedCount,
                 siteInternalCount
             );
-        }
-    }
-
-    private static final class BranchStep {
-        private final Node upstreamNode;
-        private final PIP pip;
-
-        private BranchStep(Node upstreamNode, PIP pip) {
-            this.upstreamNode = upstreamNode;
-            this.pip = pip;
-        }
-    }
-
-    private static final class RoutedNetGraph {
-        private final Map<Node, BranchStep> upstreamByDownstream;
-        private final boolean ambiguous;
-        private final int pipsInspected;
-
-        private RoutedNetGraph(Net net) {
-            Map<Node, BranchStep> steps = new HashMap<>();
-            boolean hasAmbiguousStep = false;
-            int inspected = 0;
-            for (PIP pip : net.getPIPs()) {
-                inspected++;
-                Node upstreamNode = pip.isReversed() ? pip.getEndNode() : pip.getStartNode();
-                Node downstreamNode = pip.isReversed() ? pip.getStartNode() : pip.getEndNode();
-                if (upstreamNode == null || downstreamNode == null) {
-                    continue;
-                }
-                BranchStep previous = steps.put(
-                    downstreamNode,
-                    new BranchStep(upstreamNode, pip)
-                );
-                if (previous != null && !previous.upstreamNode.equals(upstreamNode)) {
-                    hasAmbiguousStep = true;
-                }
-            }
-            this.upstreamByDownstream = Collections.unmodifiableMap(steps);
-            this.ambiguous = hasAmbiguousStep;
-            this.pipsInspected = inspected;
         }
     }
 

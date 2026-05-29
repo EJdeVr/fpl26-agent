@@ -278,6 +278,12 @@ def _branch_report(payload: dict[str, object]) -> dict[str, object]:
             "branch_cache_misses": 2,
             "pips_inspected": 7,
             "max_branch_length": 1,
+            "analysis_cache_cell_lookup_hits": 0,
+            "analysis_cache_cell_lookup_misses": 0,
+            "analysis_cache_net_lookup_hits": 0,
+            "analysis_cache_net_lookup_misses": 1,
+            "analysis_cache_routed_net_graph_hits": 0,
+            "analysis_cache_routed_net_graph_misses": 1,
         },
         "limits": copy.deepcopy(payload["limits"]),
     }

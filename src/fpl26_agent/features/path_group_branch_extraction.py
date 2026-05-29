@@ -55,6 +55,12 @@ REQUIRED_CACHE_METRIC_FIELDS = (
     "branch_cache_misses",
     "pips_inspected",
     "max_branch_length",
+    "analysis_cache_cell_lookup_hits",
+    "analysis_cache_cell_lookup_misses",
+    "analysis_cache_net_lookup_hits",
+    "analysis_cache_net_lookup_misses",
+    "analysis_cache_routed_net_graph_hits",
+    "analysis_cache_routed_net_graph_misses",
 )
 
 

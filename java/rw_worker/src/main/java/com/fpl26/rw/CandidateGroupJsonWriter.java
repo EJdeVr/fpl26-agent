@@ -336,6 +336,8 @@ final class CandidateGroupJsonWriter {
             totalFanoutDiagnosticsOmittedByCap
         );
         appendIntField(builder, "groups_with_vivado_congestion_overlap", groupsWithVivadoOverlap);
+        appendFieldName(builder, "analysis_cache_metrics");
+        appendAnalysisCacheMetrics(builder, enrichment.analysisCacheMetrics);
         builder.append("}");
         return builder.toString();
     }
@@ -393,6 +395,25 @@ final class CandidateGroupJsonWriter {
         appendIntField(builder, "total_unresolved_pins", summary.totalUnresolvedPins);
         appendIntField(builder, "total_unresolved_cells", summary.totalUnresolvedCells);
         appendIntField(builder, "total_unresolved_nets", summary.totalUnresolvedNets);
+        builder.append("}");
+    }
+
+    private static void appendAnalysisCacheMetrics(
+        StringBuilder builder,
+        DcpAnalysisCache.CacheMetrics metrics
+    ) {
+        builder.append("{");
+        appendLongField(builder, "cell_lookup_hits", metrics.cellLookupHits);
+        appendLongField(builder, "cell_lookup_misses", metrics.cellLookupMisses);
+        appendLongField(builder, "net_lookup_hits", metrics.netLookupHits);
+        appendLongField(builder, "net_lookup_misses", metrics.netLookupMisses);
+        appendLongField(builder, "routed_net_graph_hits", metrics.routedNetGraphHits);
+        appendLongField(builder, "routed_net_graph_misses", metrics.routedNetGraphMisses);
+        appendLongField(
+            builder,
+            "routed_net_graph_pips_inspected",
+            metrics.routedNetGraphPipsInspected
+        );
         builder.append("}");
     }
 

@@ -1701,6 +1701,12 @@ def complete_path_group_branch_report(request_payload):
             "branch_cache_misses": 1,
             "pips_inspected": 4,
             "max_branch_length": 1,
+            "analysis_cache_cell_lookup_hits": 0,
+            "analysis_cache_cell_lookup_misses": 0,
+            "analysis_cache_net_lookup_hits": 0,
+            "analysis_cache_net_lookup_misses": 1,
+            "analysis_cache_routed_net_graph_hits": 0,
+            "analysis_cache_routed_net_graph_misses": 1,
         },
         "limits": dict(request_payload["limits"]),
     }

@@ -1,12 +1,9 @@
 package com.fpl26.rw;
 
 import com.xilinx.rapidwright.design.Design;
-import com.xilinx.rapidwright.design.Net;
 
 import java.util.ArrayList;
-import java.util.HashMap;
 import java.util.List;
-import java.util.Map;
 
 final class CandidateGroupEnrichmentEngine {
     private final CandidateGroupMapper mapper = new CandidateGroupMapper();
@@ -15,8 +12,12 @@ final class CandidateGroupEnrichmentEngine {
     private final FanoutFeatureService fanoutService = new FanoutFeatureService();
     private final CongestionOverlapService overlapService = new CongestionOverlapService();
 
-    CandidateGroupResult enrich(Design design, CandidateGroupRequest request) {
-        List<GroupMapping> groups = mapper.mapGroups(design, request.groups);
+    CandidateGroupResult enrich(
+        Design design,
+        DcpAnalysisCache analysisCache,
+        CandidateGroupRequest request
+    ) {
+        List<GroupMapping> groups = mapper.mapGroups(design, analysisCache, request.groups);
         Summary summary = mapper.summarize(groups);
         if (request.mappingOnly) {
             return new CandidateGroupResult(groups, summary, null);
@@ -24,12 +25,13 @@ final class CandidateGroupEnrichmentEngine {
         return new CandidateGroupResult(
             groups,
             summary,
-            enrichGroups(design, request, groups)
+            enrichGroups(design, analysisCache, request, groups)
         );
     }
 
     private CandidateGroupEnrichmentResult enrichGroups(
         Design design,
+        DcpAnalysisCache analysisCache,
         CandidateGroupRequest request,
         List<GroupMapping> groups
     ) {
@@ -38,14 +40,13 @@ final class CandidateGroupEnrichmentEngine {
         List<RouteBranchResult> routeBranchResults = new ArrayList<>();
         List<FanoutResult> fanoutResults = new ArrayList<>();
         List<OverlapResult> overlapResults = new ArrayList<>();
-        Map<Net, RoutedNetGraph> routedNetGraphs = new HashMap<>();
         for (GroupMapping group : groups) {
             GeometryResult geometry = geometryService.compute(design, group, options);
             geometries.add(geometry);
             RouteBranchResult routeBranches = routeBranchService.compute(
                 design,
+                analysisCache,
                 group,
-                routedNetGraphs,
                 options
             );
             routeBranchResults.add(routeBranches);
@@ -68,7 +69,8 @@ final class CandidateGroupEnrichmentEngine {
             geometries,
             routeBranchResults,
             fanoutResults,
-            overlapResults
+            overlapResults,
+            analysisCache.snapshotMetrics()
         );
     }
 }

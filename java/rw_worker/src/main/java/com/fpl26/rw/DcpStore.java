@@ -13,6 +13,7 @@ import java.util.List;
 
 public final class DcpStore {
     private Design currentDesign;
+    private DcpAnalysisCache currentAnalysisCache;
     private Path currentPath;
     private long generation;
     private String lastAction = "none";
@@ -20,6 +21,7 @@ public final class DcpStore {
     public synchronized CheckpointState loadCurrent(Path dcpPath) throws IOException {
         Path normalized = normalizeExistingFile(dcpPath);
         currentDesign = Design.readCheckpoint(normalized);
+        currentAnalysisCache = new DcpAnalysisCache();
         currentPath = normalized;
         generation++;
         lastAction = "load_current";
@@ -35,6 +37,7 @@ public final class DcpStore {
         }
         currentDesign.writeCheckpoint(normalized);
         currentPath = normalized;
+        currentAnalysisCache = new DcpAnalysisCache();
         lastAction = "write_current";
         return state();
     }
@@ -55,6 +58,7 @@ public final class DcpStore {
         }
         sourceDesign.writeCheckpoint(scratch);
         currentDesign = sourceDesign;
+        currentAnalysisCache = new DcpAnalysisCache();
         currentPath = scratch;
         generation++;
         lastAction = "clone_to_scratch";
@@ -94,6 +98,24 @@ public final class DcpStore {
         long expectedByteCount,
         String expectedSha256
     ) {
+        validateCurrentIdentity(expectedPath, expectedByteCount, expectedSha256);
+        return currentDesign;
+    }
+
+    public synchronized DcpContext requireCurrentContextForIdentity(
+        Path expectedPath,
+        long expectedByteCount,
+        String expectedSha256
+    ) {
+        validateCurrentIdentity(expectedPath, expectedByteCount, expectedSha256);
+        return new DcpContext(currentDesign, currentAnalysisCache, stateForPath(currentPath));
+    }
+
+    private void validateCurrentIdentity(
+        Path expectedPath,
+        long expectedByteCount,
+        String expectedSha256
+    ) {
         ensureLoaded();
         Path normalized = expectedPath.toAbsolutePath().normalize();
         long actualByteCount = fileSize(currentPath);
@@ -120,7 +142,6 @@ public final class DcpStore {
                     + " sha256=" + actualSha256
             );
         }
-        return currentDesign;
     }
 
     public synchronized Design requireCurrentDesign() {
@@ -148,7 +169,7 @@ public final class DcpStore {
     }
 
     private void ensureLoaded() {
-        if (currentDesign == null || currentPath == null) {
+        if (currentDesign == null || currentAnalysisCache == null || currentPath == null) {
             throw new IllegalStateException("No checkpoint is loaded");
         }
     }
