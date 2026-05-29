@@ -12,6 +12,7 @@ from fpl26_agent.planner_boundary import (
     GetOverlapFeatures,
     GetOverlapSummary,
     GetPathGroupFeatures,
+    GetRoutePressureFeatures,
     GetRuntimeScope,
     ListPathGroups,
 )
@@ -29,6 +30,8 @@ def test_feature_gateway_routes_every_supported_request_to_provider() -> None:
         GetOverlapSummary(),
         GetOverlapFeatures("PG_AUTO_0", "PG_AUTO_1"),
         GetRuntimeScope(("PG_AUTO_0",)),
+        GetRoutePressureFeatures(window_size_tiles=(5, 5), max_regions=25),
+        GetRoutePressureFeatures(group_id="PG_AUTO_0", expansion_tiles=12),
     )
 
     responses = [gateway.handle(request) for request in requests]
@@ -42,6 +45,8 @@ def test_feature_gateway_routes_every_supported_request_to_provider() -> None:
         "overlap_summary",
         "overlap_features",
         "runtime_scope",
+        "route_pressure_features",
+        "route_pressure_features",
     ]
     assert provider.calls == [
         "get_global_features",
@@ -54,10 +59,15 @@ def test_feature_gateway_routes_every_supported_request_to_provider() -> None:
         "get_overlap_features:PG_AUTO_0:PG_AUTO_1",
         "get_group_index",
         "get_runtime_scope:PG_AUTO_0",
+        "get_route_pressure_features:None:20:5x5:25",
+        "get_group_index",
+        "get_route_pressure_features:PG_AUTO_0:12:0x0:None",
     ]
     assert responses[0].evidence_refs == ("feature:global",)
-    assert responses[-1].cache_status["available"] is True
-    assert responses[-1].cache_status["last_stage"] == "runtime_scope"
+    assert responses[-3].cache_status["available"] is True
+    assert responses[-3].cache_status["last_stage"] == "runtime_scope"
+    assert responses[-1].evidence_refs == ("feature:route_pressure",)
+    assert responses[-1].cache_status["last_stage"] == "route_pressure_features"
 
 
 def test_feature_gateway_rejects_unknown_groups_before_target_provider_call() -> None:
@@ -201,6 +211,24 @@ class FakeFeatureProvider:
                 }
             ],
             "cleanup_group_path_commands": ["group_path -default"],
+        }
+
+    def get_route_pressure_features(
+        self,
+        *,
+        group_id: str | None = None,
+        expansion_tiles: int = 20,
+        window_size_tiles: tuple[int, int] | None = None,
+        max_regions: int | None = None,
+    ) -> dict[str, Any]:
+        width, height = window_size_tiles or (0, 0)
+        self._record(
+            f"get_route_pressure_features:{group_id}:{expansion_tiles}:{width}x{height}:{max_regions}",
+            "route_pressure_features",
+        )
+        return {
+            "schema_version": "rapidwright_route_pressure_features_v1",
+            "rapidwright_routing_pressure_summary": {"computed": True},
         }
 
     def get_cache_accesses(self) -> tuple[Any, ...]:

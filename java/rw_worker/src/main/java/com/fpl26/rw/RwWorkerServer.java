@@ -32,6 +32,8 @@ public final class RwWorkerServer {
             new CandidateGroupFeatureService(dcpStore);
         PathGroupBranchExtractionService pathGroupBranchExtractionService =
             new PathGroupBranchExtractionService(dcpStore);
+        RoutePressureFeatureService routePressureFeatureService =
+            new RoutePressureFeatureService(dcpStore);
         EditService editService = new EditService(dcpStore);
 
         String line;
@@ -44,6 +46,7 @@ public final class RwWorkerServer {
                     checkpointService,
                     candidateGroupFeatureService,
                     pathGroupBranchExtractionService,
+                    routePressureFeatureService,
                     editService,
                     writer
                 );
@@ -62,6 +65,7 @@ public final class RwWorkerServer {
         CheckpointService checkpointService,
         CandidateGroupFeatureService candidateGroupFeatureService,
         PathGroupBranchExtractionService pathGroupBranchExtractionService,
+        RoutePressureFeatureService routePressureFeatureService,
         EditService editService,
         BufferedWriter writer
     ) throws IOException {
@@ -113,6 +117,15 @@ public final class RwWorkerServer {
                         writer,
                         request.id,
                         pathGroupBranchExtractionService.extractPathGroupSeedBranches(
+                            request.paramsJson
+                        )
+                    );
+                    return false;
+                case "compute_route_pressure_features":
+                    writeOk(
+                        writer,
+                        request.id,
+                        routePressureFeatureService.computeRoutePressureFeatures(
                             request.paramsJson
                         )
                     );

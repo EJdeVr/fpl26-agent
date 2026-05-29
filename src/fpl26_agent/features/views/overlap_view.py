@@ -174,11 +174,6 @@ def project_relationship_for_matrix(
             container_field="shared_physical_regions",
             list_field="vivado_congestion_area_ids",
         ),
-        "shared_rapidwright_pressure_region_count": _nested_shared_count(
-            relationship,
-            container_field="shared_physical_regions",
-            list_field="rapidwright_pressure_region_ids",
-        ),
         "shared_net_count": _shared_count(
             relationship,
             count_field="shared_net_count",

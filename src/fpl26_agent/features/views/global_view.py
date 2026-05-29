@@ -13,17 +13,7 @@ from fpl26_agent.features.views.common import (
 )
 
 
-LLM_GLOBAL_CONTEXT_SCHEMA_VERSION = "llm_physopt_global_context_v3"
-
-_PRESSURE_REGION_TABLE_COLUMNS = (
-    "id",
-    "xmin",
-    "xmax",
-    "ymin",
-    "ymax",
-    "used_pips",
-    "unique_nets",
-)
+LLM_GLOBAL_CONTEXT_SCHEMA_VERSION = "llm_physopt_global_context_v4"
 
 
 def build_global_feature_view(
@@ -87,11 +77,6 @@ def _project_global_context(
     projected["vivado_congestion_summary"] = _project_vivado_congestion_summary(
         global_context.get("vivado_congestion_summary")
     )
-    projected["rapidwright_routing_pressure_summary"] = (
-        _project_rapidwright_pressure_summary(
-            global_context.get("rapidwright_routing_pressure_summary")
-        )
-    )
     projected["optimization_blockers"] = _project_global_blockers(
         global_context.get("optimization_blockers")
     )
@@ -144,46 +129,6 @@ def _project_vivado_congestion_summary(value: Any) -> dict[str, Any]:
             congestion.get("max_congestion_level", 0)
         ),
     }
-
-
-def _project_rapidwright_pressure_summary(value: Any) -> dict[str, Any]:
-    pressure = mapping_or_empty(value)
-    projected: dict[str, Any] = {}
-    if "window_size_tiles" in pressure:
-        projected["window_size_tiles"] = copy_json_like(pressure["window_size_tiles"])
-    regions = pressure.get("top_pressure_regions")
-    rows: list[list[Any]] = []
-    if isinstance(regions, Sequence) and not isinstance(regions, (str, bytes, bytearray)):
-        for region in regions:
-            if not isinstance(region, Mapping):
-                continue
-            row = _pressure_region_table_row(region)
-            if row:
-                rows.append(row)
-    projected["pressure_region_table"] = {
-        "columns": list(_PRESSURE_REGION_TABLE_COLUMNS),
-        "rows": rows,
-    }
-    return projected
-
-
-def _pressure_region_table_row(region: Mapping[str, Any]) -> list[Any]:
-    region_id = region.get("region_id")
-    bbox = region.get("bbox_tiles")
-    if not isinstance(region_id, str) or not isinstance(bbox, Mapping):
-        return []
-    required_bbox_fields = ("xmin", "xmax", "ymin", "ymax")
-    if any(field not in bbox for field in required_bbox_fields):
-        return []
-    return [
-        region_id,
-        copy_json_like(bbox["xmin"]),
-        copy_json_like(bbox["xmax"]),
-        copy_json_like(bbox["ymin"]),
-        copy_json_like(bbox["ymax"]),
-        copy_json_like(region.get("used_pips_in_window", 0)),
-        copy_json_like(region.get("unique_nets_crossing_window", 0)),
-    ]
 
 
 def _project_global_blockers(value: Any) -> dict[str, Any]:

@@ -31,7 +31,6 @@ _RELATIONSHIP_REASON_ORDER = (
     "shared_route_pips",
     "shared_route_tiles",
     "shared_vivado_congestion_area",
-    "shared_rapidwright_pressure_region",
 )
 
 
@@ -77,7 +76,6 @@ class _GroupEvidence:
     route_pip_keys: frozenset[str]
     route_tile_keys: frozenset[str]
     vivado_congestion_area_ids: frozenset[str]
-    rapidwright_pressure_region_ids: frozenset[str]
     worst_slack_ns: float
     tns_ns: float
     diagnostics: tuple[str, ...]
@@ -150,11 +148,6 @@ def build_cross_group_context(
         global_context=global_context,
         rapidwright_enrichment=rapidwright_enrichment,
     )
-    rapidwright_region_ids = _global_rapidwright_pressure_region_ids(
-        global_context=global_context,
-        rapidwright_enrichment=rapidwright_enrichment,
-    )
-
     evidence_by_group_id: dict[str, _GroupEvidence] = {}
     diagnostics_groups: list[dict[str, Any]] = []
     for group in groups:
@@ -163,7 +156,6 @@ def build_cross_group_context(
             group=group,
             enrichment_group=enrichment_by_group_id[group_id],
             vivado_area_ids=vivado_area_ids,
-            rapidwright_region_ids=rapidwright_region_ids,
         )
         evidence_by_group_id[group_id] = evidence
         diagnostics_groups.append(_group_diagnostics(evidence))
@@ -236,10 +228,6 @@ def _build_relationship(
     shared_vivado_areas = sorted(
         reference.vivado_congestion_area_ids & other.vivado_congestion_area_ids
     )
-    shared_pressure_regions = sorted(
-        reference.rapidwright_pressure_region_ids
-        & other.rapidwright_pressure_region_ids
-    )
     route_overlap = {
         "shared_route_pip_count": shared_pip_count,
         "shared_route_tile_count": shared_tile_count,
@@ -254,7 +242,6 @@ def _build_relationship(
     }
     shared_regions = {
         "vivado_congestion_area_ids": shared_vivado_areas,
-        "rapidwright_pressure_region_ids": shared_pressure_regions,
     }
     relationship = {
         "other_candidate_group_id": other.candidate_group_id,
@@ -310,7 +297,6 @@ def _group_evidence(
     group: Mapping[str, Any],
     enrichment_group: Mapping[str, Any],
     vivado_area_ids: frozenset[str],
-    rapidwright_region_ids: frozenset[str],
 ) -> _GroupEvidence:
     group_id = _non_empty_string(group.get("candidate_group_id"), "candidate_group_id")
     diagnostics: list[str] = []
@@ -327,10 +313,9 @@ def _group_evidence(
         enrichment_group,
     )
     diagnostics.extend(route_diagnostics)
-    vivado_region_ids, pressure_region_ids = _group_region_ids(
+    vivado_region_ids = _group_region_ids(
         group,
         vivado_area_ids=vivado_area_ids,
-        rapidwright_region_ids=rapidwright_region_ids,
     )
     timing = group.get("timing")
     if not isinstance(timing, Mapping):
@@ -346,7 +331,6 @@ def _group_evidence(
         route_pip_keys=frozenset(route_pip_keys),
         route_tile_keys=frozenset(route_tile_keys),
         vivado_congestion_area_ids=frozenset(vivado_region_ids),
-        rapidwright_pressure_region_ids=frozenset(pressure_region_ids),
         worst_slack_ns=_finite_number(
             timing.get("worst_slack_ns"),
             f"{group_id}.timing.worst_slack_ns",
@@ -528,8 +512,7 @@ def _group_region_ids(
     group: Mapping[str, Any],
     *,
     vivado_area_ids: frozenset[str],
-    rapidwright_region_ids: frozenset[str],
-) -> tuple[set[str], set[str]]:
+) -> set[str]:
     group_id = _non_empty_string(group.get("candidate_group_id"), "candidate_group_id")
     overlap = group.get("congestion_and_pressure_overlap")
     if not isinstance(overlap, Mapping):
@@ -564,36 +547,7 @@ def _group_region_ids(
             )
         vivado_ids.add(area_id)
 
-    pressure_ids: set[str] = set()
-    pressure = overlap.get("rapidwright_pressure")
-    if not isinstance(pressure, Mapping):
-        raise CrossGroupContextError(
-            f"{group_id}.congestion_and_pressure_overlap.rapidwright_pressure "
-            "must be an object"
-        )
-    pressure_computed = pressure.get("computed")
-    if not isinstance(pressure_computed, bool):
-        raise CrossGroupContextError(
-            f"{group_id}.congestion_and_pressure_overlap.rapidwright_pressure."
-            "computed must be boolean"
-        )
-    pressure_regions = _object_list(
-        pressure.get("regions"),
-        f"{group_id}.congestion_and_pressure_overlap.rapidwright_pressure.regions",
-    )
-    for index, region in enumerate(pressure_regions):
-        region_id = _non_empty_string(
-            region.get("region_id"),
-            f"{group_id}.congestion_and_pressure_overlap.rapidwright_pressure."
-            f"regions[{index}].region_id",
-        )
-        if not pressure_computed or region_id not in rapidwright_region_ids:
-            raise CrossGroupContextError(
-                f"{group_id} has dangling RapidWright pressure region id "
-                f"{region_id!r}"
-            )
-        pressure_ids.add(region_id)
-    return vivado_ids, pressure_ids
+    return vivado_ids
 
 
 def _relationship_reasons(
@@ -618,9 +572,6 @@ def _relationship_reasons(
         "shared_route_tiles": route_overlap.get("shared_route_tile_count", 0) > 0,
         "shared_vivado_congestion_area": bool(
             shared_physical_regions.get("vivado_congestion_area_ids")
-        ),
-        "shared_rapidwright_pressure_region": bool(
-            shared_physical_regions.get("rapidwright_pressure_region_ids")
         ),
     }
     return [reason for reason in _RELATIONSHIP_REASON_ORDER if present[reason]]
@@ -833,7 +784,6 @@ def _group_diagnostics(evidence: _GroupEvidence) -> dict[str, Any]:
         "route_pip_key_count": len(evidence.route_pip_keys),
         "route_tile_key_count": len(evidence.route_tile_keys),
         "vivado_congestion_area_count": len(evidence.vivado_congestion_area_ids),
-        "rapidwright_pressure_region_count": len(evidence.rapidwright_pressure_region_ids),
         "diagnostics": list(evidence.diagnostics),
     }
 
@@ -858,37 +808,6 @@ def _global_vivado_congestion_area_ids(
     return frozenset(
         _non_empty_string(area.get("area_id"), "vivado_congestion_summary.areas[].area_id")
         for area in _object_list(summary.get("areas"), "vivado_congestion_summary.areas")
-    )
-
-
-def _global_rapidwright_pressure_region_ids(
-    *,
-    global_context: Mapping[str, Any] | None,
-    rapidwright_enrichment: Mapping[str, Any],
-) -> frozenset[str]:
-    summary = _summary_mapping(
-        global_context,
-        rapidwright_enrichment,
-        "rapidwright_routing_pressure_summary",
-    )
-    if not summary:
-        return frozenset()
-    computed = summary.get("computed")
-    if computed is False:
-        return frozenset()
-    if computed is not True:
-        raise CrossGroupContextError(
-            "rapidwright_routing_pressure_summary.computed must be boolean"
-        )
-    return frozenset(
-        _non_empty_string(
-            region.get("region_id"),
-            "rapidwright_routing_pressure_summary.top_pressure_regions[].region_id",
-        )
-        for region in _object_list(
-            summary.get("top_pressure_regions"),
-            "rapidwright_routing_pressure_summary.top_pressure_regions",
-        )
     )
 
 

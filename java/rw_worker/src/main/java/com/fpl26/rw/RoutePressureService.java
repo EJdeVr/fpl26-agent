@@ -38,7 +38,8 @@ final class RoutePressureService {
                 options.routePressureWindowWidth,
                 options.routePressureWindowHeight,
                 options.maxRoutePressureRegions,
-                ROUTE_PRESSURE_MODE
+                ROUTE_PRESSURE_MODE,
+                "full_design"
             );
             RoutePressureSummary cached = routePressureCache.get(key);
             if (cached != null) {
@@ -55,9 +56,72 @@ final class RoutePressureService {
             routePressureCache.put(key, computed.copyForCacheStorage());
             return computed;
         }
+
+    RoutePressureSummary forRegion(
+            Design design,
+            Path checkpointPath,
+            long byteCount,
+            String sha256,
+            EnrichmentOptions options,
+            BBox regionBBox,
+            String groupId,
+            int expansionTiles
+        ) {
+            if (regionBBox == null || !regionBBox.hasAny()) {
+                throw new IllegalArgumentException("path_group_region bbox must be non-empty");
+            }
+            if (groupId == null || groupId.isBlank()) {
+                throw new IllegalArgumentException("path_group_region group_id must be non-empty");
+            }
+            if (expansionTiles < 0) {
+                throw new IllegalArgumentException("path_group_region expansion_tiles must be non-negative");
+            }
+            BBox expandedBBox = regionBBox.expanded(expansionTiles);
+            String scopeKey = "group=" + groupId
+                + ";bbox=" + bboxKey(regionBBox)
+                + ";expanded=" + bboxKey(expandedBBox)
+                + ";expansion=" + expansionTiles;
+            RoutePressureCacheKey key = new RoutePressureCacheKey(
+                checkpointPath.toAbsolutePath().normalize().toString(),
+                byteCount,
+                sha256.toLowerCase(Locale.ROOT),
+                options.routePressureWindowWidth,
+                options.routePressureWindowHeight,
+                options.maxRoutePressureRegions,
+                ROUTE_PRESSURE_MODE_PATH_GROUP,
+                scopeKey
+            );
+            RoutePressureSummary cached = routePressureCache.get(key);
+            if (cached != null) {
+                return cached.copyForCacheHit();
+            }
+            RoutePressureSummary computed = computeRoutePressure(design, options, expandedBBox);
+            computed.cacheKey = key;
+            computed.cacheStatus = "computed";
+            computed.cacheLookupStatus = "miss";
+            computed.cacheReused = false;
+            computed.scope = ROUTE_PRESSURE_SCOPE_PATH_GROUP;
+            computed.mode = ROUTE_PRESSURE_MODE_PATH_GROUP;
+            computed.status = computed.computed ? "computed" : "unavailable";
+            computed.groupId = groupId;
+            computed.regionBBox = regionBBox;
+            computed.expandedBBox = expandedBBox;
+            computed.expansionTiles = expansionTiles;
+            routePressureCache.put(key, computed.copyForCacheStorage());
+            return computed;
+        }
+
     private static RoutePressureSummary computeRoutePressure(
             Design design,
             EnrichmentOptions options
+        ) {
+            return computeRoutePressure(design, options, null);
+        }
+
+    private static RoutePressureSummary computeRoutePressure(
+            Design design,
+            EnrichmentOptions options,
+            BBox pipFilter
         ) {
             RoutePressureSummary summary = new RoutePressureSummary();
             summary.windowWidth = options.routePressureWindowWidth;
@@ -85,6 +149,9 @@ final class RoutePressureService {
                     Tile tile = pip.getTile();
                     if (tile == null) {
                         summary.skippedPipsWithoutTile++;
+                        continue;
+                    }
+                    if (pipFilter != null && !pipFilter.contains(tile)) {
                         continue;
                     }
                     summary.routedPipsConsidered++;
@@ -148,4 +215,8 @@ final class RoutePressureService {
             }
             return summary;
         }
+
+    private static String bboxKey(BBox bbox) {
+        return bbox.xmin + ":" + bbox.xmax + ":" + bbox.ymin + ":" + bbox.ymax;
+    }
 }

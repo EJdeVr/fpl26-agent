@@ -40,6 +40,7 @@ from fpl26_agent.features.rapidwright_mapping import (
     build_path_group_predicate_mapping_payload,
     validate_path_group_predicate_enrichment_report,
     validate_path_group_predicate_mapping_report,
+    validate_route_pressure_features_report,
 )
 from fpl26_agent.features.path_group_branch_extraction import (
     PathGroupBranchExtractionError,
@@ -431,13 +432,6 @@ class RwWorkerClient:
         ),
         rw_max_hot_net_sink_pins: int = RW_MAX_HOT_NET_SINK_PINS_DEFAULT,
         rw_fanout_diagnostic_emit_limit: int = RW_FANOUT_DIAGNOSTIC_EMIT_LIMIT_DEFAULT,
-        rw_route_pressure_window_width_tiles: int = (
-            RW_ROUTE_PRESSURE_WINDOW_WIDTH_TILES_DEFAULT
-        ),
-        rw_route_pressure_window_height_tiles: int = (
-            RW_ROUTE_PRESSURE_WINDOW_HEIGHT_TILES_DEFAULT
-        ),
-        rw_max_route_pressure_regions: int = RW_MAX_ROUTE_PRESSURE_REGIONS_DEFAULT,
         rw_max_overlap_regions_per_group: int = RW_MAX_OVERLAP_REGIONS_PER_GROUP_DEFAULT,
         rw_clb_headroom_expansion_tiles: int = RW_CLB_HEADROOM_EXPANSION_TILES_DEFAULT,
     ) -> RwWorkerResponse:
@@ -480,9 +474,6 @@ class RwWorkerClient:
             rw_max_emitted_hot_nets_per_group=rw_max_emitted_hot_nets_per_group,
             rw_max_hot_net_sink_pins=rw_max_hot_net_sink_pins,
             rw_fanout_diagnostic_emit_limit=rw_fanout_diagnostic_emit_limit,
-            rw_route_pressure_window_width_tiles=rw_route_pressure_window_width_tiles,
-            rw_route_pressure_window_height_tiles=rw_route_pressure_window_height_tiles,
-            rw_max_route_pressure_regions=rw_max_route_pressure_regions,
             rw_max_overlap_regions_per_group=rw_max_overlap_regions_per_group,
             rw_clb_headroom_expansion_tiles=rw_clb_headroom_expansion_tiles,
         )
@@ -503,6 +494,43 @@ class RwWorkerClient:
                 checkpoint=checkpoint,
                 predicate_mapping_payload=request_payload,
             )
+        return response
+
+    def compute_route_pressure_features(
+        self,
+        *,
+        checkpoint: CheckpointIdentity,
+        rw_route_pressure_window_width_tiles: int = (
+            RW_ROUTE_PRESSURE_WINDOW_WIDTH_TILES_DEFAULT
+        ),
+        rw_route_pressure_window_height_tiles: int = (
+            RW_ROUTE_PRESSURE_WINDOW_HEIGHT_TILES_DEFAULT
+        ),
+        rw_max_route_pressure_regions: int = RW_MAX_ROUTE_PRESSURE_REGIONS_DEFAULT,
+        scope: Mapping[str, Any] | None = None,
+    ) -> RwWorkerResponse:
+        request_payload = {
+            "checkpoint": {
+                "path": normalize_worker_path(checkpoint.path),
+                "byte_count": int(checkpoint.byte_count),
+                "sha256": checkpoint.sha256,
+            },
+            "rw_route_pressure_window_width_tiles": int(
+                rw_route_pressure_window_width_tiles
+            ),
+            "rw_route_pressure_window_height_tiles": int(
+                rw_route_pressure_window_height_tiles
+            ),
+            "rw_max_route_pressure_regions": int(rw_max_route_pressure_regions),
+        }
+        if scope is not None:
+            request_payload["scope"] = dict(scope)
+        response = self._request(
+            "compute_route_pressure_features",
+            params=request_payload,
+            timeout_sec=self.feature_timeout_sec,
+        )
+        validate_route_pressure_features_report(response.result, checkpoint=checkpoint)
         return response
 
     def extract_path_group_seed_branches(

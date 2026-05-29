@@ -26,7 +26,6 @@ final class CongestionOverlapService {
             GroupMapping group,
             RouteBranchResult routeBranches,
             VivadoCongestionSummary vivadoCongestion,
-            RoutePressureSummary routePressure,
             EnrichmentOptions options
         ) {
             OverlapResult result = new OverlapResult();
@@ -118,33 +117,6 @@ final class CongestionOverlapService {
                     );
                 }
             }
-            result.routePressureComputed = routePressure.computed;
-            result.routePressureReason = routePressure.reason;
-            result.routePressureScope = routePressure.scope;
-            result.routePressureMode = routePressure.mode;
-            result.routePressureCacheStatus = routePressure.cacheStatus;
-            result.routePressureCacheLookupStatus = routePressure.cacheLookupStatus;
-            result.routePressureCacheReused = routePressure.cacheReused;
-            if (routePressure.computed) {
-                for (PressureRegion region : routePressure.topRegions) {
-                    int groupPipsInside = countCoordinatesInside(groupPips, region.bbox);
-                    if (groupPipsInside <= 0) {
-                        continue;
-                    }
-                    int worstPipsInside = countCoordinatesInside(worstPathPips, region.bbox);
-                    double fraction =
-                        worstPathPips.isEmpty()
-                            ? 0.0
-                            : (double) worstPipsInside / (double) worstPathPips.size();
-                    result.pressureRegions.add(
-                        new PressureOverlapRegion(
-                            region.regionId,
-                            groupPipsInside,
-                            PlacementGeometryService.clamp01(fraction)
-                        )
-                    );
-                }
-            }
             sortAndCapOverlap(result);
             return result;
         }
@@ -181,19 +153,6 @@ final class CongestionOverlapService {
                 result.vivadoAreas.subList(
                     result.maxOverlapRegionsPerGroup,
                     result.vivadoAreas.size()
-                ).clear();
-            }
-            result.pressureRegions.sort(
-                Comparator.comparingInt(
-                    (PressureOverlapRegion region) -> region.pathGroupPipsInsideRegion
-                )
-                    .reversed()
-                    .thenComparing(region -> region.regionId)
-            );
-            if (result.pressureRegions.size() > result.maxOverlapRegionsPerGroup) {
-                result.pressureRegions.subList(
-                    result.maxOverlapRegionsPerGroup,
-                    result.pressureRegions.size()
                 ).clear();
             }
             result.diagnostics.sort(

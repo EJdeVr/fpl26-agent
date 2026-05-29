@@ -13,7 +13,6 @@ final class CandidateGroupEnrichmentEngine {
     private final PlacementGeometryService geometryService = new PlacementGeometryService();
     private final RouteBranchFeatureService routeBranchService = new RouteBranchFeatureService();
     private final FanoutFeatureService fanoutService = new FanoutFeatureService();
-    private final RoutePressureService routePressureService = new RoutePressureService();
     private final CongestionOverlapService overlapService = new CongestionOverlapService();
 
     CandidateGroupResult enrich(Design design, CandidateGroupRequest request) {
@@ -57,19 +56,11 @@ final class CandidateGroupEnrichmentEngine {
                 options
             ));
         }
-        RoutePressureSummary routePressure = routePressureService.forCheckpoint(
-            design,
-            request.checkpointPath,
-            request.expectedByteCount,
-            request.expectedSha256,
-            options
-        );
         for (int index = 0; index < groups.size(); index++) {
             overlapResults.add(overlapService.compute(
                 groups.get(index),
                 routeBranchResults.get(index),
                 request.vivadoCongestionSummary,
-                routePressure,
                 options
             ));
         }
@@ -77,7 +68,6 @@ final class CandidateGroupEnrichmentEngine {
             geometries,
             routeBranchResults,
             fanoutResults,
-            routePressure,
             overlapResults
         );
     }

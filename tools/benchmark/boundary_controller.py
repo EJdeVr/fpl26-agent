@@ -208,6 +208,8 @@ def execute_feature_boundary_requests_from_result(
     benchmark_id: str,
     scenario_id: str,
     target_clock: str,
+    rw_worker: object | None = None,
+    checkpoint_identity: Mapping[str, Any] | None = None,
 ) -> tuple[dict[str, Any], ...]:
     measurement = getattr(result, "final_measurement", None)
     feature_result = getattr(measurement, "feature_extraction_result", None)
@@ -223,9 +225,13 @@ def execute_feature_boundary_requests_from_result(
         benchmark_id=benchmark_id,
         iteration=0,
         target_clock=target_clock,
-        checkpoint_identity=getattr(measurement, "checkpoint_identity", {}),
+        checkpoint_identity=(
+            checkpoint_identity
+            if checkpoint_identity is not None
+            else getattr(measurement, "checkpoint_identity", {})
+        ),
         vivado_session=None,
-        rw_worker=None,
+        rw_worker=rw_worker,
         extraction_fn=lambda **_: feature_result,
     )
     dispatcher = PlannerBoundaryDispatcher(
@@ -314,6 +320,8 @@ def _response_trace(
                 ):
                     record["feature_provider_group_ids"] = list(target_ids)
                     record["group_id_source"] = "FeatureProvider"
+    if response.kind == "route_pressure_features":
+        record["payload"] = response.payload
     return record
 
 

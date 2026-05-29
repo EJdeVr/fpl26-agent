@@ -25,6 +25,38 @@ class GetGlobalFeatures:
 
 
 @dataclass(frozen=True)
+class GetRoutePressureFeatures:
+    group_id: str | None = None
+    expansion_tiles: int = 20
+    window_size_tiles: tuple[int, int] | None = None
+    max_regions: int | None = None
+    kind: ClassVar[str] = "get_route_pressure_features"
+
+    def __post_init__(self) -> None:
+        if self.group_id is not None:
+            object.__setattr__(self, "group_id", _group_id(self.group_id, "group_id"))
+        if not isinstance(self.expansion_tiles, int) or isinstance(
+            self.expansion_tiles,
+            bool,
+        ):
+            raise ValueError("expansion_tiles must be an integer")
+        if self.expansion_tiles < 0:
+            raise ValueError("expansion_tiles must be non-negative")
+        if self.window_size_tiles is not None:
+            window_size = _positive_int_pair(
+                self.window_size_tiles,
+                field="window_size_tiles",
+            )
+            object.__setattr__(self, "window_size_tiles", window_size)
+        if self.max_regions is not None:
+            object.__setattr__(
+                self,
+                "max_regions",
+                _positive_int(self.max_regions, field="max_regions"),
+            )
+
+
+@dataclass(frozen=True)
 class ListPathGroups:
     kind: ClassVar[str] = "list_path_groups"
 
@@ -123,6 +155,7 @@ ProposePhysopt = BoundaryPhysoptRequest
 
 PlannerBoundaryRequest: TypeAlias = (
     GetGlobalFeatures
+    | GetRoutePressureFeatures
     | ListPathGroups
     | GetMostCriticalGroupFeatures
     | GetPathGroupFeatures
@@ -150,6 +183,23 @@ def decode_planner_boundary_request(payload: Mapping[str, Any]) -> PlannerBounda
     if kind == GetGlobalFeatures.kind:
         _reject_unknown_fields(payload, {"kind"})
         return GetGlobalFeatures()
+    if kind == GetRoutePressureFeatures.kind:
+        _reject_unknown_fields(
+            payload,
+            {
+                "kind",
+                "group_id",
+                "expansion_tiles",
+                "window_size_tiles",
+                "max_regions",
+            },
+        )
+        return GetRoutePressureFeatures(
+            group_id=payload.get("group_id"),
+            expansion_tiles=payload.get("expansion_tiles", 20),
+            window_size_tiles=payload.get("window_size_tiles"),
+            max_regions=payload.get("max_regions"),
+        )
     if kind == ListPathGroups.kind:
         _reject_unknown_fields(payload, {"kind"})
         return ListPathGroups()
@@ -247,3 +297,20 @@ def _non_empty_string_tuple(value: object, *, field: str) -> tuple[str, ...]:
             raise ValueError(f"{field}[{index}] must be a non-empty string")
         result.append(item.strip())
     return tuple(result)
+
+
+def _positive_int_pair(value: object, *, field: str) -> tuple[int, int]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        raise ValueError(f"{field} must be a two-item sequence of positive integers")
+    if len(value) != 2:
+        raise ValueError(f"{field} must contain exactly two values")
+    return (
+        _positive_int(value[0], field=f"{field}[0]"),
+        _positive_int(value[1], field=f"{field}[1]"),
+    )
+
+
+def _positive_int(value: object, *, field: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        raise ValueError(f"{field} must be a positive integer")
+    return value

@@ -40,6 +40,7 @@ def _is_feature_request(request: object) -> bool:
         GetOverlapFeatures,
         GetOverlapSummary,
         GetPathGroupFeatures,
+        GetRoutePressureFeatures,
         GetRuntimeScope,
         ListPathGroups,
     )
@@ -54,6 +55,7 @@ def _is_feature_request(request: object) -> bool:
             GetOverlapSummary,
             GetOverlapFeatures,
             GetRuntimeScope,
+            GetRoutePressureFeatures,
         ),
     )
 

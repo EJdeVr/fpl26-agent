@@ -49,13 +49,11 @@ final class CandidateGroupJsonWriter {
         List<RouteBranchResult> routeBranchResults = enrichment.routeBranchResults;
         List<FanoutResult> fanoutResults = enrichment.fanoutResults;
         List<OverlapResult> overlapResults = enrichment.overlapResults;
-        RoutePressureSummary routePressure = enrichment.routePressure;
         int groupsWithCompleteEndpointGeometry = 0;
         int groupsWithGeometryDiagnostics = 0;
         int groupsWithRouteBranches = 0;
         int groupsWithHotNets = 0;
         int groupsWithVivadoOverlap = 0;
-        int groupsWithRapidWrightPressureOverlap = 0;
         int totalRouteBranches = 0;
         int totalRouteBranchDiagnostics = 0;
         int totalRouteBranchCandidates = 0;
@@ -150,9 +148,6 @@ final class CandidateGroupJsonWriter {
             if (!overlap.vivadoAreas.isEmpty()) {
                 groupsWithVivadoOverlap++;
             }
-            if (!overlap.pressureRegions.isEmpty()) {
-                groupsWithRapidWrightPressureOverlap++;
-            }
         }
 
         StringBuilder builder = new StringBuilder();
@@ -164,10 +159,6 @@ final class CandidateGroupJsonWriter {
         builder.append("{").append(mappingReportFields).append("}");
         appendFieldName(builder, "vivado_congestion_summary");
         appendVivadoCongestionSummary(builder, request.vivadoCongestionSummary);
-        appendFieldName(builder, "rapidwright_routing_pressure_summary");
-        appendRoutePressureSummary(builder, routePressure);
-        appendFieldName(builder, "route_pressure_diagnostics");
-        appendRoutePressureDiagnostics(builder, routePressure);
         appendIntField(builder, "candidate_group_count", groups.size());
         appendFieldName(builder, "candidate_groups");
         builder.append("[");
@@ -344,46 +335,40 @@ final class CandidateGroupJsonWriter {
             "total_fanout_diagnostics_omitted_by_cap",
             totalFanoutDiagnosticsOmittedByCap
         );
-        appendBooleanField(builder, "rapidwright_route_pressure_computed", routePressure.computed);
-        appendStringField(
-            builder,
-            "rapidwright_route_pressure_cache_status",
-            routePressure.cacheStatus
-        );
-        appendStringField(
-            builder,
-            "rapidwright_route_pressure_cache_lookup_status",
-            routePressure.cacheLookupStatus
-        );
-        appendStringField(builder, "rapidwright_route_pressure_scope", routePressure.scope);
-        appendStringField(builder, "rapidwright_route_pressure_status", routePressure.status);
-        appendIntField(
-            builder,
-            "rapidwright_route_pressure_computed_count",
-            "computed".equals(routePressure.cacheStatus) ? 1 : 0
-        );
-        appendIntField(
-            builder,
-            "rapidwright_route_pressure_cache_hit_count",
-            "hit".equals(routePressure.cacheStatus) ? 1 : 0
-        );
-        appendIntField(
-            builder,
-            "rapidwright_route_pressure_cache_miss_count",
-            "miss".equals(routePressure.cacheLookupStatus) ? 1 : 0
-        );
-        appendIntField(
-            builder,
-            "rapidwright_pressure_region_count",
-            routePressure.topRegions.size()
-        );
         appendIntField(builder, "groups_with_vivado_congestion_overlap", groupsWithVivadoOverlap);
-        appendIntField(
-            builder,
-            "groups_with_rapidwright_pressure_overlap",
-            groupsWithRapidWrightPressureOverlap
-        );
         builder.append("}");
+        return builder.toString();
+    }
+
+    String buildRoutePressureFeatureFields(
+        Path checkpointPath,
+        long expectedByteCount,
+        String expectedSha256,
+        RoutePressureSummary routePressure
+    ) {
+        StringBuilder builder = new StringBuilder();
+        appendStringField(builder, "schema_version", "rapidwright_route_pressure_features_v1");
+        appendStringField(builder, "source", ROUTE_PRESSURE_SOURCE);
+        appendCheckpointIdentity(
+            builder,
+            checkpointPath,
+            expectedByteCount,
+            expectedSha256
+        );
+        appendStringField(builder, "scope", routePressure.scope);
+        appendStringField(builder, "route_pressure_mode", routePressure.mode);
+        if (ROUTE_PRESSURE_SCOPE_PATH_GROUP.equals(routePressure.scope)) {
+            appendStringField(builder, "group_id", routePressure.groupId);
+            appendIntField(builder, "expansion_tiles", routePressure.expansionTiles);
+            appendFieldName(builder, "region_bbox_tiles");
+            appendBboxCoordinates(builder, routePressure.regionBBox);
+            appendFieldName(builder, "expanded_bbox_tiles");
+            appendBboxCoordinates(builder, routePressure.expandedBBox);
+        }
+        appendFieldName(builder, "rapidwright_routing_pressure_summary");
+        appendRoutePressureSummary(builder, routePressure);
+        appendFieldName(builder, "route_pressure_diagnostics");
+        appendRoutePressureDiagnostics(builder, routePressure);
         return builder.toString();
     }
 
@@ -1308,6 +1293,14 @@ final class CandidateGroupJsonWriter {
         appendIntField(builder, "skipped_pips_without_tile", summary.skippedPipsWithoutTile);
         appendIntField(builder, "candidate_window_count", summary.candidateWindowCount);
         appendIntField(builder, "max_route_pressure_regions", summary.maxRegions);
+        if (ROUTE_PRESSURE_SCOPE_PATH_GROUP.equals(summary.scope)) {
+            appendStringField(builder, "group_id", summary.groupId);
+            appendIntField(builder, "expansion_tiles", summary.expansionTiles);
+            appendFieldName(builder, "region_bbox_tiles");
+            appendBboxCoordinates(builder, summary.regionBBox);
+            appendFieldName(builder, "expanded_bbox_tiles");
+            appendBboxCoordinates(builder, summary.expandedBBox);
+        }
         appendFieldName(builder, "window_size_tiles");
         builder.append("[")
             .append(summary.windowWidth)
@@ -1366,6 +1359,7 @@ final class CandidateGroupJsonWriter {
             .append("]");
         appendIntField(builder, "max_route_pressure_regions", key.maxRegions);
         appendStringField(builder, "route_pressure_mode", key.mode);
+        appendStringField(builder, "scope_key", key.scopeKey);
         builder.append("}");
     }
 
@@ -1401,6 +1395,14 @@ final class CandidateGroupJsonWriter {
         appendIntField(builder, "skipped_pips_without_tile", summary.skippedPipsWithoutTile);
         appendIntField(builder, "candidate_window_count", summary.candidateWindowCount);
         appendIntField(builder, "emitted_region_count", summary.topRegions.size());
+        if (ROUTE_PRESSURE_SCOPE_PATH_GROUP.equals(summary.scope)) {
+            appendStringField(builder, "group_id", summary.groupId);
+            appendIntField(builder, "expansion_tiles", summary.expansionTiles);
+            appendFieldName(builder, "region_bbox_tiles");
+            appendBboxCoordinates(builder, summary.regionBBox);
+            appendFieldName(builder, "expanded_bbox_tiles");
+            appendBboxCoordinates(builder, summary.expandedBBox);
+        }
         if (!summary.computed) {
             appendStringField(
                 builder,
@@ -1448,57 +1450,6 @@ final class CandidateGroupJsonWriter {
                 builder,
                 "num_path_route_pips_inside",
                 area.numPathRoutePipsInside
-            );
-            builder.append("}");
-        }
-        builder.append("]");
-        builder.append("}");
-        appendFieldName(builder, "rapidwright_pressure");
-        builder.append("{");
-        appendStringField(builder, "source", ROUTE_PRESSURE_OVERLAP_SOURCE);
-        appendBooleanField(builder, "computed", overlap.routePressureComputed);
-        appendStringField(builder, "scope", overlap.routePressureScope);
-        appendStringField(builder, "route_pressure_mode", overlap.routePressureMode);
-        appendStringField(
-            builder,
-            "route_pressure_cache_status",
-            overlap.routePressureCacheStatus
-        );
-        appendStringField(
-            builder,
-            "route_pressure_cache_lookup_status",
-            overlap.routePressureCacheLookupStatus
-        );
-        appendBooleanField(
-            builder,
-            "route_pressure_cache_reused",
-            overlap.routePressureCacheReused
-        );
-        if (!overlap.routePressureComputed) {
-            appendStringField(
-                builder,
-                "reason",
-                overlap.routePressureReason == null ? "not_computed" : overlap.routePressureReason
-            );
-        }
-        appendFieldName(builder, "regions");
-        builder.append("[");
-        for (int index = 0; index < overlap.pressureRegions.size(); index++) {
-            if (index > 0) {
-                builder.append(",");
-            }
-            PressureOverlapRegion region = overlap.pressureRegions.get(index);
-            builder.append("{");
-            appendStringField(builder, "region_id", region.regionId);
-            appendIntField(
-                builder,
-                "path_group_pips_inside_region",
-                region.pathGroupPipsInsideRegion
-            );
-            appendDoubleField(
-                builder,
-                "fraction_worst_path_pips_inside",
-                region.fractionWorstPathPipsInside
             );
             builder.append("}");
         }

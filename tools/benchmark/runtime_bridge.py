@@ -841,19 +841,38 @@ def run_one_scenario(
             },
         )
         failure_stage = "collect_post_loop_artifacts"
+        final_identity = timeline.timed(
+            "official.final_identity",
+            lambda: fingerprint_checkpoint(paths.official_output),
+        )
         if (
             scenario_spec.controller == BOUNDARY_CONTROLLER
             and not boundary_request_trace
             and result is not None
         ):
-            boundary_request_trace = execute_feature_boundary_requests_from_result(
-                requests=scenario_spec.requests,
-                result=result,
-                action_registry=action_registry,
-                benchmark_id=benchmark_id,
-                scenario_id=scenario,
-                target_clock=active_config.contest_clock,
-            )
+            if _requests_route_pressure_features(scenario_spec.requests):
+                with rw_factory() as boundary_rw:
+                    boundary_rw.reload_from(paths.official_output)
+                    boundary_request_trace = execute_feature_boundary_requests_from_result(
+                        requests=scenario_spec.requests,
+                        result=result,
+                        action_registry=action_registry,
+                        benchmark_id=benchmark_id,
+                        scenario_id=scenario,
+                        target_clock=active_config.contest_clock,
+                        rw_worker=boundary_rw,
+                        checkpoint_identity=final_identity.to_dict(),
+                    )
+            else:
+                boundary_request_trace = execute_feature_boundary_requests_from_result(
+                    requests=scenario_spec.requests,
+                    result=result,
+                    action_registry=action_registry,
+                    benchmark_id=benchmark_id,
+                    scenario_id=scenario,
+                    target_clock=active_config.contest_clock,
+                    checkpoint_identity=final_identity.to_dict(),
+                )
             timeline.event(
                 "planner_boundary.feature_requests",
                 details={
@@ -861,7 +880,6 @@ def run_one_scenario(
                     "boundary_request_trace": list(boundary_request_trace),
                 },
             )
-        final_identity = timeline.timed("official.final_identity", lambda: fingerprint_checkpoint(paths.official_output))
         input_after = timeline.timed("input.identity.after", lambda: fingerprint_checkpoint(dcp_path))
         artifact_write_started = time.perf_counter()
         feature_artifact_paths = write_feature_extraction_artifacts(result, paths)
@@ -1504,6 +1522,14 @@ def scenario_iterations(value: int | None, scenario: ScenarioSpec) -> int:
             raise ValueError("--max-iterations must be positive when provided")
         return selected
     return 4 if scenario.action_id is None else 1
+
+
+def _requests_route_pressure_features(requests: Sequence[Mapping[str, Any]]) -> bool:
+    for request in requests:
+        kind = request.get("kind", request.get("type"))
+        if kind == "get_route_pressure_features":
+            return True
+    return False
 
 
 def runtime_planner_for_scenario(

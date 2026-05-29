@@ -190,62 +190,7 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
                 "lut_input_size_histogram": {"lut1": 0, "lut2": 1},
             },
         }
-        group["congestion_and_pressure_overlap"]["rapidwright_pressure"] = {
-            "source": "debug pressure overlap",
-            "computed": True,
-            "regions": [
-                {
-                    "region_id": "rw_pressure_1",
-                    "fraction_candidate_route_pips_inside": 0.1875,
-                    "path_group_pips_inside_region": 12,
-                },
-                {
-                    "region_id": "rw_pressure_2",
-                    "fraction_candidate_route_pips_inside": 0.125,
-                    "path_group_pips_inside_region": 8,
-                },
-                {
-                    "region_id": "rw_pressure_3",
-                    "fraction_candidate_route_pips_inside": 0.30,
-                    "path_group_pips_inside_region": 20,
-                },
-                {
-                    "region_id": "rw_pressure_4",
-                    "fraction_candidate_route_pips_inside": 0.0625,
-                    "path_group_pips_inside_region": 4,
-                },
-                {
-                    "region_id": "rw_pressure_5",
-                    "fraction_candidate_route_pips_inside": 0.08,
-                    "path_group_pips_inside_region": 4,
-                },
-                {
-                    "region_id": "rw_pressure_6",
-                    "fraction_candidate_route_pips_inside": 0.15,
-                    "path_group_pips_inside_region": 10,
-                },
-                {
-                    "region_id": "rw_pressure_0",
-                    "fraction_candidate_route_pips_inside": 0.0,
-                    "path_group_pips_inside_region": 0,
-                },
-            ],
-        }
         context = global_context()
-        context["rapidwright_routing_pressure_summary"]["top_pressure_regions"] = [
-            {
-                "region_id": "rw_pressure_0",
-                "bbox_tiles": {"xmin": 1, "xmax": 5, "ymin": 10, "ymax": 14},
-                "used_pips_in_window": 100,
-                "unique_nets_crossing_window": 20,
-            },
-            {
-                "region_id": "rw_pressure_1",
-                "bbox_tiles": {"xmin": 2, "xmax": 6, "ymin": 11, "ymax": 15},
-                "used_pips_in_window": 90,
-                "unique_nets_crossing_window": 18,
-            },
-        ]
         snapshot = EvidenceFeatureSnapshot(
             benchmark_id="fixture",
             global_context=context,
@@ -274,27 +219,9 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
             LLM_GLOBAL_CONTEXT_SCHEMA_VERSION,
         )
         self.assertEqual(matrix["global_context"]["benchmark_id"], "fixture")
-        pressure_summary = matrix["global_context"][
-            "rapidwright_routing_pressure_summary"
-        ]
-        self.assertNotIn("top_pressure_regions", pressure_summary)
-        self.assertEqual(
-            pressure_summary["pressure_region_table"],
-            {
-                "columns": [
-                    "id",
-                    "xmin",
-                    "xmax",
-                    "ymin",
-                    "ymax",
-                    "used_pips",
-                    "unique_nets",
-                ],
-                "rows": [
-                    ["rw_pressure_0", 1, 5, 10, 14, 100, 20],
-                    ["rw_pressure_1", 2, 6, 11, 15, 90, 18],
-                ],
-            },
+        self.assertNotIn(
+            "rapidwright_routing_pressure_summary",
+            matrix["global_context"],
         )
         candidate_snapshot = matrix["candidate_path_group_snapshot"]
         self.assertEqual(
@@ -337,32 +264,9 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
                 "reason": "pblock_overlap_query_not_collected",
             },
         )
-        pressure_overlap = projected_group["congestion_and_pressure_overlap"][
-            "rapidwright_pressure"
-        ]
-        self.assertNotIn("regions", pressure_overlap)
-        self.assertEqual(pressure_overlap["nonzero_overlap_region_count"], 6)
-        self.assertEqual(
-            pressure_overlap["top_overlap_regions"],
-            [
-                ["rw_pressure_3", 0.30, 20],
-                ["rw_pressure_1", 0.1875, 12],
-                ["rw_pressure_6", 0.15, 10],
-                ["rw_pressure_2", 0.125, 8],
-                ["rw_pressure_5", 0.08, 4],
-            ],
-        )
-        self.assertEqual(
-            pressure_overlap["overlap_distribution"],
-            {"ge_0p25": 1, "ge_0p10_lt_0p25": 3, "gt_0_lt_0p10": 2},
-        )
-        self.assertEqual(
-            pressure_overlap["summarized_tail"],
-            {
-                "omitted_nonzero_region_count": 1,
-                "max_omitted_fraction": 0.0625,
-                "max_omitted_pips": 4,
-            },
+        self.assertNotIn(
+            "rapidwright_pressure",
+            projected_group["congestion_and_pressure_overlap"],
         )
         for benchmark_only_key in (
             "artifacts",
@@ -453,7 +357,6 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
                     "shared_emit_through_object_count": 0,
                     "shared_match_anchor_resource_count": 0,
                     "shared_vivado_congestion_area_count": 0,
-                    "shared_rapidwright_pressure_region_count": 0,
                     "shared_net_count": 1,
                 }
             ],

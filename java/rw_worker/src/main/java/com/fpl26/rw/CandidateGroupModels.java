@@ -37,6 +37,8 @@ final class CandidateGroupConstants {
         "Post-route routed-resource usage proxy; not Vivado congestion.";
     static final String ROUTE_PRESSURE_SCOPE = "full_routed_dcp";
     static final String ROUTE_PRESSURE_MODE = "full_design";
+    static final String ROUTE_PRESSURE_SCOPE_PATH_GROUP = "path_group_region";
+    static final String ROUTE_PRESSURE_MODE_PATH_GROUP = "path_group_region";
     static final String VIVADO_OVERLAP_SOURCE =
         "overlap with vivado_congestion_summary areas";
     static final String ROUTE_PRESSURE_OVERLAP_SOURCE =
@@ -120,20 +122,17 @@ final class CandidateGroupEnrichmentResult {
     final java.util.List<GeometryResult> geometries;
     final java.util.List<RouteBranchResult> routeBranchResults;
     final java.util.List<FanoutResult> fanoutResults;
-    final RoutePressureSummary routePressure;
     final java.util.List<OverlapResult> overlapResults;
 
     CandidateGroupEnrichmentResult(
         java.util.List<GeometryResult> geometries,
         java.util.List<RouteBranchResult> routeBranchResults,
         java.util.List<FanoutResult> fanoutResults,
-        RoutePressureSummary routePressure,
         java.util.List<OverlapResult> overlapResults
     ) {
         this.geometries = geometries;
         this.routeBranchResults = routeBranchResults;
         this.fanoutResults = fanoutResults;
-        this.routePressure = routePressure;
         this.overlapResults = overlapResults;
     }
 }
@@ -836,6 +835,10 @@ final class RoutePressureSummary {
     int windowWidth = DEFAULT_ROUTE_PRESSURE_WINDOW_WIDTH;
     int windowHeight = DEFAULT_ROUTE_PRESSURE_WINDOW_HEIGHT;
     int maxRegions = DEFAULT_MAX_ROUTE_PRESSURE_REGIONS;
+    String groupId = "";
+    BBox regionBBox = null;
+    BBox expandedBBox = null;
+    int expansionTiles = 0;
     final List<PressureRegion> topRegions = new ArrayList<>();
 
     RoutePressureSummary copyForCacheStorage() {
@@ -875,8 +878,24 @@ final class RoutePressureSummary {
         copy.windowWidth = windowWidth;
         copy.windowHeight = windowHeight;
         copy.maxRegions = maxRegions;
+        copy.groupId = groupId;
+        copy.regionBBox = copyBBox(regionBBox);
+        copy.expandedBBox = copyBBox(expandedBBox);
+        copy.expansionTiles = expansionTiles;
         for (PressureRegion region : topRegions) {
             copy.topRegions.add(region.copy());
+        }
+        return copy;
+    }
+
+    private static BBox copyBBox(BBox bbox) {
+        if (bbox == null) {
+            return null;
+        }
+        BBox copy = new BBox();
+        if (bbox.hasAny()) {
+            copy.include(bbox.xmin, bbox.ymin);
+            copy.include(bbox.xmax, bbox.ymax);
         }
         return copy;
     }
@@ -890,6 +909,7 @@ final class RoutePressureCacheKey {
     final int windowHeight;
     final int maxRegions;
     final String mode;
+    final String scopeKey;
 
     RoutePressureCacheKey(
         String checkpointPath,
@@ -898,7 +918,8 @@ final class RoutePressureCacheKey {
         int windowWidth,
         int windowHeight,
         int maxRegions,
-        String mode
+        String mode,
+        String scopeKey
     ) {
         this.checkpointPath = checkpointPath;
         this.byteCount = byteCount;
@@ -907,6 +928,7 @@ final class RoutePressureCacheKey {
         this.windowHeight = windowHeight;
         this.maxRegions = maxRegions;
         this.mode = mode;
+        this.scopeKey = scopeKey;
     }
 
     static RoutePressureCacheKey unset() {
@@ -917,7 +939,8 @@ final class RoutePressureCacheKey {
             DEFAULT_ROUTE_PRESSURE_WINDOW_WIDTH,
             DEFAULT_ROUTE_PRESSURE_WINDOW_HEIGHT,
             DEFAULT_MAX_ROUTE_PRESSURE_REGIONS,
-            ROUTE_PRESSURE_MODE
+            ROUTE_PRESSURE_MODE,
+            "full_design"
         );
     }
 
@@ -933,7 +956,8 @@ final class RoutePressureCacheKey {
             && windowWidth == other.windowWidth
             && windowHeight == other.windowHeight
             && maxRegions == other.maxRegions
-            && mode.equals(other.mode);
+            && mode.equals(other.mode)
+            && scopeKey.equals(other.scopeKey);
     }
 
     @Override
@@ -945,6 +969,7 @@ final class RoutePressureCacheKey {
         result = (31 * result) + windowHeight;
         result = (31 * result) + maxRegions;
         result = (31 * result) + mode.hashCode();
+        result = (31 * result) + scopeKey.hashCode();
         return result;
     }
 }
@@ -1014,20 +1039,12 @@ final class PressureRegion {
 final class OverlapResult {
     boolean vivadoCollected;
     String vivadoReason;
-    boolean routePressureComputed;
-    String routePressureReason;
-    String routePressureScope = ROUTE_PRESSURE_SCOPE;
-    String routePressureMode = ROUTE_PRESSURE_MODE;
-    String routePressureCacheStatus = "not_computed";
-    String routePressureCacheLookupStatus = "not_checked";
-    boolean routePressureCacheReused;
     int totalGroupRoutePipsConsidered;
     int totalWorstPathRoutePipsConsidered;
     int resolvedCellCoordinateCount;
     int maxOverlapRegionsPerGroup = DEFAULT_MAX_OVERLAP_REGIONS_PER_GROUP;
     String worstPathRoutePipSetSource = "unavailable";
     final List<VivadoOverlapArea> vivadoAreas = new ArrayList<>();
-    final List<PressureOverlapRegion> pressureRegions = new ArrayList<>();
     final List<OverlapDiagnostic> diagnostics = new ArrayList<>();
 }
 

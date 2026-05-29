@@ -620,13 +620,6 @@ class FeatureEvidenceExtractionConfig:
                     self.rw_fanout_diagnostic_emit_limit
                 ),
                 "global_fanout_top_net_limit": self.global_fanout_top_net_limit,
-                "rw_route_pressure_window_width_tiles": (
-                    self.rw_route_pressure_window_width_tiles
-                ),
-                "rw_route_pressure_window_height_tiles": (
-                    self.rw_route_pressure_window_height_tiles
-                ),
-                "rw_max_route_pressure_regions": self.rw_max_route_pressure_regions,
                 "rw_max_overlap_regions_per_group": (
                     self.rw_max_overlap_regions_per_group
                 ),
@@ -893,15 +886,6 @@ def extract_feature_evidence(
                 rw_fanout_diagnostic_emit_limit=(
                     extraction_config.rw_fanout_diagnostic_emit_limit
                 ),
-                rw_route_pressure_window_width_tiles=(
-                    extraction_config.rw_route_pressure_window_width_tiles
-                ),
-                rw_route_pressure_window_height_tiles=(
-                    extraction_config.rw_route_pressure_window_height_tiles
-                ),
-                rw_max_route_pressure_regions=(
-                    extraction_config.rw_max_route_pressure_regions
-                ),
                 rw_max_overlap_regions_per_group=(
                     extraction_config.rw_max_overlap_regions_per_group
                 ),
@@ -918,13 +902,6 @@ def extract_feature_evidence(
             rapidwright_mapping_report = dict(
                 rapidwright_enrichment_report.get("mapping_report", {})
             )
-            route_pressure_summary = rapidwright_enrichment_report.get(
-                "rapidwright_routing_pressure_summary"
-            )
-            if isinstance(route_pressure_summary, dict):
-                global_context_payload["rapidwright_routing_pressure_summary"] = (
-                    route_pressure_summary
-                )
             _apply_rapidwright_global_context_summaries(
                 global_context_payload,
                 rapidwright_enrichment_report,
@@ -1127,13 +1104,6 @@ def _build_predicate_mapping_payload(
         rw_fanout_diagnostic_emit_limit=(
             extraction_config.rw_fanout_diagnostic_emit_limit
         ),
-        rw_route_pressure_window_width_tiles=(
-            extraction_config.rw_route_pressure_window_width_tiles
-        ),
-        rw_route_pressure_window_height_tiles=(
-            extraction_config.rw_route_pressure_window_height_tiles
-        ),
-        rw_max_route_pressure_regions=extraction_config.rw_max_route_pressure_regions,
         rw_max_overlap_regions_per_group=(
             extraction_config.rw_max_overlap_regions_per_group
         ),
@@ -1688,16 +1658,10 @@ def _production_group_evidence_limits(
         else None
     )
     fanout = enrichment_group.get("fanout") if isinstance(enrichment_group, Mapping) else None
-    route_pressure_context = rapidwright_enrichment_report.get(
-        "rapidwright_routing_pressure_summary",
-        {},
-    )
     if not isinstance(route_branch_summary, Mapping):
         route_branch_summary = _empty_route_branch_summary()
     if not isinstance(fanout, Mapping):
         fanout = _empty_fanout()
-    if not isinstance(route_pressure_context, Mapping):
-        route_pressure_context = {}
     return {
         "source": "Vivado failing seed path group predicate",
         "source_limited": bool(
@@ -1733,10 +1697,6 @@ def _production_group_evidence_limits(
         "fanout_limits": _copy_json_like(fanout),
         "rapidwright_fanout_limited": bool(
             fanout.get("evaluation_limited") or fanout.get("sink_scan_limited")
-        ),
-        "route_pressure_context": _copy_json_like(route_pressure_context),
-        "rapidwright_route_pressure_cache_reused": bool(
-            route_pressure_context.get("cache_reused")
         ),
     }
 
@@ -1796,15 +1756,6 @@ def _empty_fanout() -> dict[str, Any]:
 def _empty_congestion_and_pressure_overlap() -> dict[str, Any]:
     return {
         "vivado": {"areas": []},
-        "rapidwright_pressure": {
-            "scope": "emitted_candidate_path_groups",
-            "route_pressure_mode": "full_design",
-            "route_pressure_cache_status": "disabled",
-            "route_pressure_cache_lookup_status": "disabled",
-            "route_pressure_cache_reused": False,
-            "computed": False,
-            "regions": [],
-        },
     }
 
 
@@ -2686,39 +2637,6 @@ def _validate_evidence_bundle(
     if global_context_payload.get("schema_version") != contracts.GLOBAL_CONTEXT_SCHEMA_VERSION:
         raise FeatureEvidenceExtractionError("global_context schema_version mismatch")
     _validate_feature_extraction_limits_payload(global_context_payload)
-    route_pressure_summary = global_context_payload.get(
-        "rapidwright_routing_pressure_summary"
-    )
-    if not isinstance(route_pressure_summary, Mapping):
-        raise FeatureEvidenceExtractionError(
-            "global_context.rapidwright_routing_pressure_summary missing"
-        )
-    for field_name in (
-        "source",
-        "definition",
-        "scope",
-        "route_pressure_mode",
-        "status",
-        "cache_status",
-        "cache_lookup_status",
-    ):
-        if not isinstance(route_pressure_summary.get(field_name), str) or not str(
-            route_pressure_summary.get(field_name)
-        ).strip():
-            raise FeatureEvidenceExtractionError(
-                "global_context.rapidwright_routing_pressure_summary."
-                f"{field_name} missing"
-            )
-    for field_name in ("computed", "cache_reused"):
-        if not isinstance(route_pressure_summary.get(field_name), bool):
-            raise FeatureEvidenceExtractionError(
-                "global_context.rapidwright_routing_pressure_summary."
-                f"{field_name} must be boolean"
-            )
-    if not isinstance(route_pressure_summary.get("cache_key"), Mapping):
-        raise FeatureEvidenceExtractionError(
-            "global_context.rapidwright_routing_pressure_summary.cache_key missing"
-        )
     if (
         candidate_snapshot.get("schema_version")
         != contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION
@@ -3135,70 +3053,6 @@ def _validate_final_candidate_group_shape(
         raise FeatureEvidenceExtractionError(
             f"{prefix}.evidence_limits.rapidwright_fanout_limited must be boolean"
         )
-    route_pressure_context = evidence_limits.get("route_pressure_context")
-    if not isinstance(route_pressure_context, Mapping):
-        raise FeatureEvidenceExtractionError(
-            f"{prefix}.evidence_limits.route_pressure_context missing"
-        )
-    for field_name in (
-        "source",
-        "definition",
-        "scope",
-        "route_pressure_mode",
-        "status",
-        "cache_status",
-        "cache_lookup_status",
-    ):
-        if not isinstance(route_pressure_context.get(field_name), str) or not str(
-            route_pressure_context.get(field_name)
-        ).strip():
-            raise FeatureEvidenceExtractionError(
-                f"{prefix}.evidence_limits.route_pressure_context.{field_name} "
-                "missing"
-            )
-    for field_name in ("computed", "cache_reused"):
-        if not isinstance(route_pressure_context.get(field_name), bool):
-            raise FeatureEvidenceExtractionError(
-                f"{prefix}.evidence_limits.route_pressure_context.{field_name} "
-                "must be boolean"
-            )
-    if not isinstance(
-        evidence_limits.get("rapidwright_route_pressure_cache_reused"),
-        bool,
-    ):
-        raise FeatureEvidenceExtractionError(
-            f"{prefix}.evidence_limits.rapidwright_route_pressure_cache_reused "
-            "must be boolean"
-        )
-    overlap = group.get("congestion_and_pressure_overlap")
-    rapidwright_pressure = (
-        overlap.get("rapidwright_pressure") if isinstance(overlap, Mapping) else None
-    )
-    if not isinstance(rapidwright_pressure, Mapping):
-        raise FeatureEvidenceExtractionError(
-            f"{prefix}.congestion_and_pressure_overlap.rapidwright_pressure missing"
-        )
-    for field_name in (
-        "scope",
-        "route_pressure_mode",
-        "route_pressure_cache_status",
-        "route_pressure_cache_lookup_status",
-    ):
-        if not isinstance(rapidwright_pressure.get(field_name), str) or not str(
-            rapidwright_pressure.get(field_name)
-        ).strip():
-            raise FeatureEvidenceExtractionError(
-                f"{prefix}.congestion_and_pressure_overlap.rapidwright_pressure."
-                f"{field_name} missing"
-            )
-    if not isinstance(
-        rapidwright_pressure.get("route_pressure_cache_reused"),
-        bool,
-    ):
-        raise FeatureEvidenceExtractionError(
-            f"{prefix}.congestion_and_pressure_overlap.rapidwright_pressure."
-            "route_pressure_cache_reused must be boolean"
-        )
 
 
 def _validate_feature_extraction_limits_payload(
@@ -3245,9 +3099,6 @@ def _validate_feature_extraction_limits_payload(
         "rw_max_hot_net_sink_pins",
         "rw_fanout_diagnostic_emit_limit",
         "global_fanout_top_net_limit",
-        "rw_route_pressure_window_width_tiles",
-        "rw_route_pressure_window_height_tiles",
-        "rw_max_route_pressure_regions",
         "rw_max_overlap_regions_per_group",
         "rw_clb_headroom_expansion_tiles",
         "vivado_congestion_max_areas",

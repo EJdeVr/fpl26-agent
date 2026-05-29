@@ -87,7 +87,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("PlacementGeometryService", engine_source)
         self.assertIn("FanoutFeatureService", engine_source)
         self.assertIn("RouteBranchFeatureService", engine_source)
-        self.assertIn("RoutePressureService", engine_source)
+        self.assertNotIn("RoutePressureService", engine_source)
+        self.assertNotIn("forCheckpoint(", engine_source)
         self.assertIn("CongestionOverlapService", engine_source)
         self.assertNotIn("StringBuilder", engine_source)
 
@@ -107,9 +108,22 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("OverlapResult compute(", overlap_source)
         self.assertIn("VivadoOverlapArea", overlap_source)
         self.assertIn("appendGroup", writer_source)
-        self.assertIn("appendRoutePressureSummary", writer_source)
+        self.assertIn("buildRoutePressureFeatureFields", writer_source)
         self.assertIn("rapidwright_path_group_branch_extraction_v1", branch_extraction_source)
         self.assertNotIn("CandidateGroupEnrichmentEngine", branch_extraction_source)
+
+    def test_full_design_route_pressure_is_standalone_worker_method(self) -> None:
+        server_source = java_source("RwWorkerServer.java")
+        service_source = java_source("RoutePressureFeatureService.java")
+        engine_source = java_source("CandidateGroupEnrichmentEngine.java")
+
+        self.assertIn("new RoutePressureFeatureService(dcpStore)", server_source)
+        self.assertIn('case "compute_route_pressure_features"', server_source)
+        self.assertIn("RoutePressureService", service_source)
+        self.assertIn("routePressureService.forCheckpoint", service_source)
+        self.assertIn("buildRoutePressureFeatureFields", service_source)
+        self.assertNotIn("RoutePressureService", engine_source)
+        self.assertNotIn("routePressureService.forCheckpoint", engine_source)
 
     def test_path_group_branch_extraction_rpc_derives_seed_segments_from_ordered_pins(self) -> None:
         server_source = java_source("RwWorkerServer.java")

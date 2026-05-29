@@ -145,6 +145,41 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                     request_payload=request_payload,
                 )
 
+    def test_route_pressure_features_request_is_separate_worker_method(self) -> None:
+        client = RwWorkerClient(feature_timeout_sec=66)
+        checkpoint = CheckpointIdentity(Path("C:/work/design.dcp"), 12, "a" * 64)
+        with mock.patch.object(client, "_request") as request:
+            request.return_value = type(
+                "Response",
+                (),
+                {"result": complete_route_pressure_features_report(checkpoint)},
+            )()
+            response = client.compute_route_pressure_features(
+                checkpoint=checkpoint,
+                rw_route_pressure_window_width_tiles=5,
+                rw_route_pressure_window_height_tiles=7,
+                rw_max_route_pressure_regions=25,
+                scope={
+                    "mode": "path_group_region",
+                    "group_id": "PG_AUTO_0",
+                    "bbox_tiles": {"xmin": 1, "xmax": 3, "ymin": 2, "ymax": 4},
+                    "expansion_tiles": 12,
+                },
+            )
+
+        self.assertEqual(response.result["schema_version"], "rapidwright_route_pressure_features_v1")
+        self.assertEqual(request.call_args.args[0], "compute_route_pressure_features")
+        self.assertEqual(request.call_args.kwargs["timeout_sec"], 66)
+        params = request.call_args.kwargs["params"]
+        self.assertEqual(params["checkpoint"]["byte_count"], 12)
+        self.assertTrue(params["checkpoint"]["path"].endswith("design.dcp"))
+        self.assertEqual(params["rw_route_pressure_window_width_tiles"], 5)
+        self.assertEqual(params["rw_route_pressure_window_height_tiles"], 7)
+        self.assertEqual(params["rw_max_route_pressure_regions"], 25)
+        self.assertEqual(params["scope"]["mode"], "path_group_region")
+        self.assertEqual(params["scope"]["group_id"], "PG_AUTO_0")
+        self.assertEqual(params["scope"]["expansion_tiles"], 12)
+
     def test_selective_reroute_request_uses_structured_rw_boundary(self) -> None:
         client = RwWorkerClient(checkpoint_timeout_sec=88)
         with _workspace_tempdir() as tmp:
@@ -1668,6 +1703,68 @@ def complete_path_group_branch_report(request_payload):
             "max_branch_length": 1,
         },
         "limits": dict(request_payload["limits"]),
+    }
+
+
+def complete_route_pressure_features_report(checkpoint: CheckpointIdentity):
+    summary = {
+        "source": "routed_dcp",
+        "computed": True,
+        "definition": "Post-route routed-resource usage proxy; not Vivado congestion.",
+        "scope": "full_routed_dcp",
+        "route_pressure_mode": "full_design",
+        "status": "computed",
+        "cache_status": "computed",
+        "cache_lookup_status": "miss",
+        "cache_reused": False,
+        "cache_key": {
+            "checkpoint_path": str(checkpoint.path),
+            "checkpoint_byte_count": checkpoint.byte_count,
+            "checkpoint_sha256_prefix": checkpoint.sha256[:16],
+            "window_size_tiles": [5, 7],
+            "max_route_pressure_regions": 25,
+            "route_pressure_mode": "full_design",
+        },
+        "total_nets_visited": 12,
+        "routed_nets_with_pips": 8,
+        "routed_pips_considered": 44,
+        "skipped_pips_without_tile": 0,
+        "candidate_window_count": 9,
+        "max_route_pressure_regions": 25,
+        "window_size_tiles": [5, 7],
+        "top_pressure_regions": [
+            {
+                "region_id": "rw_pressure_0",
+                "bbox_tiles": {"xmin": 1, "xmax": 5, "ymin": 2, "ymax": 8},
+                "used_pips_in_window": 11,
+                "unique_nets_crossing_window": 4,
+            }
+        ],
+    }
+    return {
+        "schema_version": "rapidwright_route_pressure_features_v1",
+        "source": "routed_dcp",
+        "checkpoint_identity": checkpoint.to_dict(),
+        "rapidwright_routing_pressure_summary": summary,
+        "route_pressure_diagnostics": {
+            "source": summary["source"],
+            "definition": summary["definition"],
+            "scope": summary["scope"],
+            "route_pressure_mode": summary["route_pressure_mode"],
+            "status": summary["status"],
+            "cache_status": summary["cache_status"],
+            "cache_lookup_status": summary["cache_lookup_status"],
+            "cache_reused": summary["cache_reused"],
+            "cache_key": summary["cache_key"],
+            "net_policy": "all routed nets with PIPs from loaded DCP; clock and static nets included",
+            "window_size_tiles": summary["window_size_tiles"],
+            "total_nets_visited": summary["total_nets_visited"],
+            "routed_nets_with_pips": summary["routed_nets_with_pips"],
+            "routed_pips_considered": summary["routed_pips_considered"],
+            "skipped_pips_without_tile": summary["skipped_pips_without_tile"],
+            "candidate_window_count": summary["candidate_window_count"],
+            "emitted_region_count": len(summary["top_pressure_regions"]),
+        },
     }
 
 

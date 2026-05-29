@@ -25,6 +25,7 @@ from fpl26_agent.types import CheckpointIdentity
 
 RAPIDWRIGHT_MAPPING_REPORT_SCHEMA = "rapidwright_mapping_report_v1"
 RAPIDWRIGHT_ENRICHMENT_SCHEMA = "rapidwright_enrichment_v1"
+RAPIDWRIGHT_ROUTE_PRESSURE_FEATURES_SCHEMA = "rapidwright_route_pressure_features_v1"
 RAPIDWRIGHT_MAPPING_REPORT_SOURCE = "RapidWright routed DCP"
 PATH_GROUP_BRANCH_EXTRACTION_SCHEMA = "rapidwright_path_group_branch_extraction_v1"
 PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_SCHEMA = (
@@ -55,7 +56,17 @@ RAPIDWRIGHT_PRESSURE_DEFINITION = (
     "Post-route routed-resource usage proxy; not Vivado congestion."
 )
 RAPIDWRIGHT_PRESSURE_SCOPE_FULL = "full_routed_dcp"
+RAPIDWRIGHT_PRESSURE_SCOPE_PATH_GROUP = "path_group_region"
 RAPIDWRIGHT_PRESSURE_MODE_FULL = "full_design"
+RAPIDWRIGHT_PRESSURE_MODE_PATH_GROUP = "path_group_region"
+RAPIDWRIGHT_PRESSURE_SCOPES = {
+    RAPIDWRIGHT_PRESSURE_SCOPE_FULL,
+    RAPIDWRIGHT_PRESSURE_SCOPE_PATH_GROUP,
+}
+RAPIDWRIGHT_PRESSURE_MODES = {
+    RAPIDWRIGHT_PRESSURE_MODE_FULL,
+    RAPIDWRIGHT_PRESSURE_MODE_PATH_GROUP,
+}
 RAPIDWRIGHT_PRESSURE_CACHE_STATUSES = {"computed", "hit", "disabled"}
 RAPIDWRIGHT_PRESSURE_CACHE_LOOKUP_STATUSES = {"miss", "hit", "disabled"}
 RAPIDWRIGHT_PRESSURE_STATUSES = {
@@ -220,13 +231,6 @@ def build_path_group_predicate_mapping_payload(
     ),
     rw_max_hot_net_sink_pins: int = RW_MAX_HOT_NET_SINK_PINS_DEFAULT,
     rw_fanout_diagnostic_emit_limit: int = RW_FANOUT_DIAGNOSTIC_EMIT_LIMIT_DEFAULT,
-    rw_route_pressure_window_width_tiles: int = (
-        RW_ROUTE_PRESSURE_WINDOW_WIDTH_TILES_DEFAULT
-    ),
-    rw_route_pressure_window_height_tiles: int = (
-        RW_ROUTE_PRESSURE_WINDOW_HEIGHT_TILES_DEFAULT
-    ),
-    rw_max_route_pressure_regions: int = RW_MAX_ROUTE_PRESSURE_REGIONS_DEFAULT,
     rw_max_overlap_regions_per_group: int = RW_MAX_OVERLAP_REGIONS_PER_GROUP_DEFAULT,
     rw_clb_headroom_expansion_tiles: int = RW_CLB_HEADROOM_EXPANSION_TILES_DEFAULT,
 ) -> dict[str, Any]:
@@ -253,9 +257,6 @@ def build_path_group_predicate_mapping_payload(
         rw_max_emitted_hot_nets_per_group=rw_max_emitted_hot_nets_per_group,
         rw_max_hot_net_sink_pins=rw_max_hot_net_sink_pins,
         rw_fanout_diagnostic_emit_limit=rw_fanout_diagnostic_emit_limit,
-        rw_route_pressure_window_width_tiles=rw_route_pressure_window_width_tiles,
-        rw_route_pressure_window_height_tiles=rw_route_pressure_window_height_tiles,
-        rw_max_route_pressure_regions=rw_max_route_pressure_regions,
         rw_max_overlap_regions_per_group=rw_max_overlap_regions_per_group,
         rw_clb_headroom_expansion_tiles=rw_clb_headroom_expansion_tiles,
     )
@@ -691,26 +692,6 @@ def validate_rapidwright_enrichment_report(
         vivado_congestion_summary,
         "vivado_congestion_summary",
     )
-    route_pressure_summary = report.get("rapidwright_routing_pressure_summary")
-    if not isinstance(route_pressure_summary, Mapping):
-        raise RapidWrightMappingError(
-            "RapidWright enrichment report requires rapidwright_routing_pressure_summary"
-        )
-    route_pressure_region_ids = _validate_route_pressure_summary(
-        route_pressure_summary,
-        "rapidwright_routing_pressure_summary",
-    )
-    route_pressure_diagnostics = report.get("route_pressure_diagnostics")
-    if not isinstance(route_pressure_diagnostics, Mapping):
-        raise RapidWrightMappingError(
-            "RapidWright enrichment report requires route_pressure_diagnostics object"
-        )
-    _validate_route_pressure_diagnostics(
-        route_pressure_diagnostics,
-        "route_pressure_diagnostics",
-        summary=route_pressure_summary,
-    )
-
     snapshot_groups = _candidate_groups(snapshot)
     report_groups = report.get("candidate_groups")
     if not isinstance(report_groups, Sequence) or isinstance(
@@ -896,10 +877,75 @@ def validate_rapidwright_enrichment_report(
             overlap,
             f"candidate_groups[{index}].congestion_and_pressure_overlap",
             vivado_area_ids=vivado_area_ids,
-            route_pressure_region_ids=route_pressure_region_ids,
-            route_pressure_summary=route_pressure_summary,
         )
     _ensure_no_enrichment_forbidden_fields(report)
+    _validate_finite_json(report)
+
+
+def validate_route_pressure_features_report(
+    report: Mapping[str, Any],
+    *,
+    checkpoint: CheckpointIdentity | Mapping[str, Any],
+) -> None:
+    if not isinstance(report, Mapping):
+        raise RapidWrightMappingError("RapidWright route pressure report must be an object")
+    if report.get("schema_version") != RAPIDWRIGHT_ROUTE_PRESSURE_FEATURES_SCHEMA:
+        raise RapidWrightMappingError(
+            "RapidWright route pressure report schema_version must be "
+            f"{RAPIDWRIGHT_ROUTE_PRESSURE_FEATURES_SCHEMA!r}"
+        )
+    if report.get("source") != RAPIDWRIGHT_PRESSURE_SOURCE:
+        raise RapidWrightMappingError("RapidWright route pressure report source mismatch")
+    expected_identity = _checkpoint_payload(checkpoint)
+    actual_identity = report.get("checkpoint_identity")
+    if not isinstance(actual_identity, Mapping):
+        raise RapidWrightMappingError("RapidWright route pressure checkpoint_identity missing")
+    if not _same_path(actual_identity.get("path"), expected_identity["path"]):
+        raise RapidWrightMappingError("RapidWright route pressure checkpoint_identity.path mismatch")
+    if actual_identity.get("sha256") != expected_identity["sha256"]:
+        raise RapidWrightMappingError("RapidWright route pressure checkpoint_identity.sha256 mismatch")
+    if actual_identity.get("byte_count") != expected_identity["byte_count"]:
+        raise RapidWrightMappingError(
+            "RapidWright route pressure checkpoint_identity.byte_count mismatch"
+        )
+    summary = report.get("rapidwright_routing_pressure_summary")
+    if not isinstance(summary, Mapping):
+        raise RapidWrightMappingError(
+            "RapidWright route pressure report requires rapidwright_routing_pressure_summary"
+        )
+    _validate_route_pressure_summary(
+        summary,
+        "rapidwright_routing_pressure_summary",
+    )
+    if summary.get("computed") is not True:
+        raise RapidWrightMappingError(
+            "rapidwright_routing_pressure_summary.computed must be true"
+        )
+    diagnostics = report.get("route_pressure_diagnostics")
+    if not isinstance(diagnostics, Mapping):
+        raise RapidWrightMappingError(
+            "RapidWright route pressure report requires route_pressure_diagnostics"
+        )
+    _validate_route_pressure_diagnostics(
+        diagnostics,
+        "route_pressure_diagnostics",
+        summary=summary,
+    )
+    top_scope = report.get("scope")
+    if top_scope is not None and top_scope != summary.get("scope"):
+        raise RapidWrightMappingError("RapidWright route pressure top-level scope mismatch")
+    top_mode = report.get("route_pressure_mode")
+    if top_mode is not None and top_mode != summary.get("route_pressure_mode"):
+        raise RapidWrightMappingError(
+            "RapidWright route pressure top-level route_pressure_mode mismatch"
+        )
+    if summary.get("scope") == RAPIDWRIGHT_PRESSURE_SCOPE_PATH_GROUP:
+        _non_empty_string(report.get("group_id"), "group_id")
+        _validate_bbox(report.get("region_bbox_tiles"), "region_bbox_tiles")
+        _validate_bbox(report.get("expanded_bbox_tiles"), "expanded_bbox_tiles")
+        expansion = _non_negative_int(report.get("expansion_tiles"), "expansion_tiles")
+        if expansion < 0:
+            raise RapidWrightMappingError("expansion_tiles must be non-negative")
     _validate_finite_json(report)
 
 
@@ -943,12 +989,6 @@ def apply_rapidwright_enrichment_to_snapshot(
         for group in enrichment_groups
         if isinstance(group, Mapping)
     }
-    route_pressure_summary = enrichment_report.get("rapidwright_routing_pressure_summary", {})
-    route_pressure_context = (
-        _route_pressure_context_from_summary(route_pressure_summary)
-        if isinstance(route_pressure_summary, Mapping)
-        else {}
-    )
     mapping_payload_limits_by_group_id: dict[str, Mapping[str, Any]] = {}
     for group in enrichment_groups:
         if not isinstance(group, Mapping):
@@ -1055,13 +1095,6 @@ def apply_rapidwright_enrichment_to_snapshot(
         updated_limits["rapidwright_fanout_limited"] = bool(
             fanout_limits.get("source_limited")
         )
-        if route_pressure_context:
-            updated_limits["route_pressure_context"] = _copy_json_like(
-                route_pressure_context
-            )
-            updated_limits["rapidwright_route_pressure_cache_reused"] = bool(
-                route_pressure_context.get("cache_reused")
-            )
         if mapping_payload_limits.get("payload_limited") is True:
             notes = list(updated_limits.get("notes", []))
             notes.append(
@@ -1094,14 +1127,6 @@ def apply_rapidwright_enrichment_to_snapshot(
                 "omitted hot nets are unknown rather than absent."
             )
             updated_limits["notes"] = _unique_ordered(notes)
-        if route_pressure_context.get("cache_reused") is True:
-            notes = list(updated_limits.get("notes", []))
-            notes.append(
-                "RapidWright route-pressure regions were reused from a warm-worker "
-                "cache for the same checkpoint identity and route-pressure config; "
-                "per-group overlap was recomputed against the cached regions."
-            )
-            updated_limits["notes"] = _unique_ordered(notes)
         group_payload["evidence_limits"] = updated_limits
         _attach_mapping_payload_visibility(group_payload, mapping_payload_limits)
         _attach_route_branch_evaluation_visibility(group_payload, route_branch_summary)
@@ -1110,30 +1135,6 @@ def apply_rapidwright_enrichment_to_snapshot(
         result_groups.append(group_payload)
     result["candidate_path_groups"] = result_groups
     return result
-
-
-def _route_pressure_context_from_summary(summary: Mapping[str, Any]) -> dict[str, Any]:
-    cache_key = summary.get("cache_key")
-    payload = {
-        "source": RAPIDWRIGHT_PRESSURE_SOURCE,
-        "definition": RAPIDWRIGHT_PRESSURE_DEFINITION,
-        "scope": summary.get("scope"),
-        "route_pressure_mode": summary.get("route_pressure_mode"),
-        "computed": summary.get("computed"),
-        "status": summary.get("status"),
-        "cache_status": summary.get("cache_status"),
-        "cache_lookup_status": summary.get("cache_lookup_status"),
-        "cache_reused": summary.get("cache_reused"),
-        "window_size_tiles": _copy_json_like(summary.get("window_size_tiles")),
-        "max_route_pressure_regions": summary.get("max_route_pressure_regions"),
-        "top_pressure_region_count": len(summary.get("top_pressure_regions", []))
-        if isinstance(summary.get("top_pressure_regions"), Sequence)
-        and not isinstance(summary.get("top_pressure_regions"), (str, bytes, bytearray))
-        else 0,
-    }
-    if isinstance(cache_key, Mapping):
-        payload["cache_key"] = _copy_json_like(cache_key)
-    return payload
 
 
 def _attach_mapping_payload_visibility(
@@ -1432,11 +1433,15 @@ def _validate_route_pressure_summary(
     if definition != RAPIDWRIGHT_PRESSURE_DEFINITION:
         raise RapidWrightMappingError(f"{field}.definition mismatch")
     scope = _non_empty_string(summary.get("scope"), f"{field}.scope")
-    if scope != RAPIDWRIGHT_PRESSURE_SCOPE_FULL:
-        raise RapidWrightMappingError(f"{field}.scope must be full_routed_dcp")
+    if scope not in RAPIDWRIGHT_PRESSURE_SCOPES:
+        raise RapidWrightMappingError(f"{field}.scope invalid")
     mode = _non_empty_string(summary.get("route_pressure_mode"), f"{field}.route_pressure_mode")
-    if mode != RAPIDWRIGHT_PRESSURE_MODE_FULL:
-        raise RapidWrightMappingError(f"{field}.route_pressure_mode must be full_design")
+    if mode not in RAPIDWRIGHT_PRESSURE_MODES:
+        raise RapidWrightMappingError(f"{field}.route_pressure_mode invalid")
+    if (scope == RAPIDWRIGHT_PRESSURE_SCOPE_FULL) != (
+        mode == RAPIDWRIGHT_PRESSURE_MODE_FULL
+    ):
+        raise RapidWrightMappingError(f"{field}.scope and route_pressure_mode mismatch")
     status = _non_empty_string(summary.get("status"), f"{field}.status")
     if status not in RAPIDWRIGHT_PRESSURE_STATUSES:
         raise RapidWrightMappingError(f"{field}.status invalid")
@@ -1591,8 +1596,8 @@ def _validate_route_pressure_cache_key(value: Any, field: str) -> None:
     if max_regions <= 0:
         raise RapidWrightMappingError(f"{field}.max_route_pressure_regions must be positive")
     mode = _non_empty_string(value.get("route_pressure_mode"), f"{field}.route_pressure_mode")
-    if mode != RAPIDWRIGHT_PRESSURE_MODE_FULL:
-        raise RapidWrightMappingError(f"{field}.route_pressure_mode must be full_design")
+    if mode not in RAPIDWRIGHT_PRESSURE_MODES:
+        raise RapidWrightMappingError(f"{field}.route_pressure_mode invalid")
 
 
 def _validate_route_pressure_diagnostics(
@@ -1649,8 +1654,6 @@ def _validate_congestion_and_pressure_overlap(
     field: str,
     *,
     vivado_area_ids: set[str],
-    route_pressure_region_ids: set[str],
-    route_pressure_summary: Mapping[str, Any],
 ) -> None:
     vivado = overlap.get("vivado")
     if not isinstance(vivado, Mapping):
@@ -1692,112 +1695,6 @@ def _validate_congestion_and_pressure_overlap(
             f"{field}.vivado.areas[{index}].num_path_route_pips_inside",
         )
 
-    rapidwright_pressure = overlap.get("rapidwright_pressure")
-    if not isinstance(rapidwright_pressure, Mapping):
-        raise RapidWrightMappingError(f"{field}.rapidwright_pressure must be an object")
-    if rapidwright_pressure.get("source") != RAPIDWRIGHT_PRESSURE_OVERLAP_SOURCE:
-        raise RapidWrightMappingError(f"{field}.rapidwright_pressure.source mismatch")
-    computed = rapidwright_pressure.get("computed")
-    if not isinstance(computed, bool):
-        raise RapidWrightMappingError(f"{field}.rapidwright_pressure.computed must be boolean")
-    scope = _non_empty_string(
-        rapidwright_pressure.get("scope"),
-        f"{field}.rapidwright_pressure.scope",
-    )
-    if scope != RAPIDWRIGHT_PRESSURE_SCOPE_FULL:
-        raise RapidWrightMappingError(f"{field}.rapidwright_pressure.scope mismatch")
-    mode = _non_empty_string(
-        rapidwright_pressure.get("route_pressure_mode"),
-        f"{field}.rapidwright_pressure.route_pressure_mode",
-    )
-    if mode != RAPIDWRIGHT_PRESSURE_MODE_FULL:
-        raise RapidWrightMappingError(
-            f"{field}.rapidwright_pressure.route_pressure_mode mismatch"
-        )
-    if scope != route_pressure_summary.get("scope"):
-        raise RapidWrightMappingError(f"{field}.rapidwright_pressure.scope global mismatch")
-    if mode != route_pressure_summary.get("route_pressure_mode"):
-        raise RapidWrightMappingError(
-            f"{field}.rapidwright_pressure.route_pressure_mode global mismatch"
-        )
-    cache_status = _non_empty_string(
-        rapidwright_pressure.get("route_pressure_cache_status"),
-        f"{field}.rapidwright_pressure.route_pressure_cache_status",
-    )
-    if cache_status not in RAPIDWRIGHT_PRESSURE_CACHE_STATUSES:
-        raise RapidWrightMappingError(
-            f"{field}.rapidwright_pressure.route_pressure_cache_status invalid"
-        )
-    cache_lookup_status = _non_empty_string(
-        rapidwright_pressure.get("route_pressure_cache_lookup_status"),
-        f"{field}.rapidwright_pressure.route_pressure_cache_lookup_status",
-    )
-    if cache_lookup_status not in RAPIDWRIGHT_PRESSURE_CACHE_LOOKUP_STATUSES:
-        raise RapidWrightMappingError(
-            f"{field}.rapidwright_pressure.route_pressure_cache_lookup_status invalid"
-        )
-    if cache_status != route_pressure_summary.get("cache_status"):
-        raise RapidWrightMappingError(
-            f"{field}.rapidwright_pressure.route_pressure_cache_status global mismatch"
-        )
-    if cache_lookup_status != route_pressure_summary.get("cache_lookup_status"):
-        raise RapidWrightMappingError(
-            f"{field}.rapidwright_pressure.route_pressure_cache_lookup_status global mismatch"
-        )
-    cache_reused = rapidwright_pressure.get("route_pressure_cache_reused")
-    if not isinstance(cache_reused, bool):
-        raise RapidWrightMappingError(
-            f"{field}.rapidwright_pressure.route_pressure_cache_reused must be boolean"
-        )
-    if cache_reused is not route_pressure_summary.get("cache_reused"):
-        raise RapidWrightMappingError(
-            f"{field}.rapidwright_pressure.route_pressure_cache_reused global mismatch"
-        )
-    if cache_status == "hit" and (cache_lookup_status != "hit" or cache_reused is not True):
-        raise RapidWrightMappingError(
-            f"{field}.rapidwright_pressure cache hit metadata inconsistent"
-        )
-    if cache_status == "computed" and (
-        cache_lookup_status != "miss" or cache_reused is not False
-    ):
-        raise RapidWrightMappingError(
-            f"{field}.rapidwright_pressure computed cache metadata inconsistent"
-        )
-    if computed is False:
-        _non_empty_string(
-            rapidwright_pressure.get("reason"),
-            f"{field}.rapidwright_pressure.reason",
-        )
-    regions = rapidwright_pressure.get("regions")
-    if not isinstance(regions, Sequence) or isinstance(regions, (str, bytes, bytearray)):
-        raise RapidWrightMappingError(f"{field}.rapidwright_pressure.regions must be a list")
-    for index, region in enumerate(regions):
-        if not isinstance(region, Mapping):
-            raise RapidWrightMappingError(
-                f"{field}.rapidwright_pressure.regions[{index}] must be an object"
-            )
-        region_id = _non_empty_string(
-            region.get("region_id"),
-            f"{field}.rapidwright_pressure.regions[{index}].region_id",
-        )
-        if region_id not in route_pressure_region_ids:
-            raise RapidWrightMappingError(
-                f"{field}.rapidwright_pressure.regions[{index}].region_id "
-                "does not reference global summary"
-            )
-        _non_negative_int(
-            region.get("path_group_pips_inside_region"),
-            f"{field}.rapidwright_pressure.regions[{index}].path_group_pips_inside_region",
-        )
-        fraction = _finite_number(
-            region.get("fraction_worst_path_pips_inside"),
-            f"{field}.rapidwright_pressure.regions[{index}].fraction_worst_path_pips_inside",
-        )
-        if fraction < 0.0 or fraction > 1.0:
-            raise RapidWrightMappingError(
-                f"{field}.rapidwright_pressure.regions[{index}].fraction_worst_path_pips_inside "
-                "must be in [0, 1]"
-            )
 
 
 def _validate_bbox(value: Any, field: str) -> None:
@@ -2769,13 +2666,6 @@ def _validated_worker_runtime_limits(**limits: int) -> dict[str, int]:
         "rw_max_emitted_hot_nets_per_group": "rw_max_emitted_hot_nets_per_group",
         "rw_max_hot_net_sink_pins": "rw_max_hot_net_sink_pins",
         "rw_fanout_diagnostic_emit_limit": "rw_fanout_diagnostic_emit_limit",
-        "rw_route_pressure_window_width_tiles": (
-            "rw_route_pressure_window_width_tiles"
-        ),
-        "rw_route_pressure_window_height_tiles": (
-            "rw_route_pressure_window_height_tiles"
-        ),
-        "rw_max_route_pressure_regions": "rw_max_route_pressure_regions",
         "rw_max_overlap_regions_per_group": "rw_max_overlap_regions_per_group",
         "rw_clb_headroom_expansion_tiles": "rw_clb_headroom_expansion_tiles",
     }

@@ -361,12 +361,7 @@ def _project_fanout(value: Any) -> dict[str, Any]:
 
 def _project_congestion_and_pressure_overlap(value: Any) -> dict[str, Any]:
     overlap = mapping_or_empty(value)
-    return {
-        "vivado": _project_vivado_overlap(overlap.get("vivado")),
-        "rapidwright_pressure": _project_rapidwright_overlap(
-            overlap.get("rapidwright_pressure")
-        ),
-    }
+    return {"vivado": _project_vivado_overlap(overlap.get("vivado"))}
 
 
 def _project_vivado_overlap(value: Any) -> dict[str, Any]:

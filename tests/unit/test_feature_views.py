@@ -404,7 +404,6 @@ class FeatureViewModuleTests(unittest.TestCase):
                 "shared_emit_through_object_count": 1,
                 "shared_match_anchor_resource_count": 1,
                 "shared_vivado_congestion_area_count": 2,
-                "shared_rapidwright_pressure_region_count": 1,
                 "shared_net_count": 3,
             },
         )
@@ -546,7 +545,6 @@ def _two_group_snapshot_with_relationship() -> dict:
                     },
                     "shared_physical_regions": {
                         "vivado_congestion_area_ids": ["area_0", "area_1"],
-                        "rapidwright_pressure_region_ids": ["rw_pressure_0"],
                     },
                 }
             ],

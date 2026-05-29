@@ -4,8 +4,8 @@ import unittest
 
 from fpl26_agent.features.rapidwright_mapping import (
     RapidWrightMappingError,
-    apply_rapidwright_enrichment_to_snapshot,
     validate_rapidwright_enrichment_report,
+    validate_route_pressure_features_report,
 )
 from tests.evidence_fixtures import candidate_path_group_snapshot
 from tests.unit.test_rapidwright_route_branch_evaluation_limits import (
@@ -15,9 +15,11 @@ from tests.unit.test_rapidwright_route_branch_evaluation_limits import (
 
 
 class RapidWrightRoutePressureCacheTests(unittest.TestCase):
-    def test_validator_accepts_cached_full_design_route_pressure(self) -> None:
+    def test_normal_enrichment_validator_does_not_require_route_pressure(self) -> None:
         snapshot = candidate_path_group_snapshot()
-        report = _cached_route_pressure_report(snapshot)
+        report = _enrichment_report(snapshot)
+        report.pop("rapidwright_routing_pressure_summary", None)
+        report.pop("route_pressure_diagnostics", None)
 
         validate_rapidwright_enrichment_report(
             report,
@@ -25,86 +27,73 @@ class RapidWrightRoutePressureCacheTests(unittest.TestCase):
             candidate_path_group_snapshot=snapshot,
         )
 
-    def test_apply_enrichment_exposes_route_pressure_cache_context(self) -> None:
-        snapshot = candidate_path_group_snapshot()
-        report = _cached_route_pressure_report(snapshot)
+    def test_standalone_route_pressure_validator_accepts_cached_response(self) -> None:
+        report = _route_pressure_features_report(cache_status="hit")
 
-        applied = apply_rapidwright_enrichment_to_snapshot(snapshot, report)
+        validate_route_pressure_features_report(report, checkpoint=_checkpoint())
 
-        group = applied["candidate_path_groups"][0]
-        context = group["evidence_limits"]["route_pressure_context"]
-        self.assertEqual(context["scope"], "full_routed_dcp")
-        self.assertEqual(context["cache_status"], "hit")
-        self.assertTrue(context["cache_reused"])
-        pressure = group["congestion_and_pressure_overlap"]["rapidwright_pressure"]
-        self.assertEqual(pressure["route_pressure_cache_status"], "hit")
-        self.assertTrue(pressure["route_pressure_cache_reused"])
+    def test_standalone_route_pressure_validator_accepts_path_group_region_response(self) -> None:
+        report = _route_pressure_features_report(cache_status="computed")
+        summary = report["rapidwright_routing_pressure_summary"]
+        for payload in (report, summary, report["route_pressure_diagnostics"]):
+            payload["scope"] = "path_group_region"
+            payload["route_pressure_mode"] = "path_group_region"
+            payload["group_id"] = "PG_AUTO_0"
+            payload["expansion_tiles"] = 12
+            payload["region_bbox_tiles"] = {
+                "xmin": 10,
+                "xmax": 20,
+                "ymin": 30,
+                "ymax": 40,
+            }
+            payload["expanded_bbox_tiles"] = {
+                "xmin": 0,
+                "xmax": 32,
+                "ymin": 18,
+                "ymax": 52,
+            }
+        summary["cache_key"]["route_pressure_mode"] = "path_group_region"
+        report["route_pressure_diagnostics"]["cache_key"]["route_pressure_mode"] = (
+            "path_group_region"
+        )
 
-    def test_validator_rejects_overlap_cache_status_mismatch(self) -> None:
-        snapshot = candidate_path_group_snapshot()
-        report = _cached_route_pressure_report(snapshot)
-        report["candidate_groups"][0]["congestion_and_pressure_overlap"][
-            "rapidwright_pressure"
-        ]["route_pressure_cache_status"] = "computed"
+        validate_route_pressure_features_report(report, checkpoint=_checkpoint())
 
-        with self.assertRaisesRegex(RapidWrightMappingError, "global mismatch"):
-            validate_rapidwright_enrichment_report(
-                report,
-                checkpoint=_checkpoint(),
-                candidate_path_group_snapshot=snapshot,
-            )
+    def test_standalone_route_pressure_validator_rejects_uncomputed_response(self) -> None:
+        report = _route_pressure_features_report(cache_status="hit")
+        summary = report["rapidwright_routing_pressure_summary"]
+        summary["computed"] = False
+        summary["status"] = "unavailable"
+        summary["reason"] = "unit_test_unavailable"
+        summary["cache_status"] = "computed"
+        summary["cache_lookup_status"] = "miss"
+        summary["cache_reused"] = False
+        diagnostics = report["route_pressure_diagnostics"]
+        diagnostics["status"] = summary["status"]
+        diagnostics["cache_status"] = summary["cache_status"]
+        diagnostics["cache_lookup_status"] = summary["cache_lookup_status"]
+        diagnostics["cache_reused"] = summary["cache_reused"]
 
-    def test_validator_rejects_inconsistent_cache_hit_metadata(self) -> None:
-        snapshot = candidate_path_group_snapshot()
-        report = _cached_route_pressure_report(snapshot)
+        with self.assertRaisesRegex(RapidWrightMappingError, "computed must be true"):
+            validate_route_pressure_features_report(report, checkpoint=_checkpoint())
+
+    def test_standalone_route_pressure_validator_rejects_inconsistent_cache_hit_metadata(self) -> None:
+        report = _route_pressure_features_report(cache_status="hit")
         report["rapidwright_routing_pressure_summary"]["cache_reused"] = False
 
         with self.assertRaisesRegex(RapidWrightMappingError, "cache hit metadata"):
-            validate_rapidwright_enrichment_report(
-                report,
-                checkpoint=_checkpoint(),
-                candidate_path_group_snapshot=snapshot,
-            )
+            validate_route_pressure_features_report(report, checkpoint=_checkpoint())
 
 
-def _cached_route_pressure_report(snapshot: dict) -> dict:
-    report = _enrichment_report(snapshot)
-    summary = _route_pressure_summary(cache_status="hit")
-    report["rapidwright_routing_pressure_summary"] = summary
-    report["route_pressure_diagnostics"] = _route_pressure_diagnostics(summary)
-    report["summary"].update(
-        {
-            "rapidwright_route_pressure_computed": True,
-            "rapidwright_route_pressure_cache_status": "hit",
-            "rapidwright_route_pressure_cache_lookup_status": "hit",
-            "rapidwright_route_pressure_scope": "full_routed_dcp",
-            "rapidwright_route_pressure_status": "cache_reused",
-            "rapidwright_route_pressure_computed_count": 0,
-            "rapidwright_route_pressure_cache_hit_count": 1,
-            "rapidwright_route_pressure_cache_miss_count": 0,
-            "rapidwright_pressure_region_count": 1,
-            "groups_with_rapidwright_pressure_overlap": 1,
-        }
-    )
-    report["candidate_groups"][0]["congestion_and_pressure_overlap"][
-        "rapidwright_pressure"
-    ] = {
-        "source": "overlap with RapidWright pressure windows",
-        "computed": True,
-        "scope": "full_routed_dcp",
-        "route_pressure_mode": "full_design",
-        "route_pressure_cache_status": "hit",
-        "route_pressure_cache_lookup_status": "hit",
-        "route_pressure_cache_reused": True,
-        "regions": [
-            {
-                "region_id": "rw_pressure_0",
-                "path_group_pips_inside_region": 0,
-                "fraction_worst_path_pips_inside": 0.0,
-            }
-        ],
+def _route_pressure_features_report(*, cache_status: str) -> dict:
+    summary = _route_pressure_summary(cache_status=cache_status)
+    return {
+        "schema_version": "rapidwright_route_pressure_features_v1",
+        "source": "routed_dcp",
+        "checkpoint_identity": _checkpoint(),
+        "rapidwright_routing_pressure_summary": summary,
+        "route_pressure_diagnostics": _route_pressure_diagnostics(summary),
     }
-    return report
 
 
 def _route_pressure_summary(*, cache_status: str) -> dict:

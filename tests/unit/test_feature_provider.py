@@ -589,7 +589,6 @@ def _two_group_snapshot_object():
                         },
                         "shared_physical_regions": {
                             "vivado_congestion_area_ids": ["area_0"],
-                            "rapidwright_pressure_region_ids": ["rw_pressure_0"],
                         },
                     }
                 ],

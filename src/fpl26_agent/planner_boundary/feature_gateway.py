@@ -11,6 +11,7 @@ from fpl26_agent.planner_boundary.requests import (
     GetOverlapFeatures,
     GetOverlapSummary,
     GetPathGroupFeatures,
+    GetRoutePressureFeatures,
     GetRuntimeScope,
     ListPathGroups,
     PlannerBoundaryRequest,
@@ -21,6 +22,14 @@ from fpl26_agent.planner_boundary.responses import PlannerBoundaryResponse
 
 class FeatureProviderProtocol(Protocol):
     def get_global_features(self) -> Mapping[str, Any]: ...
+    def get_route_pressure_features(
+        self,
+        *,
+        group_id: str | None = None,
+        expansion_tiles: int = 20,
+        window_size_tiles: tuple[int, int] | None = None,
+        max_regions: int | None = None,
+    ) -> Mapping[str, Any]: ...
     def get_group_index(self) -> Mapping[str, Any]: ...
     def get_group_features(self, group_id: str) -> Mapping[str, Any]: ...
     def get_most_critical_group_features(self) -> Mapping[str, Any] | None: ...
@@ -50,6 +59,13 @@ class FeatureGateway:
     def handle(self, request: PlannerBoundaryRequest) -> PlannerBoundaryResponse:
         if isinstance(request, GetGlobalFeatures):
             return self.get_global_features()
+        if isinstance(request, GetRoutePressureFeatures):
+            return self.get_route_pressure_features(
+                group_id=request.group_id,
+                expansion_tiles=request.expansion_tiles,
+                window_size_tiles=request.window_size_tiles,
+                max_regions=request.max_regions,
+            )
         if isinstance(request, ListPathGroups):
             return self.list_path_groups()
         if isinstance(request, GetMostCriticalGroupFeatures):
@@ -78,6 +94,34 @@ class FeatureGateway:
             request_kind=GetGlobalFeatures.kind,
             payload=self.provider.get_global_features(),
             evidence_refs=("feature:global",),
+        )
+
+    def get_route_pressure_features(
+        self,
+        *,
+        group_id: str | None = None,
+        expansion_tiles: int = 20,
+        window_size_tiles: tuple[int, int] | None = None,
+        max_regions: int | None = None,
+    ) -> PlannerBoundaryResponse:
+        if group_id is not None:
+            invalid = self._unknown_group_response(
+                request_kind=GetRoutePressureFeatures.kind,
+                group_ids=(group_id,),
+                field="group_id",
+            )
+            if invalid is not None:
+                return invalid
+        return self._success(
+            kind="route_pressure_features",
+            request_kind=GetRoutePressureFeatures.kind,
+            payload=self.provider.get_route_pressure_features(
+                group_id=group_id,
+                expansion_tiles=expansion_tiles,
+                window_size_tiles=window_size_tiles,
+                max_regions=max_regions,
+            ),
+            evidence_refs=("feature:route_pressure",),
         )
 
     def list_path_groups(self) -> PlannerBoundaryResponse:

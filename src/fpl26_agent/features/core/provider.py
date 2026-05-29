@@ -46,6 +46,12 @@ from fpl26_agent.features.views.runtime_scope_view import (
     RUNTIME_SCOPE_VIEW_SCHEMA_VERSION,
     build_runtime_scope_view,
 )
+from fpl26_agent.features.rapidwright_mapping import (
+    RAPIDWRIGHT_ROUTE_PRESSURE_FEATURES_SCHEMA,
+    RW_MAX_ROUTE_PRESSURE_REGIONS_DEFAULT,
+    RW_ROUTE_PRESSURE_WINDOW_HEIGHT_TILES_DEFAULT,
+    RW_ROUTE_PRESSURE_WINDOW_WIDTH_TILES_DEFAULT,
+)
 
 if TYPE_CHECKING:
     from fpl26_agent.features.extraction import (
@@ -160,6 +166,77 @@ class FeatureProvider:
             dependency_values=(result.feature_snapshot.global_context,),
             compute=lambda: build_global_feature_view(result.feature_snapshot),
         )
+
+    def get_route_pressure_features(
+        self,
+        *,
+        group_id: str | None = None,
+        expansion_tiles: int = 20,
+        window_size_tiles: tuple[int, int] | None = None,
+        max_regions: int | None = None,
+    ) -> Mapping[str, Any]:
+        width, height, region_limit = _route_pressure_request_limits(
+            self.config,
+            window_size_tiles=window_size_tiles,
+            max_regions=max_regions,
+        )
+        checkpoint = _coerce_checkpoint_identity(self.checkpoint_identity)
+        scope = self._route_pressure_scope_for_group(
+            group_id,
+            expansion_tiles=expansion_tiles,
+        )
+
+        def compute() -> Mapping[str, Any]:
+            response = self.rw_worker.compute_route_pressure_features(
+                checkpoint=checkpoint,
+                rw_route_pressure_window_width_tiles=width,
+                rw_route_pressure_window_height_tiles=height,
+                rw_max_route_pressure_regions=region_limit,
+                scope=scope,
+            )
+            return dict(response.result)
+
+        mode = "full_design" if scope is None else "path_group_region"
+        return self._cached_view(
+            stage="route_pressure_features",
+            schema_version=RAPIDWRIGHT_ROUTE_PRESSURE_FEATURES_SCHEMA,
+            config={
+                "mode": mode,
+                "group_id": group_id,
+                "scope": scope,
+                "expansion_tiles": expansion_tiles,
+                "window_size_tiles": (width, height),
+                "max_regions": region_limit,
+            },
+            dependency_values=(checkpoint.to_dict(),),
+            compute=compute,
+        )
+
+    def _route_pressure_scope_for_group(
+        self,
+        group_id: str | None,
+        *,
+        expansion_tiles: int,
+    ) -> Mapping[str, Any] | None:
+        if group_id is None:
+            return None
+        if not isinstance(expansion_tiles, int) or isinstance(expansion_tiles, bool):
+            raise ValueError("expansion_tiles must be an integer")
+        if expansion_tiles < 0:
+            raise ValueError("expansion_tiles must be non-negative")
+        result = self.get_full_production_result()
+        snapshot = result.feature_snapshot.candidate_path_group_snapshot
+        group = _candidate_group_by_id(snapshot, group_id)
+        geometry = group.get("geometry")
+        if not isinstance(geometry, Mapping):
+            raise ValueError(f"{group_id}.geometry missing")
+        bbox = _bbox_tiles(geometry.get("cell_bbox_tiles"), f"{group_id}.geometry.cell_bbox_tiles")
+        return {
+            "mode": "path_group_region",
+            "group_id": group_id,
+            "bbox_tiles": bbox,
+            "expansion_tiles": int(expansion_tiles),
+        }
 
     def get_group_index(self) -> Mapping[str, Any]:
         result = self.get_full_production_result()
@@ -424,3 +501,118 @@ def _artifacts_with_overlay(
         overlay_snapshot.to_dict()
     )
     return overlay_artifacts
+
+
+def _route_pressure_request_limits(
+    config: Any,
+    *,
+    window_size_tiles: tuple[int, int] | None,
+    max_regions: int | None,
+) -> tuple[int, int, int]:
+    if window_size_tiles is not None:
+        width, height = window_size_tiles
+    else:
+        width = _config_int(
+            config,
+            "rw_route_pressure_window_width_tiles",
+            default=RW_ROUTE_PRESSURE_WINDOW_WIDTH_TILES_DEFAULT,
+        )
+        height = _config_int(
+            config,
+            "rw_route_pressure_window_height_tiles",
+            default=RW_ROUTE_PRESSURE_WINDOW_HEIGHT_TILES_DEFAULT,
+        )
+    region_limit = (
+        int(max_regions)
+        if max_regions is not None
+        else _config_int(
+            config,
+            "rw_max_route_pressure_regions",
+            default=RW_MAX_ROUTE_PRESSURE_REGIONS_DEFAULT,
+        )
+    )
+    if width < 1 or height < 1 or region_limit < 1:
+        raise ValueError("route pressure limits must be positive")
+    return int(width), int(height), int(region_limit)
+
+
+def _candidate_group_by_id(
+    candidate_path_group_snapshot: Mapping[str, Any],
+    group_id: str,
+) -> Mapping[str, Any]:
+    groups = candidate_path_group_snapshot.get("candidate_path_groups")
+    if not isinstance(groups, Sequence) or isinstance(groups, (str, bytes, bytearray)):
+        raise ValueError("candidate_path_group_snapshot.candidate_path_groups missing")
+    for group in groups:
+        if isinstance(group, Mapping) and group.get("candidate_group_id") == group_id:
+            return group
+    raise ValueError(f"unknown candidate group id {group_id!r}")
+
+
+def _bbox_tiles(value: Any, field: str) -> dict[str, int]:
+    if not isinstance(value, Mapping):
+        raise ValueError(f"{field} must be an object")
+    bbox: dict[str, int] = {}
+    for key in ("xmin", "xmax", "ymin", "ymax"):
+        item = value.get(key)
+        if not isinstance(item, int) or isinstance(item, bool) or item < 0:
+            raise ValueError(f"{field}.{key} must be a non-negative integer")
+        bbox[key] = int(item)
+    if bbox["xmax"] < bbox["xmin"] or bbox["ymax"] < bbox["ymin"]:
+        raise ValueError(f"{field} bounds are inverted")
+    return bbox
+
+
+def _config_int(config: Any, name: str, *, default: int) -> int:
+    if config is None:
+        return int(default)
+    value: Any
+    if hasattr(config, name):
+        value = getattr(config, name)
+    elif isinstance(config, Mapping):
+        value = config.get(name, default)
+        if name in {
+            "rw_route_pressure_window_width_tiles",
+            "rw_route_pressure_window_height_tiles",
+            "rw_max_route_pressure_regions",
+        }:
+            pressure = config.get("rapidwright_route_pressure")
+            if isinstance(pressure, Mapping):
+                if name == "rw_max_route_pressure_regions":
+                    value = pressure.get("max_route_pressure_regions", value)
+                else:
+                    window = pressure.get("window_size_tiles")
+                    if (
+                        isinstance(window, Sequence)
+                        and not isinstance(window, (str, bytes, bytearray))
+                        and len(window) == 2
+                    ):
+                        value = window[
+                            0
+                            if name == "rw_route_pressure_window_width_tiles"
+                            else 1
+                        ]
+    else:
+        value = default
+    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
+        return int(default)
+    return int(value)
+
+
+def _coerce_checkpoint_identity(value: Any) -> Any:
+    from fpl26_agent.types import CheckpointIdentity
+
+    if isinstance(value, CheckpointIdentity):
+        return value
+    if not isinstance(value, Mapping):
+        raise FeatureProviderCacheError("checkpoint_identity must be structured")
+    path = value.get("path")
+    byte_count = value.get("byte_count")
+    sha256 = value.get("sha256")
+    if not isinstance(path, (str, Path)) or not path:
+        raise FeatureProviderCacheError("checkpoint_identity.path missing")
+    if not isinstance(byte_count, int) or isinstance(byte_count, bool) or byte_count < 0:
+        raise FeatureProviderCacheError("checkpoint_identity.byte_count invalid")
+    if not isinstance(sha256, str) or not sha256:
+        raise FeatureProviderCacheError("checkpoint_identity.sha256 missing")
+    return CheckpointIdentity(path=Path(path), byte_count=byte_count, sha256=sha256)

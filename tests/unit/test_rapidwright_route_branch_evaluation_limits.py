@@ -340,17 +340,7 @@ def _enrichment_report(snapshot: dict) -> dict[str, object]:
             "total_sink_scan_skipped_hot_nets": 0,
             "total_sink_scan_unavailable_hot_nets": 0,
             "total_fanout_diagnostics_omitted_by_cap": 0,
-            "rapidwright_route_pressure_computed": False,
-            "rapidwright_route_pressure_cache_status": "computed",
-            "rapidwright_route_pressure_cache_lookup_status": "miss",
-            "rapidwright_route_pressure_scope": "full_routed_dcp",
-            "rapidwright_route_pressure_status": "unavailable",
-            "rapidwright_route_pressure_computed_count": 1,
-            "rapidwright_route_pressure_cache_hit_count": 0,
-            "rapidwright_route_pressure_cache_miss_count": 1,
-            "rapidwright_pressure_region_count": 0,
             "groups_with_vivado_congestion_overlap": 0,
-            "groups_with_rapidwright_pressure_overlap": 0,
         },
     }
 
