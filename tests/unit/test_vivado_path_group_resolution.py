@@ -175,8 +175,8 @@ def test_generated_tcl_resolution_proc_uses_only_cheap_object_resolution() -> No
         "fpl26_resolve_generated_path_group_tcl",
     )
 
-    assert "fpl26_feature_resolve_pin_list" in body
-    assert "fpl26_feature_resolve_exact_emit_through_object" in body
+    assert "fpl26_feature_resolve_generated_path_group_pin_list_cached" in body
+    assert "fpl26_feature_resolve_generated_path_group_through_cached" in body
     assert "group_path" not in body
     assert "set_false_path" not in body
     assert "report_timing -group" not in body

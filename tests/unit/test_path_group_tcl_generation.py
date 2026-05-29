@@ -201,6 +201,59 @@ def test_export_serialization_is_json_compatible_and_stable() -> None:
     )
 
 
+def test_export_allows_shared_boundary_pins_and_through_objects_across_groups() -> None:
+    export = render_generated_path_groups_tcl(
+        _artifact(
+            [
+                _cluster_group(
+                    name="PG_AUTO_0",
+                    rank=1,
+                    from_set=("top/shared_src/Q",),
+                    to_set=("top/dst1/D",),
+                    emit_name="top/shared_net",
+                    covered_paths=[
+                        _covered_path(
+                            1,
+                            start="top/shared_src/Q",
+                            end="top/dst1/D",
+                        )
+                    ],
+                ),
+                _cluster_group(
+                    name="PG_AUTO_1",
+                    rank=2,
+                    from_set=("top/shared_src/Q",),
+                    to_set=("top/dst2/D",),
+                    emit_name="top/shared_net",
+                    covered_paths=[
+                        _covered_path(
+                            2,
+                            start="top/shared_src/Q",
+                            end="top/dst2/D",
+                        )
+                    ],
+                ),
+            ]
+        )
+    )
+
+    payload = export.to_dict()
+
+    assert payload["group_count"] == 2
+    assert [group["group_name"] for group in payload["groups"]] == [
+        "PG_AUTO_0",
+        "PG_AUTO_1",
+    ]
+    assert [group["from_set"] for group in payload["groups"]] == [
+        ["top/shared_src/Q"],
+        ["top/shared_src/Q"],
+    ]
+    assert [
+        group["emit_through"]["object_name"]
+        for group in payload["groups"]
+    ] == ["top/shared_net", "top/shared_net"]
+
+
 def _artifact(groups: list[dict[str, object]]) -> dict[str, object]:
     return {
         "schema_version": "path_group_object_fallback_clustering_v1",

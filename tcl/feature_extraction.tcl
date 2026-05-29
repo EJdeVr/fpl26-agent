@@ -666,6 +666,81 @@ proc fpl26_feature_resolve_exact_emit_through_object {object_kind object_name} {
     return $exact_matches
 }
 
+proc fpl26_feature_resolve_generated_path_group_pin_cached {cache_var role pin_name} {
+    upvar 1 $cache_var cache
+    if {[info exists cache($pin_name)]} {
+        return [lindex $cache($pin_name) 0]
+    }
+    set resolved [fpl26_feature_resolve_pin $role $pin_name]
+    set cache($pin_name) [list $resolved]
+    return $resolved
+}
+
+proc fpl26_feature_prewarm_generated_path_group_pin_cache {cache_var role pin_names} {
+    upvar 1 $cache_var cache
+    set missing_names {}
+    set lookup_names {}
+    foreach pin_name $pin_names {
+        if {[info exists cache($pin_name)]} {
+            continue
+        }
+        lappend missing_names $pin_name
+        lappend lookup_names [fpl26_feature_glob_escape $pin_name]
+    }
+    if {[llength $missing_names] < 1} {
+        return
+    }
+    array set batch_matches {}
+    foreach pin_name $missing_names {
+        set batch_matches($pin_name) {}
+    }
+    foreach pin [get_pins -quiet $lookup_names] {
+        set resolved_name [get_property NAME $pin]
+        if {[info exists batch_matches($resolved_name)]} {
+            lappend batch_matches($resolved_name) $pin
+        }
+    }
+    foreach pin_name $missing_names {
+        set matches $batch_matches($pin_name)
+        if {[llength $matches] == 1} {
+            set cache($pin_name) [list [lindex $matches 0]]
+        } else {
+            set cache($pin_name) [list [fpl26_feature_resolve_pin $role $pin_name]]
+        }
+    }
+}
+
+proc fpl26_feature_resolve_generated_path_group_pin_list_cached {cache_var role pin_names require_non_empty} {
+    upvar 1 $cache_var cache
+    if {$require_non_empty && [llength $pin_names] < 1} {
+        error "$role must contain at least one pin"
+    }
+    set resolved {}
+    set seen_names {}
+    foreach pin_name $pin_names {
+        if {[lsearch -exact $seen_names $pin_name] >= 0} {
+            error "$role contains duplicate pin '$pin_name'"
+        }
+        lappend seen_names $pin_name
+    }
+    fpl26_feature_prewarm_generated_path_group_pin_cache cache $role $seen_names
+    foreach pin_name $pin_names {
+        lappend resolved [fpl26_feature_resolve_generated_path_group_pin_cached cache $role $pin_name]
+    }
+    return $resolved
+}
+
+proc fpl26_feature_resolve_generated_path_group_through_cached {cache_var object_kind object_name} {
+    upvar 1 $cache_var cache
+    set cache_key [list $object_kind $object_name]
+    if {[info exists cache($cache_key)]} {
+        return [lindex $cache($cache_key) 0]
+    }
+    set exact_objects [fpl26_feature_resolve_exact_emit_through_object $object_kind $object_name]
+    set cache($cache_key) [list $exact_objects]
+    return $exact_objects
+}
+
 proc fpl26_resolve_path_group_emit_through_objects {requests} {
     set step validate_inputs
     if {[catch {
@@ -760,6 +835,8 @@ proc fpl26_resolve_generated_path_group_tcl {max_group_width groups} {
         set ok_count 0
         set failed_count 0
         set seen_predicates {}
+        array set generated_path_group_pin_cache {}
+        array set generated_path_group_through_cache {}
 
         foreach group $groups {
             set status ok
@@ -866,13 +943,13 @@ proc fpl26_resolve_generated_path_group_tcl {max_group_width groups} {
                 }
                 lappend seen_predicates $predicate_key
 
-                set from_objects [fpl26_feature_resolve_pin_list generated_path_group_from $from_names 1]
-                set to_objects [fpl26_feature_resolve_pin_list generated_path_group_to $to_names 1]
+                set from_objects [fpl26_feature_resolve_generated_path_group_pin_list_cached generated_path_group_pin_cache generated_path_group_from $from_names 1]
+                set to_objects [fpl26_feature_resolve_generated_path_group_pin_list_cached generated_path_group_pin_cache generated_path_group_to $to_names 1]
                 set from_count [llength $from_objects]
                 set to_count [llength $to_objects]
 
                 if {$group_kind ne "exact_seed_boundary"} {
-                    set through_objects [fpl26_feature_resolve_exact_emit_through_object $through_kind $through_name]
+                    set through_objects [fpl26_feature_resolve_generated_path_group_through_cached generated_path_group_through_cache $through_kind $through_name]
                     set through_count [llength $through_objects]
                     if {$through_count != 1} {
                         error [format "through object exact resolution count was %d for '%s'" $through_count $through_name]
