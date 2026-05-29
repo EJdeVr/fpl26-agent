@@ -100,6 +100,21 @@ class BenchmarkManifestTests(unittest.TestCase):
         self.assertEqual(scenario.max_iterations, 1)
         self.assertEqual(scenario.actions[0]["action_id"], "physopt.runtime")
 
+    def test_manifest_rejects_non_loop_runtime(self) -> None:
+        manifest = {
+            "scenarios": [
+                {
+                    "id": "old_runtime",
+                    "runtime": "compat",
+                    "planner": "null",
+                    "max_iterations": 1,
+                }
+            ]
+        }
+
+        with self.assertRaisesRegex(ValueError, "runtime must be 'loop'"):
+            scenario_specs_from_inputs(_args(), manifest)
+
     def test_cli_feature_extraction_scenario_is_measure_only(self) -> None:
         scenario = scenario_specs_from_inputs(
             _args(scenarios=FEATURE_EXTRACTION_SCENARIO),

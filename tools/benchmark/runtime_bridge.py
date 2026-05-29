@@ -35,14 +35,8 @@ from fpl26_agent.planning import (
     ScriptedPlanner,
 )
 from fpl26_agent.runtime.context import RunContext, RunIdentity
-from fpl26_agent.runtime.compat import (
-    BenchmarkRunRequest,
-    NO_EXECUTABLE_ACTION,
-    RunSummary,
-    catalog_mode_for_action,
-    run_compatible_control_loop,
-)
-from fpl26_agent.runtime.loop import MEASURE_ONLY, run_optimizer_loop
+from fpl26_agent.runtime.results import RuntimeRunResult as RunSummary
+from fpl26_agent.runtime.loop import MEASURE_ONLY, PLANNER_NO_ACTION, run_optimizer_loop
 from fpl26_agent.resources import ResourcePlan, resolve_resource_plan
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
@@ -584,7 +578,7 @@ def run_one_scenario(
     rw_counter: CountingRwWorker | None = None
     active_config = None
     resource_plan: ResourcePlan | None = None
-    compatibility_action_id = scenario_spec.action_id
+    selected_action_id = scenario_spec.action_id
     planner_decision: PlannerDecision | None = None
     planner_traces: tuple[dict[str, Any], ...] = ()
     boundary_request_trace: tuple[dict[str, Any], ...] = ()
@@ -615,7 +609,7 @@ def run_one_scenario(
         failure_stage = "action_registry_validation"
         validate_scenario_actions(scenario_spec, action_registry)
         failure_stage = "planner_decision"
-        planner_decision, compatibility_action_id, planner_traces = choose_compatibility_planner_decision(
+        planner_decision, selected_action_id, planner_traces = choose_planner_decision(
             scenario_spec,
             benchmark_id=benchmark_id,
             action_registry=action_registry,
@@ -641,10 +635,10 @@ def run_one_scenario(
                 "planner": scenario_spec.planner,
                 "decision": None if planner_decision is None else planner_decision.to_json_dict(),
                 "runtime": scenario_spec.runtime,
-                "compatibility_action_filter": compatibility_action_id,
+                "selected_action_id": selected_action_id,
                 "selected_action_spec": selected_action_spec_summary(
                     action_registry,
-                    compatibility_action_id,
+                    selected_action_id,
                 ),
                 "available_action_count": len(action_registry.all_specs()),
                 "planner_trace": list(planner_traces),
@@ -655,31 +649,6 @@ def run_one_scenario(
         )
         if planner_decision is not None and planner_decision.kind == "invalid":
             raise ValueError(f"Planner returned invalid decision: {planner_decision.reason}")
-        if (
-            planner_decision is not None
-            and planner_decision.kind == "stop"
-            and scenario_spec.runtime == "compat"
-        ):
-            return run_dry_scenario(
-                dcp_path=dcp_path,
-                benchmark_id=benchmark_id,
-                scenario_spec=scenario_spec,
-                started=started,
-                run_id=run_id,
-                paths=paths,
-                timeline=timeline,
-                dry_run=dry_run,
-                planner_traces=planner_traces,
-                selected_action_spec=selected_action_spec_summary(
-                    action_registry,
-                    compatibility_action_id,
-                ),
-                dcp_retention=dcp_retention,
-                diagnostics_policy=diagnostics_policy,
-                stop_reason=planner_decision.reason,
-                warnings=("planner_stopped_before_tool_execution",),
-                event_type="planner.stop",
-            )
         if dry_run:
             return run_dry_scenario(
                 dcp_path=dcp_path,
@@ -693,7 +662,7 @@ def run_one_scenario(
                 planner_traces=planner_traces,
                 selected_action_spec=selected_action_spec_summary(
                     action_registry,
-                    compatibility_action_id,
+                    selected_action_id,
                 ),
                 dcp_retention=dcp_retention,
                 diagnostics_policy=diagnostics_policy,
@@ -712,7 +681,7 @@ def run_one_scenario(
                 active_config,
                 vivado=replace(active_config.vivado, command_timeout_sec=command_timeout_sec),
             )
-        if compatibility_action_id is not None and not strict_policy:
+        if selected_action_id is not None and not strict_policy:
             active_config = relax_policy_for_forced_scenario(active_config)
         resource_plan = resolve_resource_plan(active_config)
         timeline.event(
@@ -724,7 +693,7 @@ def run_one_scenario(
                 "resources": resource_plan.to_dict(),
                 "feature_extraction": active_config.feature_extraction.to_dict(),
                 "policy": active_config.policy.to_dict(),
-                "policy_relaxed_for_forced_scenario": compatibility_action_id is not None and not strict_policy,
+                "policy_relaxed_for_forced_scenario": selected_action_id is not None and not strict_policy,
                 "vivado": {
                     "executable": active_config.vivado.executable,
                     "startup_timeout_sec": active_config.vivado.startup_timeout_sec,
@@ -742,7 +711,7 @@ def run_one_scenario(
                 },
             },
         )
-        failure_stage = "prepare_compatible_request"
+        failure_stage = "prepare_runtime_loop"
         timeline.event(
             "scenario.catalog",
             details={
@@ -750,18 +719,14 @@ def run_one_scenario(
                 "controller": scenario_spec.controller,
                 "controller_scenario": (
                     scenario_spec.controller
-                    or compatibility_action_id
+                    or selected_action_id
                     or POLICY_SCENARIO
                 ),
                 "planner": scenario_spec.planner,
-                "action_id": compatibility_action_id,
+                "action_id": selected_action_id,
                 "runtime": scenario_spec.runtime,
-                "catalog_mode": catalog_mode_for_action(compatibility_action_id),
-                "action_catalog": (
-                    "resolved_by_runtime_loop"
-                    if scenario_spec.runtime == "loop"
-                    else "resolved_by_runtime_compat"
-                ),
+                "catalog_mode": catalog_mode_for_action(selected_action_id),
+                "action_catalog": "resolved_by_runtime_loop",
             },
         )
         failure_stage = "run_control_loop"
@@ -813,59 +778,40 @@ def run_one_scenario(
             )
 
         loop_started = time.perf_counter()
-        if scenario_spec.runtime == "loop":
-            timeline.event("runtime.loop.start")
-            runtime_planner = runtime_planner_for_scenario(
-                scenario_spec,
-                action_registry=action_registry,
-            )
-            context = RunContext.from_config(
-                identity=RunIdentity(
-                    run_id=f"{run_id}_{safe_scenario}",
-                    benchmark_id=benchmark_id,
-                    scenario_id=scenario,
-                ),
-                config=active_config,
-                input_dcp=dcp_path,
-                official_output=paths.official_output,
-                max_iterations=max_iterations,
-                resource_plan=resource_plan,
-                vivado_session=vivado_factory(),
-                rw_worker=rw_factory(),
-                action_registry=action_registry,
-                planner=runtime_planner,
-                diagnostics_policy=diagnostics_policy,
-                worker_home=paths.worker_home,
-                preserved_candidate_root=(
-                    paths.preserved_candidate_root
-                    if dcp_retention.save_scratch_dcps
-                    else None
-                ),
-            )
-            result = run_optimizer_loop(
-                context,
-                candidate_store_factory=store_factory,
-            )
-            boundary_request_trace = boundary_trace_from_planner(runtime_planner)
-            runtime_end_event = "runtime.loop.end"
-        else:
-            timeline.event("runtime.compat.start")
-            request = BenchmarkRunRequest(
-                input_dcp=dcp_path,
-                output_dcp=paths.official_output,
-                config=active_config,
+        timeline.event("runtime.loop.start")
+        runtime_planner = runtime_planner_for_scenario(
+            scenario_spec,
+            action_registry=action_registry,
+        )
+        context = RunContext.from_config(
+            identity=RunIdentity(
                 run_id=f"{run_id}_{safe_scenario}",
                 benchmark_id=benchmark_id,
                 scenario_id=scenario,
-                action_id=compatibility_action_id,
-                max_iterations=max_iterations,
-                vivado_session_factory=vivado_factory,
-                rw_worker_factory=rw_factory,
-                candidate_store_factory=store_factory,
-                diagnostics_policy=diagnostics_policy,
-            )
-            result = run_compatible_control_loop(request)
-            runtime_end_event = "runtime.compat.end"
+            ),
+            config=active_config,
+            input_dcp=dcp_path,
+            official_output=paths.official_output,
+            max_iterations=max_iterations,
+            resource_plan=resource_plan,
+            vivado_session=vivado_factory(),
+            rw_worker=rw_factory(),
+            action_registry=action_registry,
+            planner=runtime_planner,
+            diagnostics_policy=diagnostics_policy,
+            worker_home=paths.worker_home,
+            preserved_candidate_root=(
+                paths.preserved_candidate_root
+                if dcp_retention.save_scratch_dcps
+                else None
+            ),
+        )
+        result = run_optimizer_loop(
+            context,
+            candidate_store_factory=store_factory,
+        )
+        boundary_request_trace = boundary_trace_from_planner(runtime_planner)
+        runtime_end_event = "runtime.loop.end"
         timeline.event(
             runtime_end_event,
             duration_sec=time.perf_counter() - loop_started,
@@ -951,7 +897,7 @@ def run_one_scenario(
         tool_state = tool_state_evidence(event_counts, result=result)
         classification = classify_control_loop_safety(
             scenario=scenario,
-            action_id=compatibility_action_id,
+            action_id=selected_action_id,
             result=result,
             input_before_sha256=input_before.sha256,
             input_after_sha256=input_after.sha256,
@@ -1019,11 +965,11 @@ def run_one_scenario(
         "boundary_request_trace": list(boundary_request_trace),
         "planner": scenario_spec.planner,
         "runtime": scenario_spec.runtime,
-        "action_id": compatibility_action_id,
+        "action_id": selected_action_id,
         "requested_action_id": scenario_spec.action_id,
         "selected_action_spec": selected_action_spec_summary(
             action_registry,
-            compatibility_action_id,
+            selected_action_id,
         ),
         "planner_decisions": project_planner_decisions(
             planner_traces,
@@ -1327,7 +1273,7 @@ def classify_control_loop_safety(
             failures.append(f"detour_move_mutation_failed:{reason}")
         elif event_counts.get("rw_detour_move_apply_call_count", 0) > 0:
             failures.append("detour_move_apply_failed:unknown")
-        if result.stop_reason == NO_EXECUTABLE_ACTION:
+        if result.stop_reason == PLANNER_NO_ACTION:
             warnings.append("no_candidate_attempted_no_executable_action")
         elif not failed_movement_mutations and event_counts.get("rw_detour_move_plan_call_count", 0) == 0:
             failures.append("no_candidate_attempted")
@@ -1481,8 +1427,8 @@ def runtime_planner_for_scenario(
                 PlannedAction(
                     action_id=scenario_spec.action_id,
                     params={},
-                    rationale="current-policy forced scenario compatibility action",
-                    source="current-policy-compat",
+                    rationale="current-policy forced scenario action",
+                    source="current-policy",
                 )
             ]
         )
@@ -1492,7 +1438,7 @@ def runtime_planner_for_scenario(
     )
 
 
-def choose_compatibility_planner_decision(
+def choose_planner_decision(
     scenario_spec: ScenarioSpec,
     *,
     benchmark_id: str,
@@ -1513,14 +1459,13 @@ def choose_compatibility_planner_decision(
             "planner": BOUNDARY_PLANNER,
             "controller": scenario_spec.controller,
             "scenario": scenario_spec.id,
-            "compatibility_action_filter": action_filter,
+            "selected_action_id": action_filter,
             "boundary_request_trace": list(
                 dry_run_boundary_trace(
                     scenario_spec.requests,
                     action_registry=action_registry,
                 )
             ),
-            "compatibility_mode": "planner_boundary_runtime_loop",
             "selected_action_spec": selected_action_spec_summary(
                 action_registry,
                 action_filter,
@@ -1538,7 +1483,6 @@ def choose_compatibility_planner_decision(
         )
         if scenario_spec.controller == BOUNDARY_CONTROLLER:
             trace_record["controller"] = BOUNDARY_CONTROLLER
-            trace_record["compatibility_mode"] = "planner_boundary_feature_requests"
             trace_record["boundary_request_trace"] = list(
                 dry_run_boundary_trace(
                     scenario_spec.requests,
@@ -1555,7 +1499,7 @@ def choose_compatibility_planner_decision(
                 {
                     "action_id": scenario_spec.action_id,
                     "params": {},
-                    "rationale": "compatibility scripted action filter",
+                    "rationale": "scripted action filter",
                     "source": "scripted",
                 },
             )
@@ -1576,12 +1520,12 @@ def choose_compatibility_planner_decision(
                 None,
                 (
                     {
-                        "trace_type": "planner_compatibility_delegate",
+                        "trace_type": "planner_delegate",
                         "planner": "current-policy",
                         "scenario": scenario_spec.id,
                         "decision_available": False,
-                        "compatibility_action_filter": None,
-                        "reason": "runtime_adapter_policy_selection",
+                        "selected_action_id": None,
+                        "reason": "runtime_loop_policy_selection",
                         "available_action_count": len(action_specs),
                         "available_action_ids": [
                             str(spec.get("action_id"))
@@ -1594,10 +1538,10 @@ def choose_compatibility_planner_decision(
             PlannedAction(
                 action_id=scenario_spec.action_id,
                 params={},
-                rationale="current-policy forced scenario compatibility filter",
-                source="current-policy-compat",
+                rationale="current-policy forced scenario action filter",
+                source="current-policy",
             ),
-            reason="forced_action_filter_for_runtime_adapter",
+            reason="forced_action_filter_for_runtime_loop",
         )
         return decision, scenario_spec.action_id, (
             _planner_decision_trace(
@@ -1615,26 +1559,28 @@ def choose_compatibility_planner_decision(
 def _planner_decision_trace(
     scenario_spec: ScenarioSpec,
     decision: PlannerDecision,
-    compatibility_action_filter: str | None,
+    selected_action_id: str | None,
     *,
     action_registry: ActionRegistry,
 ) -> dict[str, Any]:
-    action_spec = selected_action_spec_summary(action_registry, compatibility_action_filter)
+    action_spec = selected_action_spec_summary(action_registry, selected_action_id)
     record = {
         "trace_type": "planner_decision",
         "planner": scenario_spec.planner,
         "scenario": scenario_spec.id,
         "decision": decision.to_json_dict(),
-        "compatibility_action_filter": compatibility_action_filter,
-        "compatibility_mode": "runtime_adapter_action_filter",
+        "selected_action_id": selected_action_id,
+        "runtime_mode": "runtime_loop",
         "selected_action_spec": action_spec,
         "available_action_count": len(action_registry.all_specs()),
     }
-    if decision.kind == "action" and decision.action is not None and decision.action.params:
-        record["compatibility_note"] = (
-            "scripted params are recorded by the benchmark runtime adapter"
-        )
     return record
+
+
+def catalog_mode_for_action(action_id: str | None) -> str:
+    if action_id is None:
+        return "planner_selected"
+    return "scripted_single_action"
 
 
 def selected_action_spec_summary(

@@ -11,7 +11,7 @@ from tools.benchmark.manifest import FEATURE_EXTRACTION_SCENARIO
 from tools.benchmark.manifest import ScenarioSpec
 from tools.benchmark.runtime_bridge import (
     classify_control_loop_safety,
-    choose_compatibility_planner_decision,
+    choose_planner_decision,
     relax_policy_for_forced_scenario,
     runtime_planner_for_scenario,
     scenario_iterations,
@@ -31,11 +31,11 @@ class BenchmarkRuntimeBridgeTests(unittest.TestCase):
 
         self.assertEqual(planner.__class__.__name__, "ScriptedPlanner")
 
-    def test_compatibility_mode_is_explicit(self) -> None:
-        decision, action_filter, trace = choose_compatibility_planner_decision(
+    def test_planner_decision_selects_scripted_action_for_runtime_loop(self) -> None:
+        decision, action_filter, trace = choose_planner_decision(
             ScenarioSpec(
-                id="compat",
-                runtime="compat",
+                id="loop",
+                runtime="loop",
                 planner="scripted",
                 actions=(
                     {
@@ -52,7 +52,8 @@ class BenchmarkRuntimeBridgeTests(unittest.TestCase):
 
         self.assertEqual(decision.kind, "action")
         self.assertEqual(action_filter, "physopt.runtime")
-        self.assertEqual(trace[0]["compatibility_mode"], "runtime_adapter_action_filter")
+        self.assertEqual(trace[0]["runtime_mode"], "runtime_loop")
+        self.assertEqual(trace[0]["selected_action_id"], "physopt.runtime")
 
     def test_feature_extraction_scenario_uses_null_measure_only_loop(self) -> None:
         scenario = ScenarioSpec(

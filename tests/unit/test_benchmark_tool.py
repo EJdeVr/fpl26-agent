@@ -15,7 +15,7 @@ from tools.benchmark.paths import scenario_paths
 
 
 class ControlLoopBenchmarkToolTests(unittest.TestCase):
-    def test_benchmark_uses_runtime_compat_adapter(self) -> None:
+    def test_benchmark_tool_exports_entrypoint_only(self) -> None:
         tool = _load_tool_module()
 
         self.assertTrue(hasattr(tool, "run_benchmark"))
@@ -254,7 +254,7 @@ class ControlLoopBenchmarkToolTests(unittest.TestCase):
                 / "planner_trace.jsonl"
             ).read_text(encoding="utf-8")
             self.assertIn("planner_decision", trace)
-            self.assertIn("runtime_adapter_action_filter", trace)
+            self.assertIn("runtime_loop", trace)
             self.assertIn("selected_action_spec", trace)
             self.assertIn("physopt.runtime", trace)
 

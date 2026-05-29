@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import inspect
+from pathlib import Path
 
 from fpl26_agent.features import path_group_branch_extraction
 from fpl26_agent.features import vivado_path_groups
@@ -169,6 +170,22 @@ def test_extraction_routes_wrapped_stages_through_path_groups_package() -> None:
     assert "cheap_resolve_generated_path_groups(" in source
     assert "export_path_group_seed_pool(" not in source
     assert "extract_path_group_seed_branches(" not in source
+
+
+def test_feature_extraction_benchmark_uses_production_path_group_creation() -> None:
+    source = (
+        Path(__file__).resolve().parents[2]
+        / "tools"
+        / "feature_extraction"
+        / "feature_extraction_benchmark.py"
+    ).read_text(encoding="utf-8")
+
+    assert "extract_feature_evidence(" in source
+    assert "resolve_branch_anchor_emit_throughs" not in source
+    assert "build_branch_based_path_groups" not in source
+    assert "build_path_groups_with_object_fallback" not in source
+    assert "resolve_path_group_branch_anchors" not in source
+    assert "build_path_group_branch_clusters" not in source
 
 
 def test_existing_public_stage_imports_still_work() -> None:

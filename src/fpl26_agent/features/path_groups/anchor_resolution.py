@@ -353,29 +353,6 @@ class _LazyAnchorPairEvaluation:
         return (self.emit_candidate.object_kind, self.emit_candidate.object_name)
 
 
-def resolve_branch_anchor_emit_throughs(
-    vivado_session: VivadoSession,
-    *,
-    seed_pool_export: VivadoPathGroupSeedPoolExport | Mapping[str, Any],
-    branch_extraction_report: PathGroupBranchExtractionReport | Mapping[str, Any],
-) -> PathGroupBranchAnchorResolution:
-    anchors = build_branch_anchor_candidates(
-        seed_pool_export=seed_pool_export,
-        branch_extraction_report=branch_extraction_report,
-    )
-    if not _unique_emit_through_requests(anchors):
-        resolution_export = empty_emit_through_resolution_export()
-    else:
-        output = resolve_emit_through_candidates(vivado_session, anchors)
-        resolution_export = parse_emit_through_resolution_output(output)
-    return build_path_group_anchor_resolution(
-        seed_pool_export=seed_pool_export,
-        branch_extraction_report=branch_extraction_report,
-        anchors=anchors,
-        emit_through_resolution=resolution_export,
-    )
-
-
 def build_lazy_path_groups_with_anchor_resolution(
     vivado_session: VivadoSession | None,
     *,
@@ -726,27 +703,6 @@ def build_lazy_path_groups_with_anchor_resolution(
         anchor_resolution=anchor_resolution,
         path_group_clustering=PathGroupBranchClustering(clustering_payload),
     )
-
-
-def resolve_emit_through_candidates(
-    vivado_session: VivadoSession,
-    anchors: Sequence[BranchAnchorCandidate],
-) -> str:
-    requests = _unique_emit_through_requests(anchors)
-    tcl_path = Path(vivado_session.project_root) / "tcl" / "feature_extraction.tcl"
-    script = "\n".join(
-        [
-            f"source {tcl_word(tcl_path)}",
-            (
-                "fpl26_resolve_path_group_emit_through_objects "
-                f"{_tcl_nested_request_list_word(requests)}"
-            ),
-        ]
-    )
-    return vivado_session.run_tcl(
-        script,
-        operation="resolve_path_group_emit_through_objects",
-    ).stdout
 
 
 def resolve_emit_through_candidate_requests(
@@ -1659,7 +1615,5 @@ __all__ = [
     "build_path_group_anchor_resolution",
     "empty_emit_through_resolution_export",
     "parse_emit_through_resolution_output",
-    "resolve_branch_anchor_emit_throughs",
-    "resolve_emit_through_candidates",
     "resolve_emit_through_candidate_requests",
 ]

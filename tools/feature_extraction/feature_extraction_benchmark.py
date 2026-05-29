@@ -110,7 +110,6 @@ from fpl26_agent.features.path_group_anchor_resolution import (
     PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT,
     PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA,
     PathGroupBranchAnchorResolution,
-    resolve_branch_anchor_emit_throughs,
 )
 from fpl26_agent.features.path_group_creation import (
     ADMISSION_REASON_LOW_AMBIGUITY_VIVADO_OBJECT_OVERLAP,
@@ -120,14 +119,10 @@ from fpl26_agent.features.path_group_creation import (
     LOW_AMBIGUITY_VIVADO_OBJECT_FALLBACK_SOURCE,
     MAX_GROUP_WIDTH,
     N_GROUPS,
-    PATH_GROUP_BRANCH_CLUSTERING_SCHEMA,
-    PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT,
     PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA,
     PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT,
     RAPIDWRIGHT_BRANCH_ANCHOR_SOURCE,
     PathGroupBranchClustering,
-    build_branch_based_path_groups,
-    build_path_groups_with_object_fallback,
 )
 from fpl26_agent.features.vivado_congestion import (
     VIVADO_CONGESTION_MAX_AREAS_DEFAULT,
@@ -154,8 +149,6 @@ from fpl26_agent.features.vivado_path_groups import (
     GENERATED_PATH_GROUP_TCL_SCHEMA,
     GeneratedPathGroupResolutionExport,
     GeneratedPathGroupTclExport,
-    cheap_resolve_generated_path_groups,
-    render_generated_path_groups_tcl,
 )
 from fpl26_agent.resources import resolve_resource_plan
 from fpl26_agent.recipes.base import validate_recipe_provenance
@@ -703,80 +696,6 @@ def _path_group_branch_extraction_result_details(result: Any) -> dict[str, Any]:
     return details
 
 
-def _path_group_anchor_resolution_result_details(result: Any) -> dict[str, Any]:
-    payload = result.to_dict() if hasattr(result, "to_dict") else result
-    if not isinstance(payload, Mapping):
-        return {}
-    return {
-        "status": payload.get("status"),
-        "anchor_count": payload.get("anchor_count"),
-        "usable_anchor_count": payload.get("usable_anchor_count"),
-        "unusable_anchor_count": payload.get("unusable_anchor_count"),
-        "candidate_emit_through_count": payload.get("candidate_emit_through_count"),
-        "resolved_emit_through_count": payload.get("resolved_emit_through_count"),
-        "unresolved_emit_through_count": payload.get("unresolved_emit_through_count"),
-        "ambiguous_emit_through_count": payload.get("ambiguous_emit_through_count"),
-    }
-
-
-def _path_group_branch_clustering_result_details(result: Any) -> dict[str, Any]:
-    payload = result.to_dict() if hasattr(result, "to_dict") else result
-    if not isinstance(payload, Mapping):
-        return {}
-    diagnostics = payload.get("diagnostics", {})
-    if not isinstance(diagnostics, Mapping):
-        diagnostics = {}
-    fallback = diagnostics.get("low_ambiguity_vivado_object_fallback", {})
-    if not isinstance(fallback, Mapping):
-        fallback = {}
-    return {
-        "status": payload.get("status"),
-        "requested_groups": payload.get("requested_groups"),
-        "generated_groups": payload.get("generated_groups"),
-        "seed_pool_covered_by_generated_groups": payload.get(
-            "seed_pool_covered_by_generated_groups"
-        ),
-        "clustered_group_count": diagnostics.get("clustered_group_count"),
-        "exact_seed_boundary_fallback_count": diagnostics.get(
-            "exact_seed_boundary_fallback_count"
-        ),
-        "object_fallback_attempt_count": fallback.get("attempt_count"),
-        "object_fallback_clustered_group_count": fallback.get(
-            "clustered_group_count"
-        ),
-    }
-
-
-def _generated_path_group_tcl_result_details(result: Any) -> dict[str, Any]:
-    payload = result.to_dict() if hasattr(result, "to_dict") else result
-    if not isinstance(payload, Mapping):
-        return {}
-    return {
-        "status": payload.get("status"),
-        "group_count": payload.get("group_count"),
-        "source_group_schema": payload.get("source_group_schema"),
-    }
-
-
-def _generated_path_group_resolution_result_details(result: Any) -> dict[str, Any]:
-    payload = result.to_dict() if hasattr(result, "to_dict") else result
-    if not isinstance(payload, Mapping):
-        return {}
-    groups = payload.get("groups", [])
-    ok_count = 0
-    failed_count = 0
-    if isinstance(groups, list):
-        ok_count = sum(1 for group in groups if group.get("status") == "ok")
-        failed_count = sum(1 for group in groups if group.get("status") != "ok")
-    return {
-        "status": payload.get("status"),
-        "group_count": payload.get("group_count"),
-        "ok_group_count": ok_count,
-        "failed_group_count": failed_count,
-        "max_group_width": payload.get("max_group_width"),
-    }
-
-
 def _path_group_seed_clustering_checkpoint_result_details(
     result: Any,
 ) -> dict[str, Any]:
@@ -1195,25 +1114,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--exercise-path-group-anchor-resolution",
         action="store_true",
         help=(
-            "After seed-pool export and RapidWright branch extraction, build "
-            "branch anchors, cheap-resolve legal Vivado emit-through objects, "
-            "and write path_group_anchor_resolution.json."
-        ),
-    )
-    parser.add_argument(
-        "--exercise-path-group-branch-clustering",
-        action="store_true",
-        help=(
-            "After anchor resolution, build deterministic pure path-group "
-            "predicates and write path_group_branch_clusters.json."
+            "Verify the production path-group creation result includes "
+            "path_group_anchor_resolution.json."
         ),
     )
     parser.add_argument(
         "--exercise-path-group-object-fallback",
         action="store_true",
         help=(
-            "After branch-clustering inputs are available, enable the "
-            "low-ambiguity Vivado object fallback and write "
+            "Verify the production path-group creation result includes "
             "path_group_object_fallback_clusters.json."
         ),
     )
@@ -1221,9 +1130,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--exercise-path-group-tcl-resolution",
         action="store_true",
         help=(
-            "Render generated Tcl for the new path-group predicates, cheap-resolve "
-            "the referenced Vivado objects, and write path_group_generated_tcl.json "
-            "plus path_group_tcl_resolution.json."
+            "Verify the production extractor emitted path_group_generated_tcl.json "
+            "and path_group_tcl_resolution.json."
         ),
     )
     parser.add_argument(
@@ -1525,14 +1433,12 @@ def run_benchmark(args: argparse.Namespace) -> int:
         or seed_clustering_checkpoint_enabled
     )
     object_fallback_enabled = bool(
-        args.exercise_path_group_object_fallback or tcl_resolution_enabled
-    )
-    branch_clustering_enabled = bool(
-        args.exercise_path_group_branch_clustering or object_fallback_enabled
+        args.exercise_path_group_object_fallback
+        or tcl_resolution_enabled
     )
     anchor_resolution_enabled = bool(
         args.exercise_path_group_anchor_resolution
-        or branch_clustering_enabled
+        or object_fallback_enabled
     )
     branch_extraction_enabled = bool(
         args.exercise_path_group_branch_extraction
@@ -1588,7 +1494,6 @@ def run_benchmark(args: argparse.Namespace) -> int:
         "exercise_path_group_seed_pool_export": seed_pool_export_enabled,
         "exercise_path_group_branch_extraction": branch_extraction_enabled,
         "exercise_path_group_anchor_resolution": anchor_resolution_enabled,
-        "exercise_path_group_branch_clustering": branch_clustering_enabled,
         "exercise_path_group_object_fallback": object_fallback_enabled,
         "exercise_path_group_tcl_resolution": tcl_resolution_enabled,
         "exercise_path_group_seed_clustering_checkpoint": (
@@ -1625,10 +1530,13 @@ def run_benchmark(args: argparse.Namespace) -> int:
             "artifact": PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT,
             "schema_or_contract_version": PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA,
         },
-        "path_group_branch_clustering": {
-            "enabled": branch_clustering_enabled,
-            "artifact": PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT,
-            "schema_or_contract_version": PATH_GROUP_BRANCH_CLUSTERING_SCHEMA,
+        "path_group_production_creation": {
+            "enabled": anchor_resolution_enabled,
+            "artifact": PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT,
+            "schema_or_contract_version": (
+                PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA
+            ),
+            "source": "extract_feature_evidence",
         },
         "path_group_object_fallback": {
             "enabled": object_fallback_enabled,
@@ -1840,15 +1748,13 @@ def run_one_case(
         or seed_clustering_checkpoint_enabled
     )
     object_fallback_enabled = bool(
-        args.exercise_path_group_object_fallback or tcl_resolution_enabled
-    )
-    branch_clustering_enabled = bool(
-        args.exercise_path_group_branch_clustering or object_fallback_enabled
+        args.exercise_path_group_object_fallback
+        or tcl_resolution_enabled
     )
     branch_extraction_enabled = bool(
         args.exercise_path_group_branch_extraction
         or args.exercise_path_group_anchor_resolution
-        or branch_clustering_enabled
+        or object_fallback_enabled
     )
     seed_pool_export_enabled = bool(
         args.exercise_path_group_seed_pool_export
@@ -1916,14 +1822,10 @@ def run_one_case(
         )
     if (
         args.exercise_path_group_anchor_resolution
-        or branch_clustering_enabled
+        or object_fallback_enabled
     ):
         extra_artifact_paths[PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT] = (
             artifacts_dir / PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT
-        )
-    if branch_clustering_enabled:
-        extra_artifact_paths[PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT] = (
-            artifacts_dir / PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT
         )
     if object_fallback_enabled:
         extra_artifact_paths[PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT] = (
@@ -2029,7 +1931,6 @@ def run_one_case(
     path_group_seed_pool_export: VivadoPathGroupSeedPoolExport | None = None
     path_group_branch_extraction_report: PathGroupBranchExtractionReport | None = None
     path_group_anchor_resolution: PathGroupBranchAnchorResolution | None = None
-    path_group_branch_clustering: PathGroupBranchClustering | None = None
     path_group_object_fallback_clustering: PathGroupBranchClustering | None = None
     path_group_generated_tcl: GeneratedPathGroupTclExport | None = None
     path_group_tcl_resolution: GeneratedPathGroupResolutionExport | None = None
@@ -2205,205 +2106,6 @@ def run_one_case(
                 emit_start=False,
             )
 
-        if (
-            args.exercise_path_group_anchor_resolution
-            or branch_clustering_enabled
-        ) and not skip_checkpoint_downstream_for_empty_seed_pool:
-            if path_group_seed_pool_export is None:
-                raise FeatureExtractionBenchmarkError(
-                    "Path-group anchor resolution requires a seed-pool export"
-                )
-            if path_group_branch_extraction_report is None:
-                raise FeatureExtractionBenchmarkError(
-                    "Path-group anchor resolution requires branch extraction"
-                )
-            operation = "resolve_path_group_branch_anchors"
-            path_group_anchor_resolution = _timed_callable(
-                timeline,
-                "resolve_path_group_branch_anchors",
-                lambda: resolve_branch_anchor_emit_throughs(
-                    vivado,
-                    seed_pool_export=path_group_seed_pool_export,
-                    branch_extraction_report=path_group_branch_extraction_report,
-                ),
-                details={
-                    "seed_path_count": len(path_group_seed_pool_export.paths),
-                    "branch_segment_count": (
-                        path_group_branch_extraction_report.requested_segment_count
-                    ),
-                },
-                result_details=_path_group_anchor_resolution_result_details,
-            )
-            _timed_callable(
-                timeline,
-                "artifact.write",
-                lambda: write_json_atomic(
-                    extra_artifact_paths[PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT],
-                    path_group_anchor_resolution.to_dict(),
-                ),
-                details={
-                    "artifact_name": PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT,
-                    "path": str(
-                        extra_artifact_paths[PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT]
-                    ),
-                },
-                emit_start=False,
-            )
-
-        if branch_clustering_enabled and not skip_checkpoint_downstream_for_empty_seed_pool:
-            if path_group_seed_pool_export is None:
-                raise FeatureExtractionBenchmarkError(
-                    "Path-group branch clustering requires a seed-pool export"
-                )
-            if path_group_anchor_resolution is None:
-                raise FeatureExtractionBenchmarkError(
-                    "Path-group branch clustering requires anchor resolution"
-                )
-            operation = "build_path_group_branch_clusters"
-            path_group_branch_clustering = _timed_callable(
-                timeline,
-                "build_path_group_branch_clusters",
-                lambda: build_branch_based_path_groups(
-                    seed_pool_export=path_group_seed_pool_export,
-                    branch_anchor_resolution=path_group_anchor_resolution,
-                ),
-                details={
-                    "seed_path_count": len(path_group_seed_pool_export.paths),
-                    "usable_anchor_count": (
-                        path_group_anchor_resolution.usable_anchor_count
-                    ),
-                },
-                result_details=_path_group_branch_clustering_result_details,
-            )
-            _timed_callable(
-                timeline,
-                "artifact.write",
-                lambda: write_json_atomic(
-                    extra_artifact_paths[PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT],
-                    path_group_branch_clustering.to_dict(),
-                ),
-                details={
-                    "artifact_name": PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT,
-                    "path": str(
-                        extra_artifact_paths[PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT]
-                    ),
-                },
-                emit_start=False,
-            )
-
-        if object_fallback_enabled and not skip_checkpoint_downstream_for_empty_seed_pool:
-            if path_group_seed_pool_export is None:
-                raise FeatureExtractionBenchmarkError(
-                    "Path-group object fallback requires a seed-pool export"
-                )
-            if path_group_anchor_resolution is None:
-                raise FeatureExtractionBenchmarkError(
-                    "Path-group object fallback requires anchor resolution"
-                )
-            operation = "create_path_group_object_fallback_clusters"
-            path_group_object_fallback_clustering = _timed_callable(
-                timeline,
-                "create_path_group_object_fallback_clusters",
-                lambda: build_path_groups_with_object_fallback(
-                    seed_pool_export=path_group_seed_pool_export,
-                    branch_anchor_resolution=path_group_anchor_resolution,
-                ),
-                details={
-                    "seed_path_count": len(path_group_seed_pool_export.paths),
-                    "usable_anchor_count": (
-                        path_group_anchor_resolution.usable_anchor_count
-                    ),
-                },
-                result_details=_path_group_branch_clustering_result_details,
-            )
-            _timed_callable(
-                timeline,
-                "artifact.write",
-                lambda: write_json_atomic(
-                    extra_artifact_paths[
-                        PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT
-                    ],
-                    path_group_object_fallback_clustering.to_dict(),
-                ),
-                details={
-                    "artifact_name": PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT,
-                    "path": str(
-                        extra_artifact_paths[
-                            PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT
-                        ]
-                    ),
-                },
-                emit_start=False,
-            )
-
-        if tcl_resolution_enabled and not skip_checkpoint_downstream_for_empty_seed_pool:
-            if path_group_object_fallback_clustering is None:
-                raise FeatureExtractionBenchmarkError(
-                    "Path-group Tcl resolution requires object-fallback groups"
-                )
-            operation = "render_generated_path_group_tcl"
-            path_group_generated_tcl = _timed_callable(
-                timeline,
-                "render_generated_path_group_tcl",
-                lambda: render_generated_path_groups_tcl(
-                    path_group_object_fallback_clustering,
-                ),
-                details={
-                    "source_group_schema": (
-                        path_group_object_fallback_clustering.to_dict().get(
-                            "schema_version"
-                        )
-                    ),
-                },
-                result_details=_generated_path_group_tcl_result_details,
-            )
-            _timed_callable(
-                timeline,
-                "artifact.write",
-                lambda: write_json_atomic(
-                    extra_artifact_paths[GENERATED_PATH_GROUP_TCL_ARTIFACT],
-                    path_group_generated_tcl.to_dict(),
-                ),
-                details={
-                    "artifact_name": GENERATED_PATH_GROUP_TCL_ARTIFACT,
-                    "path": str(
-                        extra_artifact_paths[GENERATED_PATH_GROUP_TCL_ARTIFACT]
-                    ),
-                },
-                emit_start=False,
-            )
-
-            operation = "resolve_generated_path_group_tcl"
-            path_group_tcl_resolution = _timed_callable(
-                timeline,
-                "resolve_generated_path_group_tcl",
-                lambda: cheap_resolve_generated_path_groups(
-                    vivado,
-                    path_group_generated_tcl,
-                ),
-                details={
-                    "group_count": path_group_generated_tcl.group_count,
-                },
-                result_details=_generated_path_group_resolution_result_details,
-            )
-            _timed_callable(
-                timeline,
-                "artifact.write",
-                lambda: write_json_atomic(
-                    extra_artifact_paths[GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT],
-                    path_group_tcl_resolution.to_dict(),
-                ),
-                details={
-                    "artifact_name": GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT,
-                    "path": str(
-                        extra_artifact_paths[
-                            GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT
-                        ]
-                    ),
-                },
-                emit_start=False,
-            )
-
         operation = "extract_feature_evidence"
         extraction_config = _timed_callable(
             timeline,
@@ -2509,6 +2211,13 @@ def run_one_case(
         seed_clustering_checkpoint = (
             extraction_result.path_group_seed_clustering_checkpoint
         )
+        path_group_seed_pool_export = seed_pool_export
+        path_group_branch_extraction_report = branch_extraction_report
+        path_group_anchor_resolution = anchor_resolution
+        path_group_object_fallback_clustering = path_group_clustering
+        path_group_generated_tcl = generated_tcl
+        path_group_tcl_resolution = tcl_resolution
+        path_group_seed_clustering_checkpoint = seed_clustering_checkpoint
         global_context_payload = dict(extraction_result.feature_snapshot.global_context)
         candidate_snapshot = dict(
             extraction_result.feature_snapshot.candidate_path_group_snapshot
@@ -2556,9 +2265,6 @@ def run_one_case(
                 PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT: extra_artifact_paths.get(
                     PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT
                 ),
-                PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT: extra_artifact_paths.get(
-                    PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT
-                ),
                 PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT: (
                     extra_artifact_paths.get(PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT)
                 ),
@@ -2582,7 +2288,6 @@ def run_one_case(
                     seed_pool_export=path_group_seed_pool_export,
                     branch_extraction_report=path_group_branch_extraction_report,
                     anchor_resolution=path_group_anchor_resolution,
-                    branch_clustering=path_group_branch_clustering,
                     object_fallback_clustering=path_group_object_fallback_clustering,
                     generated_tcl=path_group_generated_tcl,
                     tcl_resolution=path_group_tcl_resolution,
@@ -3046,100 +2751,6 @@ def run_one_case(
                 )
             except Exception as artifact_exc:
                 failure["artifact_write_error"] = _exception_summary(artifact_exc)
-        if operation == "resolve_path_group_branch_anchors":
-            failed_artifact = _failed_artifact(
-                artifact_name=PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT,
-                schema_or_contract_version=PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA,
-                producer="fpl26_agent.features.path_group_anchor_resolution",
-                reason=(
-                    "Path-group branch anchor and emit-through resolution failed; "
-                    "no synthetic anchors emitted."
-                ),
-                error=_exception_summary(exc),
-            )
-            try:
-                write_json_atomic(
-                    extra_artifact_paths[PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT],
-                    failed_artifact,
-                )
-            except Exception as artifact_exc:
-                failure["artifact_write_error"] = _exception_summary(artifact_exc)
-        if operation == "build_path_group_branch_clusters":
-            failed_artifact = _failed_artifact(
-                artifact_name=PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT,
-                schema_or_contract_version=PATH_GROUP_BRANCH_CLUSTERING_SCHEMA,
-                producer="fpl26_agent.features.path_group_creation",
-                reason=(
-                    "Pure branch-based path-group clustering failed; no "
-                    "synthetic predicates emitted."
-                ),
-                error=_exception_summary(exc),
-            )
-            try:
-                write_json_atomic(
-                    extra_artifact_paths[PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT],
-                    failed_artifact,
-                )
-            except Exception as artifact_exc:
-                failure["artifact_write_error"] = _exception_summary(artifact_exc)
-        if operation == "create_path_group_object_fallback_clusters":
-            failed_artifact = _failed_artifact(
-                artifact_name=PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT,
-                schema_or_contract_version=(
-                    PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA
-                ),
-                producer="fpl26_agent.features.path_group_creation",
-                reason=(
-                    "Low-ambiguity Vivado object fallback clustering failed; "
-                    "no synthetic predicates emitted."
-                ),
-                error=_exception_summary(exc),
-            )
-            try:
-                write_json_atomic(
-                    extra_artifact_paths[
-                        PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT
-                    ],
-                    failed_artifact,
-                )
-            except Exception as artifact_exc:
-                failure["artifact_write_error"] = _exception_summary(artifact_exc)
-        if operation == "render_generated_path_group_tcl":
-            failed_artifact = _failed_artifact(
-                artifact_name=GENERATED_PATH_GROUP_TCL_ARTIFACT,
-                schema_or_contract_version=GENERATED_PATH_GROUP_TCL_SCHEMA,
-                producer="fpl26_agent.features.vivado_path_groups",
-                reason=(
-                    "Generated path-group Tcl rendering failed; no synthetic "
-                    "Tcl predicates emitted."
-                ),
-                error=_exception_summary(exc),
-            )
-            try:
-                write_json_atomic(
-                    extra_artifact_paths[GENERATED_PATH_GROUP_TCL_ARTIFACT],
-                    failed_artifact,
-                )
-            except Exception as artifact_exc:
-                failure["artifact_write_error"] = _exception_summary(artifact_exc)
-        if operation == "resolve_generated_path_group_tcl":
-            failed_artifact = _failed_artifact(
-                artifact_name=GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT,
-                schema_or_contract_version=GENERATED_PATH_GROUP_RESOLUTION_SCHEMA,
-                producer="fpl26_agent.features.vivado_path_groups",
-                reason=(
-                    "Generated path-group Tcl cheap resolution failed; no "
-                    "synthetic resolution proof emitted."
-                ),
-                error=_exception_summary(exc),
-            )
-            try:
-                write_json_atomic(
-                    extra_artifact_paths[GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT],
-                    failed_artifact,
-                )
-            except Exception as artifact_exc:
-                failure["artifact_write_error"] = _exception_summary(artifact_exc)
         if operation == "path_group_seed_clustering_checkpoint":
             checkpoint_path = extra_artifact_paths.get(
                 PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT
@@ -3444,10 +3055,6 @@ def run_one_case(
     if path_group_anchor_resolution is not None:
         record["path_group_anchor_resolution"] = (
             _path_group_anchor_resolution_status(path_group_anchor_resolution)
-        )
-    if path_group_branch_clustering is not None:
-        record["path_group_branch_clustering"] = (
-            _path_group_branch_clustering_status(path_group_branch_clustering)
         )
     if path_group_object_fallback_clustering is not None:
         record["path_group_object_fallback"] = (
@@ -3871,7 +3478,6 @@ def build_path_group_seed_clustering_checkpoint(
     seed_pool_export: Any,
     branch_extraction_report: Any | None = None,
     anchor_resolution: Any | None = None,
-    branch_clustering: Any | None = None,
     object_fallback_clustering: Any | None = None,
     generated_tcl: Any | None = None,
     tcl_resolution: Any | None = None,
@@ -3892,7 +3498,6 @@ def build_path_group_seed_clustering_checkpoint(
     seed_payload = _checkpoint_payload(seed_pool_export)
     branch_payload = _checkpoint_optional_payload(branch_extraction_report)
     anchor_payload = _checkpoint_optional_payload(anchor_resolution)
-    branch_cluster_payload = _checkpoint_optional_payload(branch_clustering)
     group_payload = _checkpoint_optional_payload(object_fallback_clustering)
     generated_tcl_payload = _checkpoint_optional_payload(generated_tcl)
     tcl_resolution_payload = _checkpoint_optional_payload(tcl_resolution)
@@ -4216,11 +3821,6 @@ def build_path_group_seed_clustering_checkpoint(
         ],
         "checks": checks,
         "artifact_paths": artifact_path_payload,
-        "branch_clustering_schema": (
-            None
-            if branch_cluster_payload is None
-            else branch_cluster_payload.get("schema_version")
-        ),
     }
     return _json_safe(payload)
 
@@ -5751,32 +5351,6 @@ def _path_group_anchor_resolution_status(
     }
 
 
-def _path_group_branch_clustering_status(
-    clustering: PathGroupBranchClustering,
-) -> dict[str, Any]:
-    payload = clustering.to_dict()
-    diagnostics = payload.get("diagnostics", {})
-    if not isinstance(diagnostics, Mapping):
-        diagnostics = {}
-    return {
-        "artifact_name": PATH_GROUP_BRANCH_CLUSTERS_ARTIFACT,
-        "schema_or_contract_version": PATH_GROUP_BRANCH_CLUSTERING_SCHEMA,
-        "producer": "fpl26_agent.features.path_group_creation",
-        "status": payload.get("status"),
-        "source": payload.get("source"),
-        "requested_groups": payload.get("requested_groups"),
-        "generated_groups": payload.get("generated_groups"),
-        "seed_pool_covered_by_generated_groups": payload.get(
-            "seed_pool_covered_by_generated_groups"
-        ),
-        "clustered_group_count": diagnostics.get("clustered_group_count"),
-        "exact_seed_boundary_fallback_count": diagnostics.get(
-            "exact_seed_boundary_fallback_count"
-        ),
-        "max_group_width": payload.get("max_group_width"),
-    }
-
-
 def _path_group_object_fallback_status(
     clustering: PathGroupBranchClustering,
 ) -> dict[str, Any]:
@@ -6838,16 +6412,6 @@ def _print_case_record(record: dict[str, Any]) -> None:
             f"anchors={anchor_status.get('anchor_count')}, "
             f"usable={anchor_status.get('usable_anchor_count')}, "
             f"unusable={anchor_status.get('unusable_anchor_count')}"
-        )
-    clustering_status = record.get("path_group_branch_clustering")
-    if isinstance(clustering_status, dict):
-        print(
-            "Path-group branch clustering: "
-            f"groups={clustering_status.get('generated_groups')}/"
-            f"{clustering_status.get('requested_groups')}, "
-            f"clustered={clustering_status.get('clustered_group_count')}, "
-            "fallbacks="
-            f"{clustering_status.get('exact_seed_boundary_fallback_count')}"
         )
     object_fallback_status = record.get("path_group_object_fallback")
     if isinstance(object_fallback_status, dict):

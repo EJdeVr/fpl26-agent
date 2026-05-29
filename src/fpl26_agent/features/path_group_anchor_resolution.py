@@ -29,8 +29,6 @@ from fpl26_agent.features.path_groups.anchor_resolution import (
     build_path_group_anchor_resolution,
     empty_emit_through_resolution_export,
     parse_emit_through_resolution_output,
-    resolve_branch_anchor_emit_throughs,
-    resolve_emit_through_candidates,
     resolve_emit_through_candidate_requests,
 )
 
@@ -60,7 +58,5 @@ __all__ = [
     "build_path_group_anchor_resolution",
     "empty_emit_through_resolution_export",
     "parse_emit_through_resolution_output",
-    "resolve_branch_anchor_emit_throughs",
-    "resolve_emit_through_candidates",
     "resolve_emit_through_candidate_requests",
 ]

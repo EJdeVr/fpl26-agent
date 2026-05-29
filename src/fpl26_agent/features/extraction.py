@@ -1500,9 +1500,6 @@ def _build_seed_clustering_checkpoint(
             "path_group_seed_pool_export": contracts.PATH_GROUP_SEED_POOL_ARTIFACT,
             "path_group_branch_extraction": contracts.PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT,
             "path_group_anchor_resolution": contracts.PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT,
-            "path_group_branch_clusters": (
-                contracts.PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT
-            ),
             "path_group_object_fallback_clusters": (
                 contracts.PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT
             ),

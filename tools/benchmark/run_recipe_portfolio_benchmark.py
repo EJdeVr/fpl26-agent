@@ -41,7 +41,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         description=(
             "Run the control-loop recipe portfolio benchmark over DCPs. "
             "This general harness records final-shaped scenario artifacts while "
-            "exercising the selected runtime engine."
+            "exercising the production runtime loop."
         )
     )
     parser.add_argument(
@@ -83,9 +83,9 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--runtime",
-        choices=("compat", "loop"),
+        choices=("loop",),
         default="loop",
-        help="Runtime engine for CLI scenarios. loop uses runtime.loop; compat preserves older benchmark manifests through the runtime adapter.",
+        help="Runtime engine for CLI scenarios. tools/benchmark uses the production runtime.loop path.",
     )
     parser.add_argument(
         "--planner",

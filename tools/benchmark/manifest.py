@@ -258,9 +258,9 @@ def scenario_specs_from_inputs(
                 f"Scenario {scenario_id!r} planner 'boundary' requires controller {BOUNDARY_CONTROLLER!r}"
             )
         runtime = item.get("runtime", "loop")
-        if runtime not in {"compat", "loop"}:
+        if runtime != "loop":
             raise ValueError(
-                f"Scenario {scenario_id!r} runtime must be one of: compat, loop"
+                f"Scenario {scenario_id!r} runtime must be 'loop'"
             )
         requests = normalize_boundary_requests(
             item.get("requests", ()),
@@ -269,10 +269,6 @@ def scenario_specs_from_inputs(
         if requests and controller != BOUNDARY_CONTROLLER:
             raise ValueError(
                 f"Scenario {scenario_id!r} requests require controller {BOUNDARY_CONTROLLER!r}"
-            )
-        if controller == BOUNDARY_CONTROLLER and runtime != "loop":
-            raise ValueError(
-                f"Scenario {scenario_id!r} planner-boundary controller requires runtime 'loop'"
             )
         if controller == BOUNDARY_CONTROLLER and not requests:
             raise ValueError(

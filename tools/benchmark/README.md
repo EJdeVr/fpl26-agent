@@ -2,14 +2,13 @@
 
 This directory contains the general benchmark harness used to prove the Python runtime loop during restructuring and cleanup. It is intentionally final-shaped: new cleanup seams should keep this tool working.
 
-The current implementation supports two runtime engine labels:
+The current implementation supports one runtime engine label:
 
-- `runtime: loop` runs `fpl26_agent.runtime.loop.run_optimizer_loop(...)` for null-planner and scripted physopt smoke scenarios.
-- `runtime: compat` preserves older benchmark manifests by routing through `fpl26_agent.runtime.compat`, which now builds a final `RunContext` and executes the runtime loop.
+- `runtime: loop` builds a production `RunContext` and calls `fpl26_agent.runtime.loop.run_optimizer_loop(...)` for feature-only, null-planner, scripted physopt, current-policy, and planner-boundary scenarios.
 
-The output contract should remain stable throughout the migration.
+Manifests that specify any other runtime are rejected.
 
-The `feature_extraction` scenario is the controller-compatible feature-only path. It requires `runtime: loop`, `planner: null`, and `max_iterations: 0`; the runtime measures the design and stops without attempting a candidate. When a manifest sets `controller: planner_boundary`, its feature requests are decoded into planner-boundary request objects and dispatched through `FeatureProvider` after the measure-only runtime pass. The focused `tools/feature_extraction/feature_extraction_benchmark.py` harness is developer/stage tooling rather than the controller proof path.
+The `feature_extraction` scenario is the controller feature-only path. It requires `runtime: loop`, `planner: null`, and `max_iterations: 0`; the runtime measures the design and stops without attempting a candidate. When a manifest sets `controller: planner_boundary`, its feature requests are decoded into planner-boundary request objects and dispatched through `FeatureProvider` after the measure-only runtime pass. The focused `tools/feature_extraction/feature_extraction_benchmark.py` harness is developer/stage tooling rather than the controller proof path.
 
 Each benchmark invocation creates one timestamped run directory under the configured
 output root, for example `tools/benchmark/outputs/20260525T132421941918Z/`.
@@ -72,7 +71,7 @@ For ad hoc non-manifest runs, use `--planner scripted`, `--planner null`, or `--
 - `scripted` records a final-shaped planner decision. Supported actions are selected by the runtime loop.
 - `null` records a stop decision and writes the artifact contract without running FPGA tools.
 - `boundary` decodes manifest requests, dispatches them through `PlannerBoundaryDispatcher`, and prepares physopt actions only through `ActionGateway` and `ActionRegistry`.
-- `current-policy` is a compatibility label. Forced runtime-loop scenarios are translated into scripted action choices and recorded in `planner_trace.jsonl`.
+- `current-policy` delegates action selection to the production runtime loop unless the scenario forces a specific action ID, in which case the forced action is recorded in `planner_trace.jsonl`.
 
 Scripted action `params` are preserved in planner traces and validated against the action registry before tool startup. Physopt actions run globally when params omit path groups; use `target_path_group_ids` for generated candidate groups or `vivado_path_groups` for existing Vivado path group names.
 
@@ -110,6 +109,6 @@ Each scenario output directory writes:
 - `tool_calls.json`
 - `artifacts/`
 
-If a current compatibility path cannot expose a field yet, the file is still written with `available: false` and a reason.
+If the production runtime loop cannot expose a field for a scenario, the file is still written with `available: false` and a reason.
 
 Planner-boundary scenarios add compact `controller` and `boundary_request_trace` fields to `summary.json`, `summary.md`, and `planner_trace.jsonl`. The trace records request class, dispatcher/gateway, FeatureProvider group provenance, ActionGateway/ActionRegistry validation, and the planned action params used by the normal runtime loop.

@@ -5,7 +5,7 @@ from pathlib import Path
 from typing import Any, Iterable, Mapping
 
 from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
-from fpl26_agent.runtime.compat import RunSummary
+from fpl26_agent.runtime.results import RuntimeRunResult as RunSummary
 from fpl26_agent.utils.json_io import write_json_atomic
 
 try:
@@ -115,21 +115,13 @@ def planner_trace_records(
         return trace
     trace.append(
         {
-            "trace_type": (
-                "runtime_loop_policy_admission"
-                if record.get("runtime") == "loop"
-                else "runtime_adapter_admission"
-            ),
+            "trace_type": "runtime_loop_policy_admission",
             "admissions": list(result.admissions),
         }
     )
     trace.append(
         {
-            "trace_type": (
-                "runtime_loop_iterations"
-                if record.get("runtime") == "loop"
-                else "runtime_adapter_iterations"
-            ),
+            "trace_type": "runtime_loop_iterations",
             "ranked_actions": list(result.ranked_actions),
             "iterations": [
                 iteration.to_json_dict() if hasattr(iteration, "to_json_dict") else dict(iteration)
@@ -375,7 +367,7 @@ def project_planner_decisions(
             "runtime": decision.get("runtime"),
             "scenario": decision.get("scenario"),
             "available_action_count": decision.get("available_action_count"),
-            "compatibility_action_filter": decision.get("compatibility_action_filter"),
+            "selected_action_id": decision.get("selected_action_id"),
         }
         raw_decision = decision.get("decision")
         if isinstance(raw_decision, Mapping):
@@ -420,7 +412,7 @@ def duration_totals(events: list[dict[str, Any]]) -> dict[str, float]:
             "movement.proof.written",
             lambda event: True,
         ),
-        "runtime_compat_total": ("runtime.compat.end", lambda event: True),
+        "runtime_loop_total": ("runtime.loop.end", lambda event: True),
     }
     totals: dict[str, float] = {}
     for bucket, (event_type, predicate) in buckets.items():
