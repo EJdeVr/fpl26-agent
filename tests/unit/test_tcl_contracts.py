@@ -245,25 +245,20 @@ class TclContractTests(unittest.TestCase):
         helper = self._feature_extraction_helper()
 
         self.assertIn("proc fpl26_feature_limited_list", helper)
-        self.assertIn("proc fpl26_feature_evidence_limit_fields", helper)
         self.assertIn("timing_path_max_ordered_pins $max_ordered_pins", helper)
-        self.assertIn("timing_path_max_ordered_cells $max_ordered_cells", helper)
-        self.assertIn("timing_path_max_branch_records $max_branch_records", helper)
         self.assertIn("ordered_pins [fpl26_feature_join_object_names $emitted_pins]", helper)
-        self.assertIn("ordered_cells [fpl26_feature_join_object_names $emitted_cells]", helper)
-        self.assertIn("ordered_nets [fpl26_feature_branch_net_names $emitted_branch_records]", helper)
-        self.assertIn("evidence_limit_%s_truncated_by_cap", helper)
-        self.assertIn("head_tail_sample_preserving_path_extremes", helper)
-        self.assertIn("head_tail_sample_preserving_first_and_capture_branches", helper)
+        self.assertIn("proc fpl26_feature_emit_minimal_timing_path", helper)
+        self.assertNotIn("ordered_cells [fpl26_feature_join_object_names", helper)
+        self.assertNotIn("ordered_nets [fpl26_feature_branch_net_names", helper)
+        self.assertNotIn("evidence_limit_" + "branch_records", helper)
 
     def test_feature_extraction_bounds_branch_pair_work(self) -> None:
         helper = self._feature_extraction_helper()
 
-        self.assertIn("proc fpl26_feature_branch_extraction_for_path", helper)
-        self.assertIn("branch_extraction_branch_pair_scan_limit", helper)
-        self.assertIn("branch_extraction_segment_fallback_limit", helper)
-        self.assertIn("segment_fallback_skipped_by_budget", helper)
-        self.assertIn("get_nets -segments -quiet -of_objects $pin", helper)
+        self.assertNotIn("proc fpl26_feature_" + "branch_extraction_for_path", helper)
+        self.assertNotIn("proc fpl26_feature_" + "branch_records_for_path", helper)
+        self.assertNotIn("proc fpl26_feature_" + "branch_net_for_pair", helper)
+        self.assertNotIn("get_nets " + "-segments -quiet -of_objects $pin", helper)
 
     def test_emit_through_resolver_is_exact_and_read_only(self) -> None:
         helper = self._feature_extraction_helper()

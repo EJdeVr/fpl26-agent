@@ -728,12 +728,6 @@ def extract_feature_evidence(
             "target_clock": target_clock,
             "seed_pool_size": extraction_config.path_group_seed_pool_size,
             "seed_pool_nworst": extraction_config.path_group_seed_pool_nworst,
-            "branch_pair_scan_limit": (
-                extraction_config.timing_path_branch_pair_scan_limit
-            ),
-            "segment_fallback_limit": (
-                extraction_config.timing_path_segment_fallback_limit
-            ),
         },
     ):
         seed_pool_export = export_failing_seed_pool(
@@ -742,10 +736,6 @@ def extract_feature_evidence(
             seed_pool_size=extraction_config.path_group_seed_pool_size,
             seed_pool_nworst=extraction_config.path_group_seed_pool_nworst,
             timing_path_max_ordered_pins=extraction_config.timing_path_max_ordered_pins,
-            timing_path_max_ordered_cells=extraction_config.timing_path_max_ordered_cells,
-            timing_path_max_branch_records=extraction_config.timing_path_max_branch_records,
-            timing_path_branch_pair_scan_limit=extraction_config.timing_path_branch_pair_scan_limit,
-            timing_path_segment_fallback_limit=extraction_config.timing_path_segment_fallback_limit,
         )
         critical_path_export = _critical_path_export_from_seed_pool(seed_pool_export)
 
@@ -847,6 +837,7 @@ def extract_feature_evidence(
         predicate_mapping_payload = _build_predicate_mapping_payload(
             checkpoint_identity=checkpoint_identity,
             seed_pool_export=seed_pool_export,
+            branch_extraction_report=branch_extraction_report,
             path_group_clustering=path_group_clustering,
             generated_tcl=generated_tcl,
             extraction_config=extraction_config,
@@ -856,6 +847,7 @@ def extract_feature_evidence(
             response = rw_worker.enrich_path_group_predicates(
                 checkpoint=checkpoint_identity,
                 seed_pool_export=seed_pool_export,
+                branch_extraction_report=branch_extraction_report,
                 path_group_clustering=path_group_clustering,
                 generated_tcl=generated_tcl,
                 mapping_only=False,
@@ -1070,14 +1062,10 @@ def _critical_path_export_from_seed_pool(
         max_paths_requested=seed_pool_export.max_paths_requested,
         nworst_requested=seed_pool_export.nworst_requested,
         timing_path_max_ordered_pins=seed_pool_export.timing_path_max_ordered_pins,
-        timing_path_max_ordered_cells=seed_pool_export.timing_path_max_ordered_cells,
-        timing_path_max_branch_records=seed_pool_export.timing_path_max_branch_records,
-        timing_path_branch_pair_scan_limit=(
-            seed_pool_export.timing_path_branch_pair_scan_limit
-        ),
-        timing_path_segment_fallback_limit=(
-            seed_pool_export.timing_path_segment_fallback_limit
-        ),
+        timing_path_max_ordered_cells=TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT,
+        timing_path_max_branch_records=TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT,
+        timing_path_branch_pair_scan_limit=TIMING_PATH_BRANCH_PAIR_SCAN_LIMIT_DEFAULT,
+        timing_path_segment_fallback_limit=TIMING_PATH_SEGMENT_FALLBACK_LIMIT_DEFAULT,
         paths=seed_pool_export.paths,
     )
 
@@ -1086,6 +1074,7 @@ def _build_predicate_mapping_payload(
     *,
     checkpoint_identity: CheckpointIdentity | Mapping[str, Any],
     seed_pool_export: VivadoPathGroupSeedPoolExport,
+    branch_extraction_report: PathGroupBranchExtractionReport,
     path_group_clustering: PathGroupBranchClustering,
     generated_tcl: GeneratedPathGroupTclExport,
     extraction_config: FeatureEvidenceExtractionConfig,
@@ -1094,6 +1083,7 @@ def _build_predicate_mapping_payload(
     return build_path_group_predicate_mapping_payload(
         checkpoint=checkpoint_identity,
         seed_pool_export=seed_pool_export,
+        branch_extraction_report=branch_extraction_report,
         path_group_clustering=path_group_clustering,
         generated_tcl=generated_tcl,
         mapping_only=False,

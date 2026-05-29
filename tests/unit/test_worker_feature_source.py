@@ -111,15 +111,15 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("rapidwright_path_group_branch_extraction_v1", branch_extraction_source)
         self.assertNotIn("CandidateGroupEnrichmentEngine", branch_extraction_source)
 
-    def test_path_group_branch_extraction_rpc_uses_seed_segments_and_net_scoped_routes(self) -> None:
+    def test_path_group_branch_extraction_rpc_derives_seed_segments_from_ordered_pins(self) -> None:
         server_source = java_source("RwWorkerServer.java")
         service_source = java_source("PathGroupBranchExtractionService.java")
 
         self.assertIn("new PathGroupBranchExtractionService(dcpStore)", server_source)
         self.assertIn('case "extract_path_group_seed_branches"', server_source)
         self.assertIn("store.requireCurrentForIdentity", service_source)
-        self.assertIn("JsonSupport.requiredArrayField(paramsJson, \"seed_paths\")", service_source)
-        self.assertIn("JsonSupport.requiredArrayField(seedJson, \"segments\")", service_source)
+        self.assertIn("SeedPathBranchResolver.resolve(design, paramsJson)", service_source)
+        self.assertNotIn("JsonSupport.requiredArrayField(seedJson, \"segments\")", service_source)
         self.assertIn("net.getPIPs()", service_source)
         self.assertIn("routeMapCache", service_source)
         self.assertIn("branchCache", service_source)

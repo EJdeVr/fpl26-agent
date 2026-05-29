@@ -114,7 +114,6 @@ def build_path_group_branch_extraction_payload(
     seed_pool_payload = _seed_pool_payload(seed_pool_export)
     seed_paths: list[dict[str, Any]] = []
     seen_path_ids: set[str] = set()
-    segment_count = 0
     for path_index, path in enumerate(_seed_paths(seed_pool_payload)):
         path_id = _seed_path_id(path)
         if path_id in seen_path_ids:
@@ -130,39 +129,12 @@ def build_path_group_branch_extraction_payload(
             path.get("timing_endpoint_pin"),
             f"paths[{path_index}].timing_endpoint_pin",
         )
-        ordered_nets = _string_sequence(
-            path.get("ordered_nets"),
-            f"paths[{path_index}].ordered_nets",
+        ordered_pins = _string_sequence(
+            path.get("ordered_pins"),
+            f"paths[{path_index}].ordered_pins",
         )
-        source_pins = _string_sequence(
-            path.get("net_source_pins"),
-            f"paths[{path_index}].net_source_pins",
-        )
-        sink_pins = _string_sequence(
-            path.get("net_sink_pins"),
-            f"paths[{path_index}].net_sink_pins",
-        )
-        if len(ordered_nets) != len(source_pins) or len(ordered_nets) != len(sink_pins):
-            raise PathGroupBranchExtractionError(
-                "ordered_nets, net_source_pins, and net_sink_pins must align for "
-                f"{path_id}: nets={len(ordered_nets)} sources={len(source_pins)} "
-                f"sinks={len(sink_pins)}"
-            )
-        segments = []
-        for segment_index, (net_name, source_pin, sink_pin) in enumerate(
-            zip(ordered_nets, source_pins, sink_pins, strict=True)
-        ):
-            segments.append(
-                {
-                    "path_id": path_id,
-                    "path_rank": path_rank,
-                    "segment_index": segment_index,
-                    "net_name": net_name,
-                    "source_pin": source_pin,
-                    "sink_pin": sink_pin,
-                }
-            )
-        segment_count += len(segments)
+        if not ordered_pins:
+            raise PathGroupBranchExtractionError(f"{path_id} ordered_pins must be non-empty")
         seed_paths.append(
             {
                 "path_id": path_id,
@@ -170,7 +142,7 @@ def build_path_group_branch_extraction_payload(
                 "slack_ns": slack_ns,
                 "timing_startpoint_pin": startpoint,
                 "timing_endpoint_pin": endpoint,
-                "segments": segments,
+                "ordered_pins": ordered_pins,
             }
         )
     seed_paths.sort(key=lambda item: (item["path_rank"], item["path_id"]))
@@ -183,7 +155,6 @@ def build_path_group_branch_extraction_payload(
             "query": _json_copy(seed_pool_payload.get("query", {})),
         },
         "requested_seed_path_count": len(seed_paths),
-        "requested_segment_count": segment_count,
         "seed_paths": seed_paths,
         "limits": {
             "max_net_pips_for_branch_extraction": max_net_pips,
@@ -210,7 +181,7 @@ def extract_path_group_seed_branches(
         ),
         rw_max_branch_walk_pips=rw_max_branch_walk_pips,
     )
-    if payload["requested_segment_count"] == 0:
+    if payload["requested_seed_path_count"] == 0:
         return empty_path_group_branch_extraction_report(payload)
     response = rw_worker.extract_path_group_seed_branches(request_payload=payload)
     return validate_path_group_branch_extraction_report(
@@ -445,11 +416,12 @@ def _validate_report_against_request(
         "expected_payload.requested_seed_path_count",
     ):
         raise PathGroupBranchExtractionError("requested_seed_path_count mismatch")
-    if requested_segment_count != _non_negative_int(
-        expected_payload.get("requested_segment_count"),
-        "expected_payload.requested_segment_count",
-    ):
-        raise PathGroupBranchExtractionError("requested_segment_count mismatch")
+    if "requested_segment_count" in expected_payload:
+        if requested_segment_count != _non_negative_int(
+            expected_payload.get("requested_segment_count"),
+            "expected_payload.requested_segment_count",
+        ):
+            raise PathGroupBranchExtractionError("requested_segment_count mismatch")
     expected_limits = _mapping(expected_payload.get("limits"), "expected_payload.limits")
     if {
         "max_net_pips_for_branch_extraction": _positive_int(

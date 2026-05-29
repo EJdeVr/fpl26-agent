@@ -392,6 +392,7 @@ class RwWorkerClient:
         checkpoint: CheckpointIdentity,
         seed_pool_export: object,
         path_group_clustering: Mapping[str, Any] | object,
+        branch_extraction_report: Mapping[str, Any] | object | None = None,
         generated_tcl: Mapping[str, Any] | object | None = None,
         mapping_only: bool = True,
         high_fanout_min: int | None = None,
@@ -443,6 +444,7 @@ class RwWorkerClient:
         request_payload = build_path_group_predicate_mapping_payload(
             checkpoint=checkpoint,
             seed_pool_export=seed_pool_export,
+            branch_extraction_report=branch_extraction_report,
             path_group_clustering=path_group_clustering,
             generated_tcl=generated_tcl,
             mapping_only=mapping_only,

@@ -127,8 +127,11 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         self.assertEqual(request.call_args.args[0], "extract_path_group_seed_branches")
         self.assertEqual(request.call_args.kwargs["timeout_sec"], 66)
         params = request.call_args.kwargs["params"]
-        self.assertEqual(params["requested_segment_count"], 1)
-        self.assertEqual(params["seed_paths"][0]["segments"][0]["net_name"], "net_a")
+        self.assertNotIn("requested_segment_count", params)
+        self.assertEqual(
+            params["seed_paths"][0]["ordered_pins"],
+            ["top/src/C", "top/src/Q", "top/dst/D"],
+        )
 
     def test_path_group_branch_extraction_rejects_bad_worker_response(self) -> None:
         client = RwWorkerClient(feature_timeout_sec=66)
@@ -1613,7 +1616,6 @@ def path_group_branch_request_payload():
             "sha256": "a" * 64,
         },
         "requested_seed_path_count": 1,
-        "requested_segment_count": 1,
         "seed_paths": [
             {
                 "path_id": "seed_path_0001",
@@ -1621,16 +1623,7 @@ def path_group_branch_request_payload():
                 "slack_ns": -0.25,
                 "timing_startpoint_pin": "top/src/C",
                 "timing_endpoint_pin": "top/dst/D",
-                "segments": [
-                    {
-                        "path_id": "seed_path_0001",
-                        "path_rank": 1,
-                        "segment_index": 0,
-                        "net_name": "net_a",
-                        "source_pin": "top/src/Q",
-                        "sink_pin": "top/dst/D",
-                    }
-                ],
+                "ordered_pins": ["top/src/C", "top/src/Q", "top/dst/D"],
             }
         ],
         "limits": {
@@ -1647,7 +1640,7 @@ def complete_path_group_branch_report(request_payload):
         "source": PATH_GROUP_BRANCH_EXTRACTION_SOURCE,
         "checkpoint_identity": dict(request_payload["checkpoint"]),
         "requested_seed_path_count": request_payload["requested_seed_path_count"],
-        "requested_segment_count": request_payload["requested_segment_count"],
+        "requested_segment_count": 1,
         "resolved_segment_count": 1,
         "unresolved_segment_count": 0,
         "segments": [

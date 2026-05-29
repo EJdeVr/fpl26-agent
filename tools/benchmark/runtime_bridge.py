@@ -260,6 +260,7 @@ def _project_timeline_details(
     compact: dict[str, Any] = {}
     keep_keys = {
         "action_id",
+        "artifact_count",
         "available_action_count",
         "benchmark_id",
         "candidate_count",
@@ -276,15 +277,21 @@ def _project_timeline_details(
         "input_before",
         "max_iterations",
         "message",
+        "operation",
         "planner",
+        "producer",
         "promoted_count",
+        "requested_segment_count",
         "runtime",
         "scenario",
         "scenario_index",
         "scenario_total",
+        "seed_pool_nworst",
+        "seed_pool_size",
         "selected_action_spec",
         "status",
         "stop_reason",
+        "target_clock",
         "tool",
         "total_elapsed_sec",
     }
@@ -584,6 +591,14 @@ def run_one_scenario(
     boundary_request_trace: tuple[dict[str, Any], ...] = ()
     runtime_planner = None
     dcp_cleanup = DcpCleanupResult()
+    feature_artifact_paths: list[Path] = []
+    artifacts: dict[str, Any] = {
+        "recipe_provenance_artifact_paths": [],
+        "movement_proof_artifact_paths": [],
+        "equivalence_artifact_paths": [],
+        "feature_artifact_paths": feature_artifact_paths,
+        "feature_operation_timing_path": None,
+    }
     try:
         validate_artifact_id(benchmark_id)
         timeline.event(
@@ -848,7 +863,29 @@ def run_one_scenario(
             )
         final_identity = timeline.timed("official.final_identity", lambda: fingerprint_checkpoint(paths.official_output))
         input_after = timeline.timed("input.identity.after", lambda: fingerprint_checkpoint(dcp_path))
-        artifacts = collect_artifacts(result, paths)
+        artifact_write_started = time.perf_counter()
+        feature_artifact_paths = write_feature_extraction_artifacts(result, paths)
+        feature_artifact_write_duration_sec = time.perf_counter() - artifact_write_started
+        timeline.event(
+            "feature_extraction.artifact_writing",
+            duration_sec=feature_artifact_write_duration_sec,
+            details={
+                "producer": "tools.benchmark.runtime_bridge",
+                "artifact_count": len(feature_artifact_paths),
+            },
+        )
+        feature_operation_timing_path = write_feature_operation_timing_artifact(
+            result,
+            paths,
+            artifact_write_duration_sec=feature_artifact_write_duration_sec,
+            feature_artifact_count=len(feature_artifact_paths),
+        )
+        artifacts = collect_artifacts(
+            result,
+            paths,
+            feature_artifact_paths=feature_artifact_paths,
+            feature_operation_timing_path=feature_operation_timing_path,
+        )
         provenance_records = load_recipe_provenance_records(artifacts["recipe_provenance_artifact_paths"])
         movement_proof_records = load_movement_proof_records(
             artifacts["movement_proof_artifact_paths"]
@@ -1037,6 +1074,12 @@ def run_one_scenario(
             if result is None
             else [str(path) for path in result.artifacts["movement_proof_artifact_paths"]]
         ),
+        "feature_artifact_paths": [str(path) for path in artifacts["feature_artifact_paths"]],
+        "feature_operation_timing_path": (
+            None
+            if artifacts.get("feature_operation_timing_path") is None
+            else str(artifacts["feature_operation_timing_path"])
+        ),
         "timestamp_utc": now_utc(),
     }
     write_scenario_contract_files(
@@ -1088,7 +1131,75 @@ def relax_policy_for_forced_scenario(config: AgentConfig) -> AgentConfig:
     return replace(config, policy=relaxed)
 
 
-def collect_artifacts(result: RunSummary, paths: ScenarioRunPaths) -> dict[str, Any]:
+def write_feature_extraction_artifacts(
+    result: RunSummary,
+    paths: ScenarioRunPaths,
+) -> tuple[Path, ...]:
+    measurement = getattr(result, "final_measurement", None)
+    feature_result = getattr(measurement, "feature_extraction_result", None)
+    artifacts = getattr(feature_result, "artifacts", None)
+    if not isinstance(artifacts, Mapping):
+        return ()
+    paths.artifact_root.mkdir(parents=True, exist_ok=True)
+    written: list[Path] = []
+    for name, payload in sorted(artifacts.items()):
+        filename = str(name)
+        if not filename or "/" in filename or "\\" in filename or filename in {".", ".."}:
+            raise ValueError(f"Invalid feature artifact filename: {filename!r}")
+        written.append(write_json_atomic(paths.artifact_root / filename, payload))
+    return tuple(written)
+
+
+def write_feature_operation_timing_artifact(
+    result: RunSummary,
+    paths: ScenarioRunPaths,
+    *,
+    artifact_write_duration_sec: float,
+    feature_artifact_count: int,
+) -> Path | None:
+    measurement = getattr(result, "final_measurement", None)
+    feature_result = getattr(measurement, "feature_extraction_result", None)
+    operation_log = getattr(feature_result, "operation_log", None)
+    if operation_log is None:
+        return None
+    operations = [dict(entry) for entry in operation_log]
+    operations.append(
+        {
+            "producer": "tools.benchmark.runtime_bridge",
+            "operation": "write_feature_artifacts",
+            "status": "ok",
+            "duration_sec": round(float(artifact_write_duration_sec), 6),
+            "artifact_count": int(feature_artifact_count),
+        }
+    )
+    successful_durations = [
+        float(entry["duration_sec"])
+        for entry in operations
+        if entry.get("status") == "ok" and isinstance(entry.get("duration_sec"), (int, float))
+    ]
+    payload = {
+        "schema_version": "feature_operation_timing_v1",
+        "source": "FeatureEvidenceExtractionResult.operation_log",
+        "operation_count": len(operations),
+        "total_recorded_operation_duration_sec": round(sum(successful_durations), 6),
+        "operations": operations,
+        "operations_by_duration_desc": sorted(
+            operations,
+            key=lambda entry: float(entry.get("duration_sec") or 0.0),
+            reverse=True,
+        ),
+    }
+    path = paths.log_root / "feature_operation_timing.json"
+    return write_json_atomic(path, payload)
+
+
+def collect_artifacts(
+    result: RunSummary,
+    paths: ScenarioRunPaths,
+    *,
+    feature_artifact_paths: tuple[Path, ...] = (),
+    feature_operation_timing_path: Path | None = None,
+) -> dict[str, Any]:
     artifacts = dict(result.artifacts)
     scratch_paths = surviving_scratch_dcps(paths.scratch_root)
     lifecycle_paths = lifecycle_working_best_dcps(paths.scratch_root)
@@ -1096,6 +1207,8 @@ def collect_artifacts(result: RunSummary, paths: ScenarioRunPaths) -> dict[str, 
     artifacts["surviving_scratch_paths"] = scratch_paths
     artifacts["lifecycle_working_best_paths"] = lifecycle_paths
     artifacts["preserved_candidate_paths"] = preserved_candidate_paths
+    artifacts["feature_artifact_paths"] = feature_artifact_paths
+    artifacts["feature_operation_timing_path"] = feature_operation_timing_path
     return artifacts
 
 

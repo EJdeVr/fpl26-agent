@@ -19,6 +19,7 @@ tools/custom_timing_model/
 tools/code_health/
 tools/feature_extraction/_work/
 tools/feature_extraction/outputs/
+tools/feature_extraction/tmp/
 tools/legacy_development/
 tools/phase7/*
 !tools/phase7/run_recipe_portfolio_benchmark.py

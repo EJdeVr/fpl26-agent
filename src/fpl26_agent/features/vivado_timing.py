@@ -100,6 +100,45 @@ class VivadoCriticalPathRecord:
 
 
 @dataclass(frozen=True)
+class VivadoPathGroupSeedRecord:
+    path_rank: int
+    slack_ns: float
+    requirement_ns: float
+    datapath_delay_ns: float
+    net_delay_ns: float
+    logic_delay_ns: float
+    net_delay_percent: float
+    logic_delay_percent: float
+    logic_levels: int
+    original_vivado_clock_group: str
+    timing_startpoint_pin: str
+    timing_endpoint_pin: str
+    ordered_pins: tuple[str, ...]
+    startpoint_clock: str | None = None
+    endpoint_clock: str | None = None
+    setup_clock_skew_ns: float | None = None
+    clock_uncertainty_ns: float | None = None
+    clock_pessimism_ns: float | None = None
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "path_rank": self.path_rank,
+            "slack_ns": self.slack_ns,
+            "requirement_ns": self.requirement_ns,
+            "datapath_delay_ns": self.datapath_delay_ns,
+            "net_delay_ns": self.net_delay_ns,
+            "logic_delay_ns": self.logic_delay_ns,
+            "net_delay_percent": self.net_delay_percent,
+            "logic_delay_percent": self.logic_delay_percent,
+            "logic_levels": self.logic_levels,
+            "original_vivado_clock_group": self.original_vivado_clock_group,
+            "timing_startpoint_pin": self.timing_startpoint_pin,
+            "timing_endpoint_pin": self.timing_endpoint_pin,
+            "ordered_pins": list(self.ordered_pins),
+        }
+
+
+@dataclass(frozen=True)
 class VivadoCriticalPathExport:
     target_clock: str
     query_mode: str
@@ -111,7 +150,7 @@ class VivadoCriticalPathExport:
     timing_path_max_branch_records: int
     timing_path_branch_pair_scan_limit: int
     timing_path_segment_fallback_limit: int
-    paths: tuple[VivadoCriticalPathRecord, ...]
+    paths: tuple[VivadoCriticalPathRecord | VivadoPathGroupSeedRecord, ...]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -147,14 +186,10 @@ class VivadoPathGroupSeedPoolExport:
     slack_filter_applied_in: str
     no_report_unconstrained: bool
     timing_path_max_ordered_pins: int
-    timing_path_max_ordered_cells: int
-    timing_path_max_branch_records: int
-    timing_path_branch_pair_scan_limit: int
-    timing_path_segment_fallback_limit: int
     queried_path_count: int
     failing_path_count: int
     filtered_non_failing_path_count: int
-    paths: tuple[VivadoCriticalPathRecord, ...]
+    paths: tuple[VivadoPathGroupSeedRecord, ...]
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -172,10 +207,6 @@ class VivadoPathGroupSeedPoolExport:
                 "slack_filter_applied_in": self.slack_filter_applied_in,
                 "no_report_unconstrained": self.no_report_unconstrained,
                 "timing_path_max_ordered_pins": self.timing_path_max_ordered_pins,
-                "timing_path_max_ordered_cells": self.timing_path_max_ordered_cells,
-                "timing_path_max_branch_records": self.timing_path_max_branch_records,
-                "timing_path_branch_pair_scan_limit": self.timing_path_branch_pair_scan_limit,
-                "timing_path_segment_fallback_limit": self.timing_path_segment_fallback_limit,
                 "queried_path_count": self.queried_path_count,
                 "failing_path_count": self.failing_path_count,
                 "filtered_non_failing_path_count": (
@@ -242,11 +273,7 @@ def export_vivado_critical_paths(
             (
                 "fpl26_export_vivado_critical_paths "
                 f"{tcl_word(target_clock.strip())} {max_paths} {nworst} "
-                f"{timing_path_max_ordered_pins} "
-                f"{timing_path_max_ordered_cells} "
-                f"{timing_path_max_branch_records} "
-                f"{timing_path_branch_pair_scan_limit} "
-                f"{timing_path_segment_fallback_limit}"
+                f"{timing_path_max_ordered_pins}"
             ),
         ]
     )
@@ -264,10 +291,6 @@ def export_path_group_seed_pool(
     seed_pool_size: int = PATH_GROUP_SEED_POOL_SIZE_DEFAULT,
     seed_pool_nworst: int = PATH_GROUP_SEED_POOL_NWORST_DEFAULT,
     timing_path_max_ordered_pins: int = TIMING_PATH_MAX_ORDERED_PINS_DEFAULT,
-    timing_path_max_ordered_cells: int = TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT,
-    timing_path_max_branch_records: int = TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT,
-    timing_path_branch_pair_scan_limit: int = TIMING_PATH_BRANCH_PAIR_SCAN_LIMIT_DEFAULT,
-    timing_path_segment_fallback_limit: int = TIMING_PATH_SEGMENT_FALLBACK_LIMIT_DEFAULT,
 ) -> VivadoPathGroupSeedPoolExport:
     if not isinstance(target_clock, str) or not target_clock.strip():
         raise VivadoTimingExportError("target_clock must be a non-empty string")
@@ -286,26 +309,6 @@ def export_path_group_seed_pool(
         "timing_path_max_ordered_pins",
         exception_type=VivadoTimingExportError,
     )
-    timing_path_max_ordered_cells = validate_feature_extraction_limit(
-        timing_path_max_ordered_cells,
-        "timing_path_max_ordered_cells",
-        exception_type=VivadoTimingExportError,
-    )
-    timing_path_max_branch_records = validate_feature_extraction_limit(
-        timing_path_max_branch_records,
-        "timing_path_max_branch_records",
-        exception_type=VivadoTimingExportError,
-    )
-    timing_path_branch_pair_scan_limit = validate_feature_extraction_limit(
-        timing_path_branch_pair_scan_limit,
-        "timing_path_branch_pair_scan_limit",
-        exception_type=VivadoTimingExportError,
-    )
-    timing_path_segment_fallback_limit = validate_feature_extraction_limit(
-        timing_path_segment_fallback_limit,
-        "timing_path_segment_fallback_limit",
-        exception_type=VivadoTimingExportError,
-    )
     tcl_path = Path(vivado_session.project_root) / "tcl" / "feature_extraction.tcl"
     script = "\n".join(
         [
@@ -314,11 +317,7 @@ def export_path_group_seed_pool(
                 "fpl26_export_path_group_seed_pool "
                 f"{tcl_word(target_clock.strip())} "
                 f"{seed_pool_size} {seed_pool_nworst} "
-                f"{timing_path_max_ordered_pins} "
-                f"{timing_path_max_ordered_cells} "
-                f"{timing_path_max_branch_records} "
-                f"{timing_path_branch_pair_scan_limit} "
-                f"{timing_path_segment_fallback_limit}"
+                f"{timing_path_max_ordered_pins}"
             ),
         ]
     )
@@ -331,7 +330,7 @@ def export_path_group_seed_pool(
 
 def parse_vivado_critical_paths_output(output: str) -> VivadoCriticalPathExport:
     header_fields: dict[str, str] | None = None
-    paths: list[VivadoCriticalPathRecord] = []
+    paths: list[VivadoCriticalPathRecord | VivadoPathGroupSeedRecord] = []
     for line in output.splitlines():
         if line.startswith(TIMING_ERROR_RECORD_PREFIX + " "):
             fields = _parse_status_line(line, TIMING_ERROR_RECORD_PREFIX)
@@ -348,7 +347,12 @@ def parse_vivado_critical_paths_output(output: str) -> VivadoCriticalPathExport:
             continue
         if line.startswith(TIMING_PATH_RECORD_PREFIX + " "):
             fields = _parse_status_line(line, TIMING_PATH_RECORD_PREFIX)
-            paths.append(_parse_path_record(fields, expected_rank=len(paths) + 1))
+            if "ordered_nets" in fields:
+                paths.append(_parse_path_record(fields, expected_rank=len(paths) + 1))
+            else:
+                paths.append(
+                    _parse_seed_pool_path_record(fields, expected_rank=len(paths) + 1)
+                )
 
     if header_fields is None:
         raise VivadoTimingExportError(
@@ -362,7 +366,7 @@ def parse_vivado_critical_paths_output(output: str) -> VivadoCriticalPathExport:
 
 def parse_path_group_seed_pool_output(output: str) -> VivadoPathGroupSeedPoolExport:
     header_fields: dict[str, str] | None = None
-    paths: list[VivadoCriticalPathRecord] = []
+    paths: list[VivadoPathGroupSeedRecord] = []
     for line in output.splitlines():
         if line.startswith(TIMING_ERROR_RECORD_PREFIX + " "):
             fields = _parse_status_line(line, TIMING_ERROR_RECORD_PREFIX)
@@ -385,7 +389,9 @@ def parse_path_group_seed_pool_output(output: str) -> VivadoPathGroupSeedPoolExp
             continue
         if line.startswith(TIMING_PATH_RECORD_PREFIX + " "):
             fields = _parse_status_line(line, TIMING_PATH_RECORD_PREFIX)
-            paths.append(_parse_path_record(fields, expected_rank=len(paths) + 1))
+            paths.append(
+                _parse_seed_pool_path_record(fields, expected_rank=len(paths) + 1)
+            )
 
     if header_fields is None:
         raise VivadoTimingExportError(
@@ -396,7 +402,7 @@ def parse_path_group_seed_pool_output(output: str) -> VivadoPathGroupSeedPoolExp
 
 def _parse_export_header(
     fields: dict[str, str],
-    paths: tuple[VivadoCriticalPathRecord, ...],
+    paths: tuple[VivadoCriticalPathRecord | VivadoPathGroupSeedRecord, ...],
 ) -> VivadoCriticalPathExport:
     schema_version = _require_int(fields, "schema_version")
     if schema_version != TCL_RECORD_SCHEMA_VERSION:
@@ -422,35 +428,46 @@ def _parse_export_header(
         fields,
         "timing_path_max_ordered_pins",
     )
-    timing_path_max_ordered_cells = _positive_int_field(
-        fields,
-        "timing_path_max_ordered_cells",
+    timing_path_max_ordered_cells = (
+        _positive_int_field(fields, "timing_path_max_ordered_cells")
+        if "timing_path_max_ordered_cells" in fields
+        else TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT
     )
-    timing_path_max_branch_records = _positive_int_field(
-        fields,
-        "timing_path_max_branch_records",
+    timing_path_max_branch_records = (
+        _positive_int_field(fields, "timing_path_max_branch_records")
+        if "timing_path_max_branch_records" in fields
+        else TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT
     )
-    timing_path_branch_pair_scan_limit = _positive_int_field(
-        fields,
-        "timing_path_branch_pair_scan_limit",
+    timing_path_branch_pair_scan_limit = (
+        _positive_int_field(fields, "timing_path_branch_pair_scan_limit")
+        if "timing_path_branch_pair_scan_limit" in fields
+        else TIMING_PATH_BRANCH_PAIR_SCAN_LIMIT_DEFAULT
     )
-    timing_path_segment_fallback_limit = _non_negative_int_field(
-        fields,
-        "timing_path_segment_fallback_limit",
+    timing_path_segment_fallback_limit = (
+        _non_negative_int_field(fields, "timing_path_segment_fallback_limit")
+        if "timing_path_segment_fallback_limit" in fields
+        else TIMING_PATH_SEGMENT_FALLBACK_LIMIT_DEFAULT
     )
-    _verify_path_limits_match_header(
-        paths,
-        {
-            "ordered_pins": timing_path_max_ordered_pins,
-            "ordered_cells": timing_path_max_ordered_cells,
-            "branch_records": timing_path_max_branch_records,
-        },
-    )
-    _verify_branch_extraction_budgets_match_header(
-        paths,
-        branch_pair_scan_limit=timing_path_branch_pair_scan_limit,
-        segment_fallback_limit=timing_path_segment_fallback_limit,
-    )
+    if all(isinstance(path, VivadoCriticalPathRecord) for path in paths):
+        _verify_path_limits_match_header(
+            paths,
+            {
+                "ordered_pins": timing_path_max_ordered_pins,
+                "ordered_cells": timing_path_max_ordered_cells,
+                "branch_records": timing_path_max_branch_records,
+            },
+        )
+        _verify_branch_extraction_budgets_match_header(
+            paths,
+            branch_pair_scan_limit=timing_path_branch_pair_scan_limit,
+            segment_fallback_limit=timing_path_segment_fallback_limit,
+        )
+    else:
+        _verify_minimal_seed_path_limits_match_header(
+            [path for path in paths if isinstance(path, VivadoPathGroupSeedRecord)],
+            timing_path_max_ordered_pins,
+        )
+        _verify_seed_pool_slack_order(paths)
     return VivadoCriticalPathExport(
         target_clock=_require_field(fields, "target_clock"),
         query_mode=_require_field(fields, "mode"),
@@ -468,7 +485,7 @@ def _parse_export_header(
 
 def _parse_seed_pool_header(
     fields: dict[str, str],
-    paths: tuple[VivadoCriticalPathRecord, ...],
+    paths: tuple[VivadoPathGroupSeedRecord, ...],
 ) -> VivadoPathGroupSeedPoolExport:
     schema_version = _require_int(fields, "schema_version")
     if schema_version != TCL_RECORD_SCHEMA_VERSION:
@@ -527,22 +544,6 @@ def _parse_seed_pool_header(
         fields,
         "timing_path_max_ordered_pins",
     )
-    timing_path_max_ordered_cells = _positive_int_field(
-        fields,
-        "timing_path_max_ordered_cells",
-    )
-    timing_path_max_branch_records = _positive_int_field(
-        fields,
-        "timing_path_max_branch_records",
-    )
-    timing_path_branch_pair_scan_limit = _positive_int_field(
-        fields,
-        "timing_path_branch_pair_scan_limit",
-    )
-    timing_path_segment_fallback_limit = _non_negative_int_field(
-        fields,
-        "timing_path_segment_fallback_limit",
-    )
     queried_path_count = _non_negative_int_field(fields, "queried_path_count")
     failing_path_count = _non_negative_int_field(fields, "failing_path_count")
     filtered_non_failing_path_count = _non_negative_int_field(
@@ -559,18 +560,9 @@ def _parse_seed_pool_header(
             "Path-group seed-pool returned more paths than requested"
         )
 
-    _verify_path_limits_match_header(
+    _verify_minimal_seed_path_limits_match_header(
         paths,
-        {
-            "ordered_pins": timing_path_max_ordered_pins,
-            "ordered_cells": timing_path_max_ordered_cells,
-            "branch_records": timing_path_max_branch_records,
-        },
-    )
-    _verify_branch_extraction_budgets_match_header(
-        paths,
-        branch_pair_scan_limit=timing_path_branch_pair_scan_limit,
-        segment_fallback_limit=timing_path_segment_fallback_limit,
+        timing_path_max_ordered_pins,
     )
     _verify_seed_pool_slack_order(paths)
 
@@ -622,10 +614,6 @@ def _parse_seed_pool_header(
         slack_filter_applied_in=slack_filter_applied_in,
         no_report_unconstrained=no_report_unconstrained,
         timing_path_max_ordered_pins=timing_path_max_ordered_pins,
-        timing_path_max_ordered_cells=timing_path_max_ordered_cells,
-        timing_path_max_branch_records=timing_path_max_branch_records,
-        timing_path_branch_pair_scan_limit=timing_path_branch_pair_scan_limit,
-        timing_path_segment_fallback_limit=timing_path_segment_fallback_limit,
         queried_path_count=queried_path_count,
         failing_path_count=failing_path_count,
         filtered_non_failing_path_count=filtered_non_failing_path_count,
@@ -633,7 +621,9 @@ def _parse_seed_pool_header(
     )
 
 
-def _verify_seed_pool_slack_order(paths: Sequence[VivadoCriticalPathRecord]) -> None:
+def _verify_seed_pool_slack_order(
+    paths: Sequence[VivadoCriticalPathRecord | VivadoPathGroupSeedRecord],
+) -> None:
     previous_slack: float | None = None
     for path in paths:
         if previous_slack is not None and path.slack_ns < previous_slack:
@@ -641,6 +631,65 @@ def _verify_seed_pool_slack_order(paths: Sequence[VivadoCriticalPathRecord]) -> 
                 "Path-group seed-pool paths must preserve slack sort order"
             )
         previous_slack = path.slack_ns
+
+
+def _parse_seed_pool_path_record(
+    fields: dict[str, str],
+    *,
+    expected_rank: int,
+) -> VivadoPathGroupSeedRecord:
+    schema_version = _require_int(fields, "schema_version")
+    if schema_version != TCL_RECORD_SCHEMA_VERSION:
+        raise VivadoTimingExportError(
+            f"Unexpected Tcl seed path schema_version: {schema_version}"
+        )
+    path_rank = _require_int(fields, "path_rank")
+    if path_rank != expected_rank:
+        raise VivadoTimingExportError(
+            f"Seed path rank drift: expected={expected_rank} actual={path_rank}"
+        )
+    datapath_delay_ns = _require_float(fields, "datapath_delay_ns")
+    net_delay_ns = _require_float(fields, "net_delay_ns")
+    logic_delay_ns = _require_float(fields, "logic_delay_ns")
+    net_delay_percent = _require_float(fields, "net_delay_percent")
+    logic_delay_percent = _require_float(fields, "logic_delay_percent")
+    if datapath_delay_ns <= 0.0:
+        raise VivadoTimingExportError("datapath_delay_ns must be positive")
+    if net_delay_ns < 0.0 or logic_delay_ns < 0.0:
+        raise VivadoTimingExportError("net and logic delays must be non-negative")
+    _verify_delay_percent(
+        reported=net_delay_percent,
+        delay_ns=net_delay_ns,
+        datapath_delay_ns=datapath_delay_ns,
+        field="net_delay_percent",
+    )
+    _verify_delay_percent(
+        reported=logic_delay_percent,
+        delay_ns=logic_delay_ns,
+        datapath_delay_ns=datapath_delay_ns,
+        field="logic_delay_percent",
+    )
+    return VivadoPathGroupSeedRecord(
+        path_rank=path_rank,
+        slack_ns=_require_float(fields, "slack_ns"),
+        requirement_ns=_require_float(fields, "requirement_ns"),
+        datapath_delay_ns=datapath_delay_ns,
+        net_delay_ns=net_delay_ns,
+        logic_delay_ns=logic_delay_ns,
+        net_delay_percent=net_delay_percent,
+        logic_delay_percent=logic_delay_percent,
+        logic_levels=_require_int(fields, "logic_levels"),
+        original_vivado_clock_group=_require_field(fields, "original_vivado_clock_group"),
+        timing_startpoint_pin=_parse_single_name(
+            _require_field(fields, "timing_startpoint_pin"),
+            "timing_startpoint_pin",
+        ),
+        timing_endpoint_pin=_parse_single_name(
+            _require_field(fields, "timing_endpoint_pin"),
+            "timing_endpoint_pin",
+        ),
+        ordered_pins=_require_non_empty_names(fields, "ordered_pins"),
+    )
 
 
 def _parse_path_record(
@@ -1037,6 +1086,17 @@ def _verify_path_limits_match_header(
                     f"Path rank {path.path_rank} {name} limit does not match "
                     "timing export header"
                 )
+
+
+def _verify_minimal_seed_path_limits_match_header(
+    paths: Sequence[VivadoPathGroupSeedRecord],
+    max_ordered_pins: int,
+) -> None:
+    for path in paths:
+        if len(path.ordered_pins) > max_ordered_pins:
+            raise VivadoTimingExportError(
+                f"Path rank {path.path_rank} ordered_pins exceeds timing export header"
+            )
 
 
 def _verify_branch_extraction_budgets_match_header(

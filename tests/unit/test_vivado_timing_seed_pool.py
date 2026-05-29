@@ -14,7 +14,7 @@ from fpl26_agent.features.vivado_timing import (
 
 
 class VivadoTimingSeedPoolTests(unittest.TestCase):
-    def test_parser_accepts_valid_seed_pool_with_segment_evidence(self) -> None:
+    def test_parser_accepts_valid_minimal_seed_pool(self) -> None:
         export = parse_path_group_seed_pool_output(_seed_pool_output())
 
         self.assertEqual(export.target_clock, "clk_fpl26contest")
@@ -33,8 +33,7 @@ class VivadoTimingSeedPoolTests(unittest.TestCase):
         self.assertEqual([path.slack_ns for path in export.paths], [-0.2, -0.1])
         self.assertTrue(all(path.slack_ns < 0.0 for path in export.paths))
         first = export.paths[0]
-        self.assertEqual(len(first.ordered_nets), len(first.net_source_pins))
-        self.assertEqual(len(first.ordered_nets), len(first.net_sink_pins))
+        self.assertEqual(first.ordered_pins, ("top/src_reg/C", "top/dst1/D"))
 
         payload = export.to_dict()
         self.assertEqual(
@@ -42,6 +41,12 @@ class VivadoTimingSeedPoolTests(unittest.TestCase):
             PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
         )
         self.assertEqual(payload["query"]["mode"], "path_group_seed_pool")
+        self.assertNotIn("timing_path_max_branch_records", payload["query"])
+        self.assertNotIn("timing_path_branch_pair_scan_limit", payload["query"])
+        self.assertNotIn("timing_path_segment_fallback_limit", payload["query"])
+        self.assertNotIn("ordered_nets", payload["paths"][0])
+        self.assertNotIn("net_source_pins", payload["paths"][0])
+        self.assertNotIn("branch_extraction", payload["paths"][0])
 
     def test_parser_allows_empty_seed_pool(self) -> None:
         export = parse_path_group_seed_pool_output(
@@ -105,14 +110,14 @@ class VivadoTimingSeedPoolTests(unittest.TestCase):
         self.assertEqual(len(export.paths), 1)
         self.assertEqual(export.paths[0].slack_ns, -0.2)
 
-    def test_parser_rejects_malformed_segment_evidence(self) -> None:
+    def test_parser_rejects_missing_ordered_pins(self) -> None:
         malformed_path = _path_record(1, -0.2, "top/dst1/D").replace(
-            "net_sink_pins=top/dst1/D",
-            "net_sink_pins=top/dst1/D|top/extra/D",
+            " ordered_pins=top/src_reg/C|top/dst1/D",
+            "",
         )
         output = _seed_pool_output(path_lines=(malformed_path,), queried=1, failing=1)
 
-        with self.assertRaisesRegex(VivadoTimingExportError, "must align"):
+        with self.assertRaisesRegex(VivadoTimingExportError, "ordered_pins"):
             parse_path_group_seed_pool_output(output)
 
     def test_parser_rejects_missing_or_invalid_query_metadata(self) -> None:
@@ -229,10 +234,6 @@ def _seed_pool_header(
         f"slack_filter_applied_in={slack_filter_applied_in} "
         "no_report_unconstrained=true "
         "timing_path_max_ordered_pins=8 "
-        "timing_path_max_ordered_cells=8 "
-        "timing_path_max_branch_records=8 "
-        "timing_path_branch_pair_scan_limit=4 "
-        "timing_path_segment_fallback_limit=0 "
         f"queried_path_count={queried} "
         f"failing_path_count={failing} "
         f"filtered_non_failing_path_count={filtered}"
@@ -240,8 +241,6 @@ def _seed_pool_header(
 
 
 def _path_record(rank: int, slack: float, endpoint: str) -> str:
-    source_pin = "top/src_reg/Q"
-    net_name = f"top/net{rank}"
     return (
         "FPL26_FEATURE_TIMING_PATH "
         f"schema_version=1 path_rank={rank} slack_ns={slack:.6f} "
@@ -250,61 +249,8 @@ def _path_record(rank: int, slack: float, endpoint: str) -> str:
         "net_delay_percent=50.000000 logic_delay_percent=50.000000 "
         "logic_levels=3 original_vivado_clock_group=clk_fpl26contest "
         "timing_startpoint_pin=top/src_reg/C "
-        f"timing_endpoint_pin={endpoint} startpoint_clock=clk "
-        "endpoint_clock=clk setup_clock_skew_ns=0.000000 "
-        "clock_uncertainty_ns=0.010000 clock_pessimism_ns=0.000000 "
-        f"ordered_pins=top/src_reg/C|{endpoint} "
-        "ordered_cells=top/src_reg|top/dst_reg "
-        f"ordered_nets={net_name} net_source_pins={source_pin} "
-        f"net_sink_pins={endpoint} "
-        f"first_data_source_pin={source_pin} "
-        f"capture_data_pin={endpoint} "
-        "branch_extraction_source=Vivado%20timing%20path%20adjacent%20pin%20pairs "
-        "branch_extraction_branch_pair_scan_limit=4 "
-        "branch_extraction_segment_fallback_limit=0 "
-        "branch_extraction_adjacent_pair_count=1 "
-        "branch_extraction_candidate_inter_cell_pair_count_known=true "
-        "branch_extraction_candidate_inter_cell_pair_count=1 "
-        "branch_extraction_candidate_inter_cell_pair_count_seen=1 "
-        "branch_extraction_branch_pairs_scanned=1 "
-        "branch_extraction_branch_pairs_skipped_by_budget_known=true "
-        "branch_extraction_branch_pairs_skipped_by_budget=0 "
-        "branch_extraction_unscanned_adjacent_pair_count_upper_bound=0 "
-        "branch_extraction_segment_fallback_attempted_count=0 "
-        "branch_extraction_segment_fallback_skipped_by_budget=0 "
-        "branch_extraction_resolved_immediate_count=1 "
-        "branch_extraction_resolved_with_segments_count=0 "
-        "branch_extraction_unresolved_no_common_net_count=0 "
-        "branch_extraction_unresolved_branch_pair_count=0 "
-        "branch_extraction_resolved_branch_record_count=1 "
-        "branch_extraction_emitted_branch_record_count=1 "
-        "branch_extraction_source_limited=false "
-        "branch_extraction_status=complete "
-        "branch_extraction_reason= "
-        "evidence_limit_ordered_pins_limit=8 "
-        "evidence_limit_ordered_pins_observed_count=2 "
-        "evidence_limit_ordered_pins_emitted_count=2 "
-        "evidence_limit_ordered_pins_omitted_count=0 "
-        "evidence_limit_ordered_pins_complete=true "
-        "evidence_limit_ordered_pins_truncated_by_cap=false "
-        "evidence_limit_ordered_pins_policy=head_tail_sample_preserving_path_extremes "
-        "evidence_limit_ordered_pins_reason= "
-        "evidence_limit_ordered_cells_limit=8 "
-        "evidence_limit_ordered_cells_observed_count=2 "
-        "evidence_limit_ordered_cells_emitted_count=2 "
-        "evidence_limit_ordered_cells_omitted_count=0 "
-        "evidence_limit_ordered_cells_complete=true "
-        "evidence_limit_ordered_cells_truncated_by_cap=false "
-        "evidence_limit_ordered_cells_policy=head_tail_sample_preserving_path_extremes "
-        "evidence_limit_ordered_cells_reason= "
-        "evidence_limit_branch_records_limit=8 "
-        "evidence_limit_branch_records_observed_count=1 "
-        "evidence_limit_branch_records_emitted_count=1 "
-        "evidence_limit_branch_records_omitted_count=0 "
-        "evidence_limit_branch_records_complete=true "
-        "evidence_limit_branch_records_truncated_by_cap=false "
-        "evidence_limit_branch_records_policy=head_tail_sample_preserving_first_and_capture_branches "
-        "evidence_limit_branch_records_reason="
+        f"timing_endpoint_pin={endpoint} "
+        f"ordered_pins=top/src_reg/C|{endpoint}"
     )
 
 

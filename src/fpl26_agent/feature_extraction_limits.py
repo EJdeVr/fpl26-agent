@@ -78,7 +78,7 @@ _LIMIT_SPECS: dict[str, FeatureExtractionLimitSpec] = {
     "timing_path_segment_fallback_limit": FeatureExtractionLimitSpec(
         policy_name="timing_path_segment_fallback_limit",
         hard_max=1024,
-        purpose="Per-path Vivado get_nets -segments fallback attempts",
+        purpose="Legacy per-path timing branch fallback budget",
         minimum=0,
     ),
     "rw_mapping_max_representative_paths_per_group": FeatureExtractionLimitSpec(

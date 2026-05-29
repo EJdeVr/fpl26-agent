@@ -64,18 +64,28 @@ public final class PathGroupBranchExtractionService {
         if (maxNetPips <= 0 || maxBranchWalkPips <= 0) {
             throw new IllegalArgumentException("Branch extraction limits must be positive");
         }
-        List<SeedPathRequest> seedPaths = parseSeedPaths(paramsJson);
+        SeedPathBranchResolver.ResolutionReport resolverReport =
+            SeedPathBranchResolver.resolve(design, paramsJson);
         int requestedSeedPathCount = JsonSupport.optionalIntField(
             paramsJson,
             "requested_seed_path_count",
-            seedPaths.size()
+            resolverReport.requestedSeedPathCount
         );
-        if (requestedSeedPathCount != seedPaths.size()) {
+        if (requestedSeedPathCount != resolverReport.requestedSeedPathCount) {
             throw new IllegalArgumentException("requested_seed_path_count mismatch");
         }
         List<SegmentRequest> segments = new ArrayList<>();
-        for (SeedPathRequest seedPath : seedPaths) {
-            segments.addAll(seedPath.segments);
+        for (SeedPathBranchResolver.ResolvedSegment segment : resolverReport.resolvedSegments) {
+            segments.add(
+                new SegmentRequest(
+                    segment.pathId,
+                    segment.pathRank,
+                    segment.segmentIndex,
+                    segment.netName,
+                    segment.sourcePin,
+                    segment.sinkPin
+                )
+            );
         }
         int requestedSegmentCount = JsonSupport.optionalIntField(
             paramsJson,
@@ -117,59 +127,9 @@ public final class PathGroupBranchExtractionService {
             resolved,
             unresolved,
             results,
-            context
+            context,
+            resolverReport
         );
-    }
-
-    private static List<SeedPathRequest> parseSeedPaths(String paramsJson) {
-        String arrayJson = JsonSupport.requiredArrayField(paramsJson, "seed_paths");
-        List<String> seedJsons = JsonSupport.objectArrayItems(arrayJson);
-        List<SeedPathRequest> seedPaths = new ArrayList<>();
-        Set<String> seenPathIds = new HashSet<>();
-        for (String seedJson : seedJsons) {
-            String pathId = JsonSupport.requiredStringField(seedJson, "path_id");
-            if (!seenPathIds.add(pathId)) {
-                throw new IllegalArgumentException("Duplicate seed path id: " + pathId);
-            }
-            int pathRank = JsonSupport.requiredStrictIntField(seedJson, "path_rank");
-            if (pathRank <= 0) {
-                throw new IllegalArgumentException("path_rank must be positive");
-            }
-            double slackNs = JsonSupport.requiredDoubleField(seedJson, "slack_ns");
-            if (!Double.isFinite(slackNs)) {
-                throw new IllegalArgumentException("slack_ns must be finite");
-            }
-            String segmentArrayJson = JsonSupport.requiredArrayField(seedJson, "segments");
-            List<SegmentRequest> segments = new ArrayList<>();
-            Set<Integer> seenSegmentIndices = new HashSet<>();
-            for (String segmentJson : JsonSupport.objectArrayItems(segmentArrayJson)) {
-                String segmentPathId = JsonSupport.requiredStringField(segmentJson, "path_id");
-                int segmentPathRank = JsonSupport.requiredStrictIntField(segmentJson, "path_rank");
-                if (!pathId.equals(segmentPathId) || segmentPathRank != pathRank) {
-                    throw new IllegalArgumentException("segment path identity mismatch");
-                }
-                int segmentIndex = JsonSupport.requiredStrictIntField(segmentJson, "segment_index");
-                if (segmentIndex < 0) {
-                    throw new IllegalArgumentException("segment_index must be non-negative");
-                }
-                if (!seenSegmentIndices.add(segmentIndex)) {
-                    throw new IllegalArgumentException("duplicate segment_index for " + pathId);
-                }
-                segments.add(
-                    new SegmentRequest(
-                        pathId,
-                        pathRank,
-                        segmentIndex,
-                        JsonSupport.requiredStringField(segmentJson, "net_name"),
-                        JsonSupport.requiredStringField(segmentJson, "source_pin"),
-                        JsonSupport.requiredStringField(segmentJson, "sink_pin")
-                    )
-                );
-            }
-            segments.sort(Comparator.comparingInt(segment -> segment.segmentIndex));
-            seedPaths.add(new SeedPathRequest(pathId, pathRank, slackNs, segments));
-        }
-        return seedPaths;
     }
 
     private static SegmentResult extractSegment(
@@ -755,7 +715,8 @@ public final class PathGroupBranchExtractionService {
         int resolvedSegmentCount,
         int unresolvedSegmentCount,
         List<SegmentResult> results,
-        BranchExtractionContext context
+        BranchExtractionContext context,
+        SeedPathBranchResolver.ResolutionReport resolverReport
     ) {
         StringBuilder builder = new StringBuilder();
         appendStringField(builder, "schema_version", SCHEMA_VERSION);
@@ -775,6 +736,10 @@ public final class PathGroupBranchExtractionService {
             appendSegment(builder, results.get(index));
         }
         builder.append("]");
+        if (resolverReport != null) {
+            appendFieldName(builder, "seed_path_resolution_diagnostics");
+            builder.append(resolverReport.toSummaryJsonObject());
+        }
         appendCacheMetrics(builder, context);
         appendLimits(builder, context);
         return builder.toString();
@@ -984,25 +949,6 @@ public final class PathGroupBranchExtractionService {
             keys.add(sitePinKey(pin));
         }
         return keys;
-    }
-
-    private static final class SeedPathRequest {
-        private final String pathId;
-        private final int pathRank;
-        private final double slackNs;
-        private final List<SegmentRequest> segments;
-
-        private SeedPathRequest(
-            String pathId,
-            int pathRank,
-            double slackNs,
-            List<SegmentRequest> segments
-        ) {
-            this.pathId = pathId;
-            this.pathRank = pathRank;
-            this.slackNs = slackNs;
-            this.segments = segments;
-        }
     }
 
     private static final class SegmentRequest {

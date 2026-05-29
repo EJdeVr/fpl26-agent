@@ -29,18 +29,6 @@ def export_failing_seed_pool(
     timing_path_max_ordered_pins: int = (
         _vivado_timing.TIMING_PATH_MAX_ORDERED_PINS_DEFAULT
     ),
-    timing_path_max_ordered_cells: int = (
-        _vivado_timing.TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT
-    ),
-    timing_path_max_branch_records: int = (
-        _vivado_timing.TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT
-    ),
-    timing_path_branch_pair_scan_limit: int = (
-        _vivado_timing.TIMING_PATH_BRANCH_PAIR_SCAN_LIMIT_DEFAULT
-    ),
-    timing_path_segment_fallback_limit: int = (
-        _vivado_timing.TIMING_PATH_SEGMENT_FALLBACK_LIMIT_DEFAULT
-    ),
 ) -> VivadoPathGroupSeedPoolExport:
     return _vivado_timing.export_path_group_seed_pool(
         vivado_session,
@@ -48,10 +36,6 @@ def export_failing_seed_pool(
         seed_pool_size=seed_pool_size,
         seed_pool_nworst=seed_pool_nworst,
         timing_path_max_ordered_pins=timing_path_max_ordered_pins,
-        timing_path_max_ordered_cells=timing_path_max_ordered_cells,
-        timing_path_max_branch_records=timing_path_max_branch_records,
-        timing_path_branch_pair_scan_limit=timing_path_branch_pair_scan_limit,
-        timing_path_segment_fallback_limit=timing_path_segment_fallback_limit,
     )
 
 

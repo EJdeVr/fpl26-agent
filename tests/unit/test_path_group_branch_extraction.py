@@ -19,7 +19,7 @@ from fpl26_agent.features.path_group_branch_extraction import (
 )
 
 
-def test_payload_builder_emits_one_segment_per_seed_net_triple() -> None:
+def test_payload_builder_sends_ordered_pin_seed_paths() -> None:
     payload = build_path_group_branch_extraction_payload(
         checkpoint=_checkpoint(),
         seed_pool_export=_seed_pool(),
@@ -28,30 +28,29 @@ def test_payload_builder_emits_one_segment_per_seed_net_triple() -> None:
     )
 
     assert payload["requested_seed_path_count"] == 2
-    assert payload["requested_segment_count"] == 3
+    assert "requested_segment_count" not in payload
     assert [path["path_id"] for path in payload["seed_paths"]] == [
         "seed_path_0001",
         "seed_path_0002",
     ]
-    assert payload["seed_paths"][0]["segments"][0] == {
-        "path_id": "seed_path_0001",
-        "path_rank": 1,
-        "segment_index": 0,
-        "net_name": "net_a",
-        "source_pin": "top/src1/Q",
-        "sink_pin": "top/mid1/D",
-    }
+    assert payload["seed_paths"][0]["ordered_pins"] == [
+        "top/src1/C",
+        "top/src1/Q",
+        "top/mid1/D",
+        "top/mid1/Q",
+        "top/dst1/D",
+    ]
     assert payload["limits"] == {
         "max_net_pips_for_branch_extraction": 4096,
         "max_branch_walk_pips": 1024,
     }
 
 
-def test_payload_builder_rejects_malformed_segment_arrays() -> None:
+def test_payload_builder_rejects_missing_ordered_pins() -> None:
     seed_pool = _seed_pool()
-    seed_pool["paths"][0]["net_sink_pins"].append("top/extra/D")
+    seed_pool["paths"][0]["ordered_pins"] = []
 
-    with pytest.raises(PathGroupBranchExtractionError, match="must align"):
+    with pytest.raises(PathGroupBranchExtractionError, match="ordered_pins"):
         build_path_group_branch_extraction_payload(
             checkpoint=_checkpoint(),
             seed_pool_export=seed_pool,
@@ -223,14 +222,12 @@ def _path_record(
         "slack_ns": -0.1 * rank,
         "timing_startpoint_pin": f"top/src{rank}/C",
         "timing_endpoint_pin": f"top/dst{rank}/D",
-        "ordered_nets": list(nets),
-        "net_source_pins": [
-            f"top/src{rank}/Q" if index == 0 else f"top/mid{rank}/Q"
-            for index, _net in enumerate(nets)
-        ],
-        "net_sink_pins": [
-            f"top/mid{rank}/D" if index == 0 else f"top/dst{rank}/D"
-            for index, _net in enumerate(nets)
+        "ordered_pins": [
+            f"top/src{rank}/C",
+            f"top/src{rank}/Q",
+            f"top/mid{rank}/D",
+            f"top/mid{rank}/Q",
+            f"top/dst{rank}/D",
         ],
     }
 

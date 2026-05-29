@@ -18,9 +18,6 @@ proc fpl26_feature_status_value {value} {
 
 set ::fpl26_feature_default_timing_path_max_ordered_pins 1024
 set ::fpl26_feature_default_timing_path_max_ordered_cells 1024
-set ::fpl26_feature_default_timing_path_max_branch_records 1024
-set ::fpl26_feature_default_timing_path_branch_pair_scan_limit 128
-set ::fpl26_feature_default_timing_path_segment_fallback_limit 16
 
 proc fpl26_feature_validate_positive_integer {field_name value} {
     if {![string is integer -strict $value] || $value < 1} {
@@ -398,320 +395,6 @@ proc fpl26_feature_validate_path_properties {path} {
     }
 }
 
-proc fpl26_feature_pin_cell_name {pin} {
-    set pin_name [get_property NAME $pin]
-    set slash_index [string last "/" $pin_name]
-    if {$slash_index < 0} {
-        return $pin_name
-    }
-    return [string range $pin_name 0 [expr {$slash_index - 1}]]
-}
-
-proc fpl26_feature_oriented_branch_pair {pin_a pin_b} {
-    set direction_a [string toupper [get_property DIRECTION $pin_a]]
-    set direction_b [string toupper [get_property DIRECTION $pin_b]]
-    if {$direction_a eq "OUT" && $direction_b ne "OUT"} {
-        return [list $pin_a $pin_b]
-    }
-    if {$direction_b eq "OUT" && $direction_a ne "OUT"} {
-        return [list $pin_b $pin_a]
-    }
-    return [list $pin_a $pin_b]
-}
-
-proc fpl26_feature_append_unique {values value} {
-    if {$value eq ""} {
-        return $values
-    }
-    if {[lsearch -exact $values $value] < 0} {
-        lappend values $value
-    }
-    return $values
-}
-
-proc fpl26_feature_reset_net_name_cache {} {
-    catch {array unset ::fpl26_feature_net_name_cache}
-    array set ::fpl26_feature_net_name_cache {}
-}
-
-proc fpl26_feature_net_name_candidates_for_pin {pin use_segments} {
-    set pin_name [get_property NAME $pin]
-    set cache_key [format "%d|%s" $use_segments $pin_name]
-    if {[info exists ::fpl26_feature_net_name_cache($cache_key)]} {
-        return $::fpl26_feature_net_name_cache($cache_key)
-    }
-    set names {}
-    if {$use_segments} {
-        set nets [get_nets -segments -quiet -of_objects $pin]
-    } else {
-        set nets [get_nets -quiet -of_objects $pin]
-    }
-    foreach net $nets {
-        set name [get_property NAME $net]
-        set names [fpl26_feature_append_unique $names $name]
-    }
-    set ::fpl26_feature_net_name_cache($cache_key) $names
-    return $names
-}
-
-proc fpl26_feature_common_net_names {source_names sink_names} {
-    set common {}
-    foreach source_name $source_names {
-        foreach sink_name $sink_names {
-            if {$source_name eq $sink_name} {
-                lappend common $source_name
-                break
-            }
-        }
-    }
-    return [lsort -unique $common]
-}
-
-proc fpl26_feature_inter_cell_branch_pair {pin_a pin_b} {
-    if {[fpl26_feature_pin_cell_name $pin_a] eq [fpl26_feature_pin_cell_name $pin_b]} {
-        return {}
-    }
-    return [fpl26_feature_oriented_branch_pair $pin_a $pin_b]
-}
-
-proc fpl26_feature_branch_net_for_pair {
-    source_pin
-    sink_pin
-    segment_fallback_limit
-    segment_fallback_attempted_count_var
-    segment_fallback_skipped_by_budget_var
-} {
-    upvar 1 $segment_fallback_attempted_count_var segment_fallback_attempted_count
-    upvar 1 $segment_fallback_skipped_by_budget_var segment_fallback_skipped_by_budget
-    set source_names [fpl26_feature_net_name_candidates_for_pin $source_pin 0]
-    set sink_names [fpl26_feature_net_name_candidates_for_pin $sink_pin 0]
-    set common_immediate_names [fpl26_feature_common_net_names $source_names $sink_names]
-    if {[llength $common_immediate_names] == 1} {
-        return [dict create status resolved_immediate net_name [lindex $common_immediate_names 0]]
-    }
-    if {[llength $common_immediate_names] > 1} {
-        error [format "selected branch pins resolve to multiple common immediate nets: source_pin=%s sink_pin=%s common_nets=%s" \
-            [get_property NAME $source_pin] [get_property NAME $sink_pin] [join $common_immediate_names ","]]
-    }
-    if {[llength $source_names] == 1 && [llength $sink_names] == 0} {
-        return [dict create status resolved_immediate net_name [lindex $source_names 0]]
-    }
-    if {[llength $sink_names] == 1 && [llength $source_names] == 0} {
-        return [dict create status resolved_immediate net_name [lindex $sink_names 0]]
-    }
-
-    if {$segment_fallback_attempted_count >= $segment_fallback_limit} {
-        incr segment_fallback_skipped_by_budget
-        return [dict create status segment_fallback_skipped_budget net_name {}]
-    }
-
-    incr segment_fallback_attempted_count
-    set source_segments [fpl26_feature_net_name_candidates_for_pin $source_pin 1]
-    set sink_segments [fpl26_feature_net_name_candidates_for_pin $sink_pin 1]
-    set common_names [fpl26_feature_common_net_names $source_segments $sink_segments]
-    foreach source_name $source_names {
-        if {[lsearch -exact $common_names $source_name] >= 0} {
-            return [dict create status resolved_with_segments net_name $source_name]
-        }
-    }
-    foreach sink_name $sink_names {
-        if {[lsearch -exact $common_names $sink_name] >= 0} {
-            return [dict create status resolved_with_segments net_name $sink_name]
-        }
-    }
-    if {[llength $common_names] == 1} {
-        return [dict create status resolved_with_segments net_name [lindex $common_names 0]]
-    }
-    if {[llength $common_names] > 1} {
-        error [format "selected branch pins resolve to multiple common net segments without an immediate endpoint match: source_pin=%s sink_pin=%s common_nets=%s" \
-            [get_property NAME $source_pin] [get_property NAME $sink_pin] [join $common_names ","]]
-    }
-    return [dict create status unresolved_no_common_net net_name {}]
-}
-
-proc fpl26_feature_branch_extraction_for_path {
-    pins
-    branch_pair_scan_limit
-    segment_fallback_limit
-} {
-    set branch_pair_scan_limit [fpl26_feature_validate_positive_integer branch_pair_scan_limit $branch_pair_scan_limit]
-    set segment_fallback_limit [fpl26_feature_validate_nonnegative_integer segment_fallback_limit $segment_fallback_limit]
-    set records {}
-    set pin_count [llength $pins]
-    set adjacent_pair_count [expr {max(0, $pin_count - 1)}]
-    set candidate_inter_cell_pair_count_seen 0
-    set candidate_inter_cell_pair_count_known true
-    set candidate_inter_cell_pair_count 0
-    set branch_pairs_scanned 0
-    set branch_pairs_skipped_by_budget_known true
-    set branch_pairs_skipped_by_budget 0
-    set unscanned_adjacent_pair_count_upper_bound 0
-    set segment_fallback_attempted_count 0
-    set segment_fallback_skipped_by_budget 0
-    set resolved_immediate_count 0
-    set resolved_with_segments_count 0
-    set unresolved_no_common_net_count 0
-    set unresolved_branch_pair_count 0
-
-    for {set index 0} {$index < $adjacent_pair_count} {incr index} {
-        set pin_a [lindex $pins $index]
-        set pin_b [lindex $pins [expr {$index + 1}]]
-        set pair [fpl26_feature_inter_cell_branch_pair $pin_a $pin_b]
-        if {[llength $pair] != 2} {
-            continue
-        }
-        incr candidate_inter_cell_pair_count_seen
-        if {$branch_pairs_scanned >= $branch_pair_scan_limit} {
-            set candidate_inter_cell_pair_count_known false
-            set branch_pairs_skipped_by_budget_known false
-            set unscanned_adjacent_pair_count_upper_bound [expr {$adjacent_pair_count - $index}]
-            break
-        }
-        incr branch_pairs_scanned
-        set source_pin [lindex $pair 0]
-        set sink_pin [lindex $pair 1]
-        set resolution [fpl26_feature_branch_net_for_pair \
-            $source_pin $sink_pin $segment_fallback_limit \
-            segment_fallback_attempted_count segment_fallback_skipped_by_budget]
-        set resolution_status [dict get $resolution status]
-        set net_name [dict get $resolution net_name]
-        if {$resolution_status eq "resolved_immediate"} {
-            incr resolved_immediate_count
-            lappend records [list $net_name $source_pin $sink_pin]
-        } elseif {$resolution_status eq "resolved_with_segments"} {
-            incr resolved_with_segments_count
-            lappend records [list $net_name $source_pin $sink_pin]
-        } elseif {$resolution_status eq "segment_fallback_skipped_budget"} {
-            incr unresolved_branch_pair_count
-        } elseif {$resolution_status eq "unresolved_no_common_net"} {
-            incr unresolved_no_common_net_count
-            incr unresolved_branch_pair_count
-        } else {
-            error "unsupported branch net resolution status '$resolution_status'"
-        }
-    }
-
-    if {$candidate_inter_cell_pair_count_known} {
-        set candidate_inter_cell_pair_count $candidate_inter_cell_pair_count_seen
-        set branch_pairs_skipped_by_budget [expr {$candidate_inter_cell_pair_count - $branch_pairs_scanned}]
-    } else {
-        set candidate_inter_cell_pair_count $candidate_inter_cell_pair_count_seen
-        set branch_pairs_skipped_by_budget 0
-    }
-
-    set first_data_source_pin {}
-    set capture_data_pin {}
-    if {[llength $records] > 0} {
-        set first_record [lindex $records 0]
-        set last_record [lindex $records end]
-        set first_data_source_pin [get_property NAME [lindex $first_record 1]]
-        set capture_data_pin [get_property NAME [lindex $last_record 2]]
-    }
-
-    set budget_limited false
-    if {
-        $unscanned_adjacent_pair_count_upper_bound > 0
-        || $segment_fallback_skipped_by_budget > 0
-    } {
-        set budget_limited true
-    }
-    set source_limited false
-    set status complete
-    set reason {}
-    if {$budget_limited eq "true"} {
-        set source_limited true
-        set status budget_limited
-        set reason budget_limited
-    } elseif {$unresolved_branch_pair_count > 0} {
-        set source_limited true
-        set status partial_unresolved
-        set reason unresolved_branch_pairs
-    }
-
-    set fields [list \
-        branch_extraction_source {Vivado timing path adjacent pin pairs} \
-        branch_extraction_branch_pair_scan_limit $branch_pair_scan_limit \
-        branch_extraction_segment_fallback_limit $segment_fallback_limit \
-        branch_extraction_adjacent_pair_count $adjacent_pair_count \
-        branch_extraction_candidate_inter_cell_pair_count_known $candidate_inter_cell_pair_count_known \
-        branch_extraction_candidate_inter_cell_pair_count $candidate_inter_cell_pair_count \
-        branch_extraction_candidate_inter_cell_pair_count_seen $candidate_inter_cell_pair_count_seen \
-        branch_extraction_branch_pairs_scanned $branch_pairs_scanned \
-        branch_extraction_branch_pairs_skipped_by_budget_known $branch_pairs_skipped_by_budget_known \
-        branch_extraction_branch_pairs_skipped_by_budget $branch_pairs_skipped_by_budget \
-        branch_extraction_unscanned_adjacent_pair_count_upper_bound $unscanned_adjacent_pair_count_upper_bound \
-        branch_extraction_segment_fallback_attempted_count $segment_fallback_attempted_count \
-        branch_extraction_segment_fallback_skipped_by_budget $segment_fallback_skipped_by_budget \
-        branch_extraction_resolved_immediate_count $resolved_immediate_count \
-        branch_extraction_resolved_with_segments_count $resolved_with_segments_count \
-        branch_extraction_unresolved_no_common_net_count $unresolved_no_common_net_count \
-        branch_extraction_unresolved_branch_pair_count $unresolved_branch_pair_count \
-        branch_extraction_resolved_branch_record_count [llength $records] \
-        branch_extraction_emitted_branch_record_count [llength $records] \
-        branch_extraction_source_limited $source_limited \
-        branch_extraction_status $status \
-        branch_extraction_reason $reason]
-
-    return [dict create \
-        records $records \
-        first_data_source_pin $first_data_source_pin \
-        capture_data_pin $capture_data_pin \
-        fields $fields]
-}
-
-proc fpl26_feature_branch_records_for_path {
-    pins
-    {branch_pair_scan_limit 128}
-    {segment_fallback_limit 16}
-} {
-    set extraction [fpl26_feature_branch_extraction_for_path \
-        $pins $branch_pair_scan_limit $segment_fallback_limit]
-    return [dict get $extraction records]
-}
-
-proc fpl26_feature_branch_net_names {branch_records} {
-    set names {}
-    foreach record $branch_records {
-        set name [lindex $record 0]
-        if {$name eq ""} {
-            error "could not resolve selected branch net name"
-        }
-        lappend names $name
-    }
-    return [fpl26_feature_join_names $names]
-}
-
-proc fpl26_feature_branch_pin_names {branch_records source_or_sink} {
-    set names {}
-    foreach record $branch_records {
-        if {$source_or_sink eq "source"} {
-            set pin [lindex $record 1]
-        } else {
-            set pin [lindex $record 2]
-        }
-        set name [get_property NAME $pin]
-        if {$name eq ""} {
-            error "could not resolve $source_or_sink branch pin name"
-        }
-        lappend names $name
-    }
-    return [fpl26_feature_join_names $names]
-}
-
-proc fpl26_feature_first_branch_source_pin_name {branch_records} {
-    if {[llength $branch_records] < 1} {
-        return {}
-    }
-    return [get_property NAME [lindex [lindex $branch_records 0] 1]]
-}
-
-proc fpl26_feature_last_branch_sink_pin_name {branch_records} {
-    if {[llength $branch_records] < 1} {
-        return {}
-    }
-    return [get_property NAME [lindex [lindex $branch_records end] 2]]
-}
-
 proc fpl26_feature_limited_list {items limit} {
     set limit [fpl26_feature_validate_positive_integer limit $limit]
     set count [llength $items]
@@ -736,74 +419,14 @@ proc fpl26_feature_limited_list {items limit} {
     return $result
 }
 
-proc fpl26_feature_replace_field {fields replace_key replace_value} {
-    set result {}
-    set replaced false
-    foreach {key value} $fields {
-        if {$key eq $replace_key} {
-            lappend result $key $replace_value
-            set replaced true
-        } else {
-            lappend result $key $value
-        }
-    }
-    if {$replaced ne "true"} {
-        lappend result $replace_key $replace_value
-    }
-    return $result
-}
-
-proc fpl26_feature_evidence_limit_fields {name limit observed_count emitted_count policy} {
-    if {$observed_count < $emitted_count} {
-        error "$name observed_count is less than emitted_count"
-    }
-    set omitted_count [expr {$observed_count - $emitted_count}]
-    set complete true
-    set truncated_by_cap false
-    set reason {}
-    if {$omitted_count > 0} {
-        set complete false
-        set truncated_by_cap true
-        set reason truncated_by_cap
-    }
-    return [list \
-        [format "evidence_limit_%s_limit" $name] $limit \
-        [format "evidence_limit_%s_observed_count" $name] $observed_count \
-        [format "evidence_limit_%s_emitted_count" $name] $emitted_count \
-        [format "evidence_limit_%s_omitted_count" $name] $omitted_count \
-        [format "evidence_limit_%s_complete" $name] $complete \
-        [format "evidence_limit_%s_truncated_by_cap" $name] $truncated_by_cap \
-        [format "evidence_limit_%s_policy" $name] $policy \
-        [format "evidence_limit_%s_reason" $name] $reason]
-}
-
-proc fpl26_feature_optional_clock_skew {path} {
-    set start_delay [fpl26_feature_safe_numeric_property $path STARTPOINT_CLOCK_DELAY]
-    set endpoint_delay [fpl26_feature_safe_numeric_property $path ENDPOINT_CLOCK_DELAY]
-    set pessimism [fpl26_feature_safe_numeric_property $path CLOCK_PESSIMISM]
-    if {$start_delay eq "" || $endpoint_delay eq "" || $pessimism eq ""} {
-        return {}
-    }
-    return [expr {double($endpoint_delay) - double($start_delay) + double($pessimism)}]
-}
-
-proc fpl26_feature_timing_path_fields {
+proc fpl26_feature_minimal_timing_path_fields {
     path_rank
     path
     {max_ordered_pins 1024}
-    {max_ordered_cells 1024}
-    {max_branch_records 1024}
-    {branch_pair_scan_limit 128}
-    {segment_fallback_limit 16}
 } {
     set max_ordered_pins [fpl26_feature_validate_positive_integer max_ordered_pins $max_ordered_pins]
-    set max_ordered_cells [fpl26_feature_validate_positive_integer max_ordered_cells $max_ordered_cells]
-    set max_branch_records [fpl26_feature_validate_positive_integer max_branch_records $max_branch_records]
-    set branch_pair_scan_limit [fpl26_feature_validate_positive_integer branch_pair_scan_limit $branch_pair_scan_limit]
-    set segment_fallback_limit [fpl26_feature_validate_nonnegative_integer segment_fallback_limit $segment_fallback_limit]
     fpl26_feature_validate_path_properties $path
     set pins [get_pins -quiet -of_objects $path]
-    set cells [get_cells -quiet -of_objects $path]
     set slack_ns [get_property SLACK $path]
     set requirement_ns [get_property REQUIREMENT $path]
     set datapath_delay_ns [get_property DATAPATH_DELAY $path]
@@ -818,31 +441,8 @@ proc fpl26_feature_timing_path_fields {
     }
     set net_delay_percent [expr {100.0 * double($net_delay_ns) / double($datapath_delay_ns)}]
     set logic_delay_percent [expr {100.0 * double($logic_delay_ns) / double($datapath_delay_ns)}]
-
-    set branch_extraction [fpl26_feature_branch_extraction_for_path \
-        $pins $branch_pair_scan_limit $segment_fallback_limit]
-    set branch_records [dict get $branch_extraction records]
-    set first_data_source_pin [dict get $branch_extraction first_data_source_pin]
-    set capture_data_pin [dict get $branch_extraction capture_data_pin]
-    set branch_extraction_fields [dict get $branch_extraction fields]
     set emitted_pins [fpl26_feature_limited_list $pins $max_ordered_pins]
-    set emitted_cells [fpl26_feature_limited_list $cells $max_ordered_cells]
-    set emitted_branch_records [fpl26_feature_limited_list $branch_records $max_branch_records]
-    set branch_extraction_fields [fpl26_feature_replace_field \
-        $branch_extraction_fields \
-        branch_extraction_emitted_branch_record_count \
-        [llength $emitted_branch_records]]
-    set evidence_limit_fields [concat \
-        [fpl26_feature_evidence_limit_fields ordered_pins \
-            $max_ordered_pins [llength $pins] [llength $emitted_pins] \
-            head_tail_sample_preserving_path_extremes] \
-        [fpl26_feature_evidence_limit_fields ordered_cells \
-            $max_ordered_cells [llength $cells] [llength $emitted_cells] \
-            head_tail_sample_preserving_path_extremes] \
-        [fpl26_feature_evidence_limit_fields branch_records \
-            $max_branch_records [llength $branch_records] [llength $emitted_branch_records] \
-            head_tail_sample_preserving_first_and_capture_branches]]
-    return [concat [list \
+    return [list \
         schema_version 1 \
         path_rank $path_rank \
         slack_ns [format %.6f $slack_ns] \
@@ -856,35 +456,17 @@ proc fpl26_feature_timing_path_fields {
         original_vivado_clock_group $group \
         timing_startpoint_pin [fpl26_feature_escape_name $startpoint_pin] \
         timing_endpoint_pin [fpl26_feature_escape_name $endpoint_pin] \
-        startpoint_clock [fpl26_feature_escape_name [fpl26_feature_safe_path_name_property $path STARTPOINT_CLOCK]] \
-        endpoint_clock [fpl26_feature_escape_name [fpl26_feature_safe_path_name_property $path ENDPOINT_CLOCK]] \
-        setup_clock_skew_ns [fpl26_feature_format_optional_number [fpl26_feature_optional_clock_skew $path]] \
-        clock_uncertainty_ns [fpl26_feature_format_optional_number [fpl26_feature_safe_numeric_property $path CLOCK_UNCERTAINTY]] \
-        clock_pessimism_ns [fpl26_feature_format_optional_number [fpl26_feature_safe_numeric_property $path CLOCK_PESSIMISM]] \
-        ordered_pins [fpl26_feature_join_object_names $emitted_pins] \
-        ordered_cells [fpl26_feature_join_object_names $emitted_cells] \
-        ordered_nets [fpl26_feature_branch_net_names $emitted_branch_records] \
-        net_source_pins [fpl26_feature_branch_pin_names $emitted_branch_records "source"] \
-        net_sink_pins [fpl26_feature_branch_pin_names $emitted_branch_records "sink"] \
-        first_data_source_pin [fpl26_feature_escape_name $first_data_source_pin] \
-        capture_data_pin [fpl26_feature_escape_name $capture_data_pin]] \
-        $branch_extraction_fields \
-        $evidence_limit_fields]
+        ordered_pins [fpl26_feature_join_object_names $emitted_pins]]
 }
 
-proc fpl26_feature_emit_timing_path {
+proc fpl26_feature_emit_minimal_timing_path {
     path_rank
     path
     {max_ordered_pins 1024}
-    {max_ordered_cells 1024}
-    {max_branch_records 1024}
-    {branch_pair_scan_limit 128}
-    {segment_fallback_limit 16}
 } {
     fpl26_feature_put_record FPL26_FEATURE_TIMING_PATH \
-        [fpl26_feature_timing_path_fields \
-            $path_rank $path $max_ordered_pins $max_ordered_cells $max_branch_records \
-            $branch_pair_scan_limit $segment_fallback_limit]
+        [fpl26_feature_minimal_timing_path_fields \
+            $path_rank $path $max_ordered_pins]
 }
 
 proc fpl26_export_vivado_critical_paths {
@@ -892,10 +474,6 @@ proc fpl26_export_vivado_critical_paths {
     max_paths
     nworst
     {max_ordered_pins 1024}
-    {max_ordered_cells 1024}
-    {max_branch_records 1024}
-    {branch_pair_scan_limit 128}
-    {segment_fallback_limit 16}
 } {
     set step validate_inputs
     if {[catch {
@@ -909,10 +487,6 @@ proc fpl26_export_vivado_critical_paths {
             error "nworst must be a positive integer"
         }
         set max_ordered_pins [fpl26_feature_validate_positive_integer max_ordered_pins $max_ordered_pins]
-        set max_ordered_cells [fpl26_feature_validate_positive_integer max_ordered_cells $max_ordered_cells]
-        set max_branch_records [fpl26_feature_validate_positive_integer max_branch_records $max_branch_records]
-        set branch_pair_scan_limit [fpl26_feature_validate_positive_integer branch_pair_scan_limit $branch_pair_scan_limit]
-        set segment_fallback_limit [fpl26_feature_validate_nonnegative_integer segment_fallback_limit $segment_fallback_limit]
 
         set step get_timing_paths
         set paths [get_timing_paths \
@@ -925,7 +499,6 @@ proc fpl26_export_vivado_critical_paths {
             error "no setup timing paths returned for target clock group"
         }
 
-        fpl26_feature_reset_net_name_cache
         fpl26_feature_put_record FPL26_FEATURE_TIMING_EXPORT [list \
             schema_version 1 \
             status ok \
@@ -936,19 +509,14 @@ proc fpl26_export_vivado_critical_paths {
             max_paths_requested $max_paths \
             nworst_requested $nworst \
             timing_path_max_ordered_pins $max_ordered_pins \
-            timing_path_max_ordered_cells $max_ordered_cells \
-            timing_path_max_branch_records $max_branch_records \
-            timing_path_branch_pair_scan_limit $branch_pair_scan_limit \
-            timing_path_segment_fallback_limit $segment_fallback_limit \
             queried_path_count $queried_path_count]
 
         set step emit_timing_paths
         set path_rank 0
         foreach path $paths {
             incr path_rank
-            fpl26_feature_emit_timing_path \
-                $path_rank $path $max_ordered_pins $max_ordered_cells $max_branch_records \
-                $branch_pair_scan_limit $segment_fallback_limit
+            fpl26_feature_emit_minimal_timing_path \
+                $path_rank $path $max_ordered_pins
         }
     } message]} {
         fpl26_feature_error $step export_failed $message
@@ -961,10 +529,6 @@ proc fpl26_export_path_group_seed_pool {
     seed_pool_size
     seed_pool_nworst
     {max_ordered_pins 1024}
-    {max_ordered_cells 1024}
-    {max_branch_records 1024}
-    {branch_pair_scan_limit 128}
-    {segment_fallback_limit 16}
 } {
     set step validate_inputs
     if {[catch {
@@ -974,10 +538,6 @@ proc fpl26_export_path_group_seed_pool {
         set seed_pool_size [fpl26_feature_validate_positive_integer seed_pool_size $seed_pool_size]
         set seed_pool_nworst [fpl26_feature_validate_positive_integer seed_pool_nworst $seed_pool_nworst]
         set max_ordered_pins [fpl26_feature_validate_positive_integer max_ordered_pins $max_ordered_pins]
-        set max_ordered_cells [fpl26_feature_validate_positive_integer max_ordered_cells $max_ordered_cells]
-        set max_branch_records [fpl26_feature_validate_positive_integer max_branch_records $max_branch_records]
-        set branch_pair_scan_limit [fpl26_feature_validate_positive_integer branch_pair_scan_limit $branch_pair_scan_limit]
-        set segment_fallback_limit [fpl26_feature_validate_nonnegative_integer segment_fallback_limit $segment_fallback_limit]
 
         set step get_timing_paths
         set seed_pool [get_timing_paths \
@@ -991,7 +551,6 @@ proc fpl26_export_path_group_seed_pool {
             -no_report_unconstrained]
         set queried_path_count [llength $seed_pool]
 
-        fpl26_feature_reset_net_name_cache
         fpl26_feature_put_record FPL26_PATH_GROUP_SEED_POOL_EXPORT [list \
             schema_version 1 \
             status ok \
@@ -1007,10 +566,6 @@ proc fpl26_export_path_group_seed_pool {
             slack_filter_applied_in vivado \
             no_report_unconstrained true \
             timing_path_max_ordered_pins $max_ordered_pins \
-            timing_path_max_ordered_cells $max_ordered_cells \
-            timing_path_max_branch_records $max_branch_records \
-            timing_path_branch_pair_scan_limit $branch_pair_scan_limit \
-            timing_path_segment_fallback_limit $segment_fallback_limit \
             queried_path_count $queried_path_count \
             failing_path_count $queried_path_count \
             filtered_non_failing_path_count 0]
@@ -1019,9 +574,8 @@ proc fpl26_export_path_group_seed_pool {
         set path_rank 0
         foreach path $seed_pool {
             incr path_rank
-            fpl26_feature_emit_timing_path \
-                $path_rank $path $max_ordered_pins $max_ordered_cells $max_branch_records \
-                $branch_pair_scan_limit $segment_fallback_limit
+            fpl26_feature_emit_minimal_timing_path \
+                $path_rank $path $max_ordered_pins
         }
     } message]} {
         fpl26_feature_error $step export_failed $message

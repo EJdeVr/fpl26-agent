@@ -75,6 +75,11 @@ class MeasurementProvider:
         )
         critical_paths = _contest_critical_paths_from_vivado_export(
             feature_result.vivado_critical_path_export,
+            branch_extraction_report=getattr(
+                feature_result,
+                "path_group_branch_extraction_report",
+                None,
+            ),
         )
         fast_gate = self.vivado_session.run_fast_gate()
         worker_features = _worker_features(
@@ -104,6 +109,11 @@ class MeasurementProvider:
         feature_result = self.get_feature_provider().get_full_production_result()
         return _contest_critical_paths_from_vivado_export(
             feature_result.vivado_critical_path_export,
+            branch_extraction_report=getattr(
+                feature_result,
+                "path_group_branch_extraction_report",
+                None,
+            ),
         )
 
     def get_feature_provider(self) -> FeatureProvider:

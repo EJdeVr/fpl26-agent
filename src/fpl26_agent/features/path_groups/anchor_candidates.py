@@ -433,9 +433,9 @@ def _emit_through_candidates_for_segment(
     seed_path: Mapping[str, Any],
     segment: Mapping[str, Any],
 ) -> tuple[tuple[str, str, str], ...]:
-    ordered_pins = set(_string_sequence(seed_path.get("ordered_pins"), "ordered_pins"))
-    ordered_nets = set(_string_sequence(seed_path.get("ordered_nets"), "ordered_nets"))
-    ordered_cells = set(_string_sequence(seed_path.get("ordered_cells"), "ordered_cells"))
+    ordered_pin_list = _string_sequence(seed_path.get("ordered_pins"), "ordered_pins")
+    ordered_pins = set(ordered_pin_list)
+    ordered_cells = set(_derive_ordered_cells(ordered_pin_list))
     sink_pin = _non_empty_string(segment.get("sink_pin"), "sink_pin")
     source_pin = _non_empty_string(segment.get("source_pin"), "source_pin")
     net_name = _non_empty_string(segment.get("net_name"), "net_name")
@@ -444,8 +444,7 @@ def _emit_through_candidates_for_segment(
         raw_candidates.append((EMIT_THROUGH_KIND_PIN, sink_pin, "timing_sink_pin"))
     if source_pin != sink_pin and source_pin in ordered_pins:
         raw_candidates.append((EMIT_THROUGH_KIND_PIN, source_pin, "timing_source_pin"))
-    if net_name in ordered_nets:
-        raw_candidates.append((EMIT_THROUGH_KIND_NET, net_name, "segment_net"))
+    raw_candidates.append((EMIT_THROUGH_KIND_NET, net_name, "segment_net"))
     sink_cell = _cell_from_pin(sink_pin)
     source_cell = _cell_from_pin(source_pin)
     if sink_cell is not None and sink_cell in ordered_cells:
@@ -465,6 +464,18 @@ def _emit_through_candidates_for_segment(
         seen.add(key)
         result.append((kind, name, source))
     return tuple(result)
+
+
+def _derive_ordered_cells(ordered_pins: Sequence[str]) -> tuple[str, ...]:
+    cells: list[str] = []
+    seen: set[str] = set()
+    for pin_name in ordered_pins:
+        cell_name = _cell_from_pin(pin_name)
+        if cell_name is None or cell_name in seen:
+            continue
+        seen.add(cell_name)
+        cells.append(cell_name)
+    return tuple(cells)
 
 
 def _seed_paths_by_id(seed_payload: Mapping[str, Any]) -> dict[str, Mapping[str, Any]]:

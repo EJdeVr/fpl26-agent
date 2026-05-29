@@ -109,6 +109,7 @@ def _contest_metrics_from_feature_snapshot(
 
 def _contest_critical_paths_from_vivado_export(
     vivado_path_export: Any,
+    branch_extraction_report: Any | None = None,
 ) -> tuple[ContestCriticalPath, ...]:
     paths = getattr(vivado_path_export, "paths", None)
     if not isinstance(paths, Sequence) or isinstance(paths, (str, bytes, bytearray)):
@@ -116,22 +117,50 @@ def _contest_critical_paths_from_vivado_export(
     if not paths:
         raise ValueError("vivado_critical_path_export.paths must not be empty")
     result: list[ContestCriticalPath] = []
+    segments_by_rank = _branch_segments_by_path_rank(branch_extraction_report)
     for index, path in enumerate(paths):
-        record = _contest_critical_path_from_record(path, index)
+        record = _contest_critical_path_from_record(
+            path,
+            index,
+            segments_by_rank=segments_by_rank,
+        )
         result.append(record)
     return tuple(result)
 
 
-def _contest_critical_path_from_record(path: Any, index: int) -> ContestCriticalPath:
-    ordered_nets = _string_tuple(_path_attr(path, "ordered_nets"), f"paths[{index}].ordered_nets")
-    net_source_pins = _string_tuple(
-        _path_attr(path, "net_source_pins"),
+def _contest_critical_path_from_record(
+    path: Any,
+    index: int,
+    *,
+    segments_by_rank: Mapping[int, Sequence[Mapping[str, Any]]],
+) -> ContestCriticalPath:
+    path_rank = _positive_int(_path_attr(path, "path_rank"), f"paths[{index}].path_rank")
+    ordered_nets = _optional_string_tuple(
+        _path_optional_attr(path, "ordered_nets"),
+        f"paths[{index}].ordered_nets",
+    )
+    net_source_pins = _optional_string_tuple(
+        _path_optional_attr(path, "net_source_pins"),
         f"paths[{index}].net_source_pins",
     )
-    net_sink_pins = _string_tuple(
-        _path_attr(path, "net_sink_pins"),
+    net_sink_pins = _optional_string_tuple(
+        _path_optional_attr(path, "net_sink_pins"),
         f"paths[{index}].net_sink_pins",
     )
+    if ordered_nets is None or net_source_pins is None or net_sink_pins is None:
+        segments = tuple(segments_by_rank.get(path_rank, ()))
+        ordered_nets = tuple(
+            _non_empty_string(segment.get("net_name"), f"paths[{index}].net_name")
+            for segment in segments
+        )
+        net_source_pins = tuple(
+            _non_empty_string(segment.get("source_pin"), f"paths[{index}].source_pin")
+            for segment in segments
+        )
+        net_sink_pins = tuple(
+            _non_empty_string(segment.get("sink_pin"), f"paths[{index}].sink_pin")
+            for segment in segments
+        )
     if len(net_source_pins) != len(ordered_nets) or len(net_sink_pins) != len(ordered_nets):
         raise ValueError(
             "Derived contest critical path branch pin fields must align with nets: "
@@ -143,7 +172,7 @@ def _contest_critical_path_from_record(path: Any, index: int) -> ContestCritical
             "Derived contest critical path branch pin fields must not contain empty names"
         )
     return ContestCriticalPath(
-        path_index=_positive_int(_path_attr(path, "path_rank"), f"paths[{index}].path_rank"),
+        path_index=path_rank,
         slack_ns=_finite_number(_path_attr(path, "slack_ns"), f"paths[{index}].slack_ns"),
         requirement_ns=_finite_number(
             _path_attr(path, "requirement_ns"),
@@ -178,14 +207,70 @@ def _contest_critical_path_from_record(path: Any, index: int) -> ContestCritical
             f"paths[{index}].timing_endpoint_pin",
         ),
         pins=_string_tuple(_path_attr(path, "ordered_pins"), f"paths[{index}].ordered_pins"),
-        cells=_string_tuple(
-            _path_attr(path, "ordered_cells"),
-            f"paths[{index}].ordered_cells",
-        ),
+        cells=_ordered_cells_for_path(path, index),
         nets=ordered_nets,
         net_source_pins=net_source_pins,
         net_sink_pins=net_sink_pins,
     )
+
+
+def _branch_segments_by_path_rank(
+    branch_extraction_report: Any | None,
+) -> dict[int, tuple[Mapping[str, Any], ...]]:
+    if branch_extraction_report is None:
+        return {}
+    payload = (
+        branch_extraction_report.to_dict()
+        if hasattr(branch_extraction_report, "to_dict")
+        else branch_extraction_report
+    )
+    if not isinstance(payload, Mapping):
+        return {}
+    raw_segments = payload.get("segments")
+    if not isinstance(raw_segments, Sequence) or isinstance(
+        raw_segments,
+        (str, bytes, bytearray),
+    ):
+        return {}
+    by_rank: dict[int, list[Mapping[str, Any]]] = {}
+    for segment in raw_segments:
+        if not isinstance(segment, Mapping):
+            continue
+        rank = _positive_int(segment.get("path_rank"), "branch_segment.path_rank")
+        by_rank.setdefault(rank, []).append(segment)
+    return {
+        rank: tuple(
+            sorted(
+                segments,
+                key=lambda item: _non_negative_int(
+                    item.get("segment_index"),
+                    "branch_segment.segment_index",
+                ),
+            )
+        )
+        for rank, segments in by_rank.items()
+    }
+
+
+def _ordered_cells_for_path(path: Any, index: int) -> tuple[str, ...]:
+    ordered_cells = _path_optional_attr(path, "ordered_cells")
+    if ordered_cells is not None:
+        return _string_tuple(ordered_cells, f"paths[{index}].ordered_cells")
+    cells: list[str] = []
+    seen: set[str] = set()
+    for pin_name in _string_tuple(
+        _path_attr(path, "ordered_pins"),
+        f"paths[{index}].ordered_pins",
+    ):
+        if "/" not in pin_name:
+            continue
+        cell_name, _pin = pin_name.rsplit("/", 1)
+        cell_name = cell_name.strip()
+        if not cell_name or cell_name in seen:
+            continue
+        seen.add(cell_name)
+        cells.append(cell_name)
+    return tuple(cells)
 
 
 def _critical_path_export_source_metadata(
@@ -229,6 +314,18 @@ def _path_attr(path: Any, name: str) -> Any:
     if not hasattr(path, name):
         raise ValueError(f"vivado critical path record missing {name}")
     return getattr(path, name)
+
+
+def _path_optional_attr(path: Any, name: str) -> Any:
+    if isinstance(path, Mapping):
+        return path.get(name)
+    return getattr(path, name, None)
+
+
+def _optional_string_tuple(value: Any, field: str) -> tuple[str, ...] | None:
+    if value is None:
+        return None
+    return _string_tuple(value, field)
 
 
 def _string_tuple(value: Any, field: str) -> tuple[str, ...]:

@@ -395,7 +395,7 @@ def build_lazy_path_groups_with_anchor_resolution(
         )
     )
     _validate_anchor_sequence(all_anchors)
-    seed_paths = _lazy_seed_paths_from_seed_pool(seed_payload)
+    seed_paths = _lazy_seed_paths_from_seed_pool(seed_payload, branch_payload)
     seed_by_id = {path.record.path_id: path for path in seed_paths}
     anchors_by_path = _lazy_anchors_by_path(all_anchors)
     seed_pool_metadata = _lazy_seed_pool_metadata(seed_payload, len(seed_paths))
@@ -923,15 +923,19 @@ def _validate_anchor_sequence(anchors: Sequence[BranchAnchorCandidate]) -> None:
 
 def _lazy_seed_paths_from_seed_pool(
     seed_payload: Mapping[str, Any],
+    branch_payload: Mapping[str, Any],
 ) -> tuple[_LazySeedPath, ...]:
     result: list[_LazySeedPath] = []
+    nets_by_path = _lazy_branch_nets_by_path(branch_payload)
     for index, path_value in enumerate(_sequence(seed_payload.get("paths"), "paths")):
         path = _mapping(path_value, f"paths[{index}]")
         rank = _positive_int(path.get("path_rank"), f"paths[{index}].path_rank")
+        path_id = f"seed_path_{rank:04d}"
+        ordered_pins = _string_sequence(path.get("ordered_pins"), "ordered_pins")
         result.append(
             _LazySeedPath(
                 record=SeedPathRecord(
-                    path_id=f"seed_path_{rank:04d}",
+                    path_id=path_id,
                     rank=rank,
                     slack=_finite_float(
                         path.get("slack_ns"),
@@ -946,18 +950,44 @@ def _lazy_seed_paths_from_seed_pool(
                         f"paths[{index}].timing_endpoint_pin",
                     ),
                 ),
-                ordered_pins=frozenset(
-                    _string_sequence(path.get("ordered_pins"), "ordered_pins")
-                ),
-                ordered_nets=frozenset(
-                    _string_sequence(path.get("ordered_nets"), "ordered_nets")
-                ),
-                ordered_cells=frozenset(
-                    _string_sequence(path.get("ordered_cells"), "ordered_cells")
-                ),
+                ordered_pins=frozenset(ordered_pins),
+                ordered_nets=frozenset(nets_by_path.get(path_id, ())),
+                ordered_cells=frozenset(_derive_ordered_cells(ordered_pins)),
             )
         )
     return tuple(sorted(result, key=lambda item: (item.record.rank, item.record.path_id)))
+
+
+def _lazy_branch_nets_by_path(
+    branch_payload: Mapping[str, Any],
+) -> dict[str, tuple[str, ...]]:
+    result: dict[str, list[str]] = {}
+    seen: dict[str, set[str]] = {}
+    for index, segment_value in enumerate(_sequence(branch_payload.get("segments"), "segments")):
+        segment = _mapping(segment_value, f"segments[{index}]")
+        path_id = _non_empty_string(segment.get("path_id"), f"segments[{index}].path_id")
+        net_name = _non_empty_string(segment.get("net_name"), f"segments[{index}].net_name")
+        path_seen = seen.setdefault(path_id, set())
+        if net_name in path_seen:
+            continue
+        path_seen.add(net_name)
+        result.setdefault(path_id, []).append(net_name)
+    return {path_id: tuple(nets) for path_id, nets in result.items()}
+
+
+def _derive_ordered_cells(ordered_pins: Sequence[str]) -> tuple[str, ...]:
+    cells: list[str] = []
+    seen: set[str] = set()
+    for pin_name in ordered_pins:
+        if "/" not in pin_name:
+            continue
+        cell_name, _pin = pin_name.rsplit("/", 1)
+        cell_name = cell_name.strip()
+        if not cell_name or cell_name in seen:
+            continue
+        seen.add(cell_name)
+        cells.append(cell_name)
+    return tuple(cells)
 
 
 def _lazy_seed_pool_metadata(

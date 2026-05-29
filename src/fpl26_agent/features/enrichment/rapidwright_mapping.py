@@ -26,6 +26,7 @@ from fpl26_agent.types import CheckpointIdentity
 RAPIDWRIGHT_MAPPING_REPORT_SCHEMA = "rapidwright_mapping_report_v1"
 RAPIDWRIGHT_ENRICHMENT_SCHEMA = "rapidwright_enrichment_v1"
 RAPIDWRIGHT_MAPPING_REPORT_SOURCE = "RapidWright routed DCP"
+PATH_GROUP_BRANCH_EXTRACTION_SCHEMA = "rapidwright_path_group_branch_extraction_v1"
 PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_SCHEMA = (
     "path_group_predicate_mapping_payload_v1"
 )
@@ -180,6 +181,7 @@ def build_path_group_predicate_mapping_payload(
     checkpoint: CheckpointIdentity | Mapping[str, Any],
     seed_pool_export: VivadoPathGroupSeedPoolExport | Mapping[str, Any],
     path_group_clustering: Mapping[str, Any] | object,
+    branch_extraction_report: Mapping[str, Any] | object | None = None,
     generated_tcl: Mapping[str, Any] | object | None = None,
     mapping_only: bool = True,
     high_fanout_min: int | None = None,
@@ -260,6 +262,11 @@ def build_path_group_predicate_mapping_payload(
     seed_pool = _validate_seed_pool_export(seed_pool_export)
     target_clock = _non_empty_string(seed_pool.get("target_clock"), "seed_pool.target_clock")
     seed_paths_by_id = _seed_pool_paths_by_id(seed_pool)
+    if branch_extraction_report is not None:
+        seed_paths_by_id = _seed_pool_paths_with_branch_evidence(
+            seed_paths_by_id,
+            _validate_branch_extraction_report(branch_extraction_report),
+        )
     clustering = _mapping_from_object(path_group_clustering, "path_group_clustering")
     groups = _path_group_predicate_groups(clustering)
     generated_tcl_by_group = _generated_tcl_by_group_name(generated_tcl)
@@ -2838,6 +2845,98 @@ def _seed_pool_paths_by_id(seed_pool: Mapping[str, Any]) -> dict[str, Mapping[st
         )
         paths_by_id[path_id] = normalized
     return paths_by_id
+
+
+def _validate_branch_extraction_report(
+    branch_extraction_report: Mapping[str, Any] | object,
+) -> Mapping[str, Any]:
+    branch_report = (
+        branch_extraction_report.to_dict()
+        if hasattr(branch_extraction_report, "to_dict")
+        else branch_extraction_report
+    )
+    if not isinstance(branch_report, Mapping):
+        raise RapidWrightMappingError("branch_extraction_report must be an object")
+    if branch_report.get("schema_version") != PATH_GROUP_BRANCH_EXTRACTION_SCHEMA:
+        raise RapidWrightMappingError("branch_extraction_report schema mismatch")
+    _object_sequence(branch_report.get("segments"), "branch_extraction_report.segments")
+    return branch_report
+
+
+def _seed_pool_paths_with_branch_evidence(
+    seed_paths_by_id: Mapping[str, Mapping[str, Any]],
+    branch_report: Mapping[str, Any],
+) -> dict[str, Mapping[str, Any]]:
+    if branch_report.get("schema_version") != PATH_GROUP_BRANCH_EXTRACTION_SCHEMA:
+        raise RapidWrightMappingError("branch_extraction_report schema mismatch")
+    branches_by_path: dict[str, list[Mapping[str, Any]]] = {}
+    for index, segment_value in enumerate(
+        _object_sequence(branch_report.get("segments"), "branch_extraction_report.segments")
+    ):
+        segment = dict(segment_value)
+        path_id = _non_empty_string(
+            segment.get("path_id"),
+            f"branch_extraction_report.segments[{index}].path_id",
+        )
+        if path_id not in seed_paths_by_id:
+            raise RapidWrightMappingError(
+                f"branch_extraction_report references unknown seed path {path_id!r}"
+            )
+        branches_by_path.setdefault(path_id, []).append(segment)
+
+    enriched: dict[str, Mapping[str, Any]] = {}
+    for path_id, path in seed_paths_by_id.items():
+        ordered_pins = _string_sequence(path.get("ordered_pins"), "ordered_pins")
+        segments = sorted(
+            branches_by_path.get(path_id, ()),
+            key=lambda item: _strict_int(item.get("segment_index"), "segment_index"),
+        )
+        ordered_nets = [
+            _non_empty_string(segment.get("net_name"), f"{path_id}.net_name")
+            for segment in segments
+        ]
+        net_source_pins = [
+            _non_empty_string(segment.get("source_pin"), f"{path_id}.source_pin")
+            for segment in segments
+        ]
+        net_sink_pins = [
+            _non_empty_string(segment.get("sink_pin"), f"{path_id}.sink_pin")
+            for segment in segments
+        ]
+        path_payload = dict(path)
+        path_payload["ordered_cells"] = _derive_ordered_cells(ordered_pins)
+        path_payload["ordered_nets"] = ordered_nets
+        path_payload["net_source_pins"] = net_source_pins
+        path_payload["net_sink_pins"] = net_sink_pins
+        path_payload["first_data_source_pin"] = net_source_pins[0] if net_source_pins else ""
+        path_payload["capture_data_pin"] = net_sink_pins[-1] if net_sink_pins else ""
+        path_payload["branch_extraction"] = {
+            "source": "RapidWright ordered timing pins",
+            "segment_count": len(segments),
+            "resolved_segment_count": sum(
+                1 for segment in segments if segment.get("branch_status") == "resolved"
+            ),
+            "unresolved_segment_count": sum(
+                1 for segment in segments if segment.get("branch_status") == "unresolved"
+            ),
+        }
+        enriched[path_id] = path_payload
+    return enriched
+
+
+def _derive_ordered_cells(ordered_pins: Sequence[str]) -> list[str]:
+    cells: list[str] = []
+    seen: set[str] = set()
+    for pin_name in ordered_pins:
+        if "/" not in pin_name:
+            continue
+        cell_name, _pin = pin_name.rsplit("/", 1)
+        cell_name = cell_name.strip()
+        if not cell_name or cell_name in seen:
+            continue
+        seen.add(cell_name)
+        cells.append(cell_name)
+    return cells
 
 
 def _path_group_predicate_groups(clustering: Mapping[str, Any]) -> list[Mapping[str, Any]]:

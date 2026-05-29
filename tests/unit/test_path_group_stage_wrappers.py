@@ -30,10 +30,6 @@ def test_seed_pool_wrapper_delegates_with_arguments_unchanged(monkeypatch) -> No
         seed_pool_size=17,
         seed_pool_nworst=5,
         timing_path_max_ordered_pins=101,
-        timing_path_max_ordered_cells=102,
-        timing_path_max_branch_records=103,
-        timing_path_branch_pair_scan_limit=104,
-        timing_path_segment_fallback_limit=105,
     )
 
     assert result is expected
@@ -45,10 +41,6 @@ def test_seed_pool_wrapper_delegates_with_arguments_unchanged(monkeypatch) -> No
                 "seed_pool_size": 17,
                 "seed_pool_nworst": 5,
                 "timing_path_max_ordered_pins": 101,
-                "timing_path_max_ordered_cells": 102,
-                "timing_path_max_branch_records": 103,
-                "timing_path_branch_pair_scan_limit": 104,
-                "timing_path_segment_fallback_limit": 105,
             },
         )
     ]
