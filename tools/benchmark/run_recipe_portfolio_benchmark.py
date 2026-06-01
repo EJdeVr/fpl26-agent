@@ -155,6 +155,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "current benchmark-oriented diagnostics; use production to verify compact output."
         ),
     )
+    parser.add_argument(
+        "--replay-boundary-requests",
+        action="store_true",
+        help=(
+            "After a measure-only planner-boundary scenario, replay configured feature "
+            "requests against a fresh checkpoint/session to produce optional boundary "
+            "proof artifacts. Off by default to avoid extra Vivado runtime."
+        ),
+    )
     return parser
 
 

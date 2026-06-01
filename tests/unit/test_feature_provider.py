@@ -35,7 +35,14 @@ def test_feature_provider_memoizes_full_production_result() -> None:
     assert provider.get_global_features()["benchmark_id"] == "fixture"
     assert provider.get_seed_pool() == {"seed_pool": "fixture"}
     assert provider.get_path_groups() == {"path_groups": "fixture"}
-    assert provider.get_full_production_bundle() is result
+    bundle = provider.get_full_production_bundle()
+    assert bundle is not result
+    assert bundle.feature_snapshot.candidate_path_group_snapshot["candidate_path_groups"][0][
+        "timing"
+    ]["hold_slack_min_ns"] == 0.08
+    assert bundle.artifacts["final_feature_matrix.json"][
+        "candidate_path_group_snapshot"
+    ]["candidate_path_groups"][0]["group_timing"]["hold_slack_min_ns"] == 0.08
     assert len(calls) == 1
     assert calls[0]["benchmark_id"] == "bench"
     assert calls[0]["previous_attempts"] == ()
@@ -340,6 +347,49 @@ def test_most_critical_group_features_include_hold_slack() -> None:
     assert view is not None
     assert view["worst_path"]["hold_slack_min_ns"] == 0.08
     assert view["group_timing"]["hold_slack_min_ns"] == 0.08
+
+
+def test_full_production_bundle_resolves_hold_for_every_matrix_group() -> None:
+    from fpl26_agent.features.core.cache import FeatureStageCache
+
+    cache = FeatureStageCache()
+    vivado = FakeHoldRiskVivado()
+    snapshot = _two_group_snapshot_object()
+    result = _feature_result(
+        feature_snapshot=snapshot,
+        generated_tcl=_generated_command_export("PG_AUTO_0", "PG_AUTO_1", "PG_AUTO_2"),
+    )
+    provider = _provider(
+        lambda **_: result,
+        cache=cache,
+        design_state=_design_state(),
+        vivado_session=vivado,
+    )
+
+    provider.get_group_features("PG_AUTO_0")
+    bundle = provider.get_full_production_bundle()
+
+    matrix_groups = bundle.artifacts["final_feature_matrix.json"][
+        "candidate_path_group_snapshot"
+    ]["candidate_path_groups"]
+    assert [
+        group["group_timing"]["hold_slack_min_ns"] for group in matrix_groups
+    ] == [0.08, 0.08, 0.08]
+    assert [
+        group["timing"]["hold_slack_min_ns"]
+        for group in bundle.artifacts["candidate_path_group_snapshot.json"][
+            "candidate_path_groups"
+        ]
+    ] == [0.08, 0.08, 0.08]
+    assert [call["group_id"] for call in vivado.calls] == [
+        "PG_AUTO_0",
+        "PG_AUTO_1",
+        "PG_AUTO_2",
+    ]
+    assert any(
+        access.key.stage == "group_hold_risk" and access.hit
+        for access in provider.get_cache_accesses()
+    )
 
 
 def test_provider_cache_misses_when_config_or_design_state_changes() -> None:

@@ -309,6 +309,29 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
             "LLM matrix still contains pruned construction/debug fields",
         )
 
+    def test_final_feature_matrix_rejects_groups_without_hold_slack(self) -> None:
+        group = candidate_group()
+        del group["timing"]["hold_slack_min_ns"]
+        snapshot = EvidenceFeatureSnapshot(
+            benchmark_id="fixture",
+            global_context=global_context(),
+            candidate_path_group_snapshot=candidate_path_group_snapshot(
+                current_most_critical_group_id=group["candidate_group_id"],
+                candidate_path_groups=[group],
+                cross_group_context={
+                    "reference_group_id": group["candidate_group_id"],
+                    "definition": "unit fixture",
+                    "relationships": [],
+                },
+            ),
+        )
+
+        with self.assertRaisesRegex(
+            Exception,
+            "timing.hold_slack_min_ns",
+        ):
+            build_llm_feature_matrix(snapshot)
+
     def test_final_feature_matrix_keeps_all_rank_one_cross_group_relationships(
         self,
     ) -> None:

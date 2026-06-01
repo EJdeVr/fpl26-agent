@@ -41,6 +41,69 @@ final class BranchGeometryService {
         );
     }
 
+    BranchGeometry computeResolvedPins(
+        Design design,
+        DcpAnalysisCache cache,
+        String netName,
+        String sourcePinName,
+        String sinkPinName,
+        SitePinInst sourceSitePin,
+        SitePinInst sinkSitePin,
+        String sourcePinMode,
+        String sinkPinMode,
+        int maxNetPips,
+        int maxBranchWalkPips
+    ) {
+        BranchGeometryKey key = new BranchGeometryKey(
+            netName,
+            sourcePinName,
+            sinkPinName,
+            maxNetPips,
+            maxBranchWalkPips
+        );
+        Net net = cache.netByName(design, key.netName);
+        if (net == null) {
+            return BranchGeometry.unresolved(key, "net_unresolved", -1);
+        }
+        int netPipCount = net.getPIPs() == null ? 0 : net.getPIPs().size();
+        if (!isUsableNetPin(net, sourceSitePin, true)) {
+            return BranchGeometry.unresolved(
+                key,
+                "source_pin_unresolved",
+                netPipCount,
+                null,
+                sinkSitePin,
+                null,
+                null,
+                sourcePinMode,
+                sinkPinMode
+            );
+        }
+        if (!isUsableNetPin(net, sinkSitePin, false)) {
+            return BranchGeometry.unresolved(
+                key,
+                "sink_pin_unresolved",
+                netPipCount,
+                sourceSitePin,
+                null,
+                null,
+                null,
+                sourcePinMode,
+                sinkPinMode
+            );
+        }
+        return computeResolvedBranch(
+            cache,
+            key,
+            net,
+            netPipCount,
+            sourceSitePin,
+            sinkSitePin,
+            sourcePinMode,
+            sinkPinMode
+        );
+    }
+
     private BranchGeometry computeUncached(
         Design design,
         DcpAnalysisCache cache,
@@ -91,43 +154,65 @@ final class BranchGeometryService {
                 sinkPin.mode
             );
         }
-        Node sourceNode = connectedNode(sourcePin.sitePin);
+        return computeResolvedBranch(
+            cache,
+            key,
+            net,
+            netPipCount,
+            sourcePin.sitePin,
+            sinkPin.sitePin,
+            sourcePin.mode,
+            sinkPin.mode
+        );
+    }
+
+    private BranchGeometry computeResolvedBranch(
+        DcpAnalysisCache cache,
+        BranchGeometryKey key,
+        Net net,
+        int netPipCount,
+        SitePinInst sourceSitePin,
+        SitePinInst sinkSitePin,
+        String sourcePinMode,
+        String sinkPinMode
+    ) {
+        Node sourceNode = connectedNode(sourceSitePin);
         if (sourceNode == null) {
             return BranchGeometry.unresolved(
                 key,
                 "source_unresolved",
                 netPipCount,
-                sourcePin.sitePin,
-                sinkPin.sitePin,
+                sourceSitePin,
+                sinkSitePin,
                 null,
                 null,
-                sourcePin.mode,
-                sinkPin.mode
+                sourcePinMode,
+                sinkPinMode
             );
         }
-        Node sinkNode = connectedNode(sinkPin.sitePin);
+        Node sinkNode = connectedNode(sinkSitePin);
         if (sinkNode == null) {
             return BranchGeometry.unresolved(
                 key,
                 "sink_unresolved",
                 netPipCount,
-                sourcePin.sitePin,
-                sinkPin.sitePin,
+                sourceSitePin,
+                sinkSitePin,
                 sourceNode,
                 null,
-                sourcePin.mode,
-                sinkPin.mode
+                sourcePinMode,
+                sinkPinMode
             );
         }
-        int directDistance = directDistance(sourcePin.sitePin, sinkPin.sitePin);
+        int directDistance = directDistance(sourceSitePin, sinkSitePin);
         if (netPipCount == 0) {
-            List<String> routeTileKeys = endpointTileKeys(sourcePin.sitePin, sinkPin.sitePin);
+            List<String> routeTileKeys = endpointTileKeys(sourceSitePin, sinkSitePin);
             BranchWalk walk = BranchWalk.full(Collections.emptyList(), List.of(sourceNode), 0);
             return BranchGeometry.resolved(
                 key,
                 netPipCount,
-                sourcePin.sitePin,
-                sinkPin.sitePin,
+                sourceSitePin,
+                sinkSitePin,
                 sourceNode,
                 sinkNode,
                 walk,
@@ -139,8 +224,8 @@ final class BranchGeometryService {
                 directDistance,
                 0,
                 1.0,
-                sourcePin.mode,
-                sinkPin.mode,
+                sourcePinMode,
+                sinkPinMode,
                 "site_internal_only",
                 null
             );
@@ -150,14 +235,14 @@ final class BranchGeometryService {
                 key,
                 "net_pip_limit_exceeded",
                 netPipCount,
-                sourcePin.sitePin,
-                sinkPin.sitePin,
+                sourceSitePin,
+                sinkSitePin,
                 sourceNode,
                 sinkNode,
                 null,
                 directDistance,
-                sourcePin.mode,
-                sinkPin.mode
+                sourcePinMode,
+                sinkPinMode
             );
         }
         RoutedNetGraph graph = cache.routedNetGraph(net);
@@ -166,12 +251,12 @@ final class BranchGeometryService {
                 key,
                 "routed_graph_unavailable",
                 netPipCount,
-                sourcePin.sitePin,
-                sinkPin.sitePin,
+                sourceSitePin,
+                sinkSitePin,
                 sourceNode,
                 sinkNode,
-                sourcePin.mode,
-                sinkPin.mode
+                sourcePinMode,
+                sinkPinMode
             );
         }
         if (graph.ambiguous) {
@@ -179,12 +264,12 @@ final class BranchGeometryService {
                 key,
                 "ambiguous_routed_graph",
                 netPipCount,
-                sourcePin.sitePin,
-                sinkPin.sitePin,
+                sourceSitePin,
+                sinkSitePin,
                 sourceNode,
                 sinkNode,
-                sourcePin.mode,
-                sinkPin.mode
+                sourcePinMode,
+                sinkPinMode
             );
         }
         BranchWalk walk = routedBranchWalk(
@@ -198,12 +283,12 @@ final class BranchGeometryService {
                 key,
                 "branch_walk_unavailable",
                 netPipCount,
-                sourcePin.sitePin,
-                sinkPin.sitePin,
+                sourceSitePin,
+                sinkSitePin,
                 sourceNode,
                 sinkNode,
-                sourcePin.mode,
-                sinkPin.mode
+                sourcePinMode,
+                sinkPinMode
             );
         }
         if (walk.limited) {
@@ -211,14 +296,14 @@ final class BranchGeometryService {
                 key,
                 walk.reason,
                 netPipCount,
-                sourcePin.sitePin,
-                sinkPin.sitePin,
+                sourceSitePin,
+                sinkSitePin,
                 sourceNode,
                 sinkNode,
                 walk,
                 directDistance,
-                sourcePin.mode,
-                sinkPin.mode
+                sourcePinMode,
+                sinkPinMode
             );
         }
         List<String> pipNames = new ArrayList<>();
@@ -226,8 +311,8 @@ final class BranchGeometryService {
         Set<String> routeTileKeys = new LinkedHashSet<>();
         Set<String> routePipKeys = new LinkedHashSet<>();
         Map<String, Coordinate> routePipCoordinatesByKey = new LinkedHashMap<>();
-        addTileKey(routeTileKeys, sourcePin.sitePin.getTile());
-        addTileKey(routeTileKeys, sinkPin.sitePin.getTile());
+        addTileKey(routeTileKeys, sourceSitePin.getTile());
+        addTileKey(routeTileKeys, sinkSitePin.getTile());
         for (Node node : walk.nodes) {
             nodeNames.add(nodeKey(node));
             Tile tile = node == null ? null : node.getTile();
@@ -254,8 +339,8 @@ final class BranchGeometryService {
         return BranchGeometry.resolved(
             key,
             netPipCount,
-            sourcePin.sitePin,
-            sinkPin.sitePin,
+            sourceSitePin,
+            sinkSitePin,
             sourceNode,
             sinkNode,
             walk,
@@ -267,8 +352,8 @@ final class BranchGeometryService {
             directDistance,
             routedLength,
             detourRatio,
-            sourcePin.mode,
-            sinkPin.mode,
+            sourcePinMode,
+            sinkPinMode,
             walk.pips.isEmpty() ? "site_internal_only" : "",
             null
         );
@@ -356,6 +441,12 @@ final class BranchGeometryService {
             );
             if (isUsableNetPin(net, fromRoutedSite, wantOutPin)) {
                 return new SitePinResolution(fromRoutedSite, "net_specific_routed_site_pin");
+            }
+        }
+        if (wantOutPin) {
+            SitePinInst source = net.getSource();
+            if (isUsableNetPin(net, source, true)) {
+                return new SitePinResolution(source, "net_source_pin");
             }
         }
         SitePinInst uniqueCellPin = uniqueSitePinForCellOnNet(

@@ -27,6 +27,8 @@ if str(SRC_ROOT) not in sys.path:
 from fpl26_agent.actions import ActionRegistry, build_default_action_registry
 from fpl26_agent.config import AgentConfig, PolicyThresholds, discover_rapidwright_jar, load_config
 from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
+from fpl26_agent.features.core.cache import FeatureStageCache
+from fpl26_agent.features.core.design_state import FeatureDesignState
 from fpl26_agent.history.candidate_store import CandidateStore
 from fpl26_agent.planning import (
     NullPlanner,
@@ -78,6 +80,7 @@ from boundary_controller import (
     boundary_trace_from_planner,
     dry_run_boundary_trace,
     execute_feature_boundary_requests_from_result,
+    feature_provider_from_result,
     validate_boundary_action_requests,
 )
 from dcp_retention import (
@@ -543,6 +546,7 @@ def run_one_scenario(
     action_registry: ActionRegistry,
     dcp_retention: DcpRetentionOptions,
     diagnostics_profile: str = "benchmark",
+    replay_boundary_requests: bool = False,
 ) -> dict[str, Any]:
     scenario = scenario_spec.id
     print(f"\n[{dcp_index}/{dcp_total} scenario {scenario_index}/{scenario_total}] {dcp_path} :: {scenario}")
@@ -846,7 +850,10 @@ def run_one_scenario(
             "official.final_identity",
             lambda: fingerprint_checkpoint(paths.official_output),
         )
+        feature_artifact_payload_override: Mapping[str, Any] | None = None
         if (
+            replay_boundary_requests
+            and
             scenario_spec.controller == BOUNDARY_CONTROLLER
             and not boundary_request_trace
             and result is not None
@@ -855,6 +862,16 @@ def run_one_scenario(
                 scenario_spec.requests
             )
             needs_group_hold = _requests_group_features(scenario_spec.requests)
+            boundary_feature_cache = FeatureStageCache() if needs_group_hold else None
+            boundary_design_state = (
+                FeatureDesignState(
+                    generation_id=0,
+                    checkpoint=final_identity,
+                    target_clock=active_config.contest_clock,
+                )
+                if needs_group_hold
+                else None
+            )
             boundary_rw_context = rw_factory() if needs_route_pressure else nullcontext(None)
             boundary_vivado_context = (
                 vivado_factory() if needs_group_hold else nullcontext(None)
@@ -875,8 +892,36 @@ def run_one_scenario(
                         vivado_session=boundary_vivado,
                         rw_worker=boundary_rw,
                         checkpoint_identity=final_identity.to_dict(),
+                        feature_cache=boundary_feature_cache,
+                        design_state=boundary_design_state,
                         timeline=timeline,
                     )
+                    if boundary_vivado is not None:
+                        artifact_provider = feature_provider_from_result(
+                            result=result,
+                            benchmark_id=benchmark_id,
+                            target_clock=active_config.contest_clock,
+                            vivado_session=boundary_vivado,
+                            rw_worker=boundary_rw,
+                            checkpoint_identity=final_identity.to_dict(),
+                            feature_cache=boundary_feature_cache,
+                            design_state=boundary_design_state,
+                            timeline=timeline,
+                        )
+                        if artifact_provider is not None:
+                            bundle = artifact_provider.get_full_production_bundle()
+                            feature_artifact_payload_override = dict(bundle.artifacts)
+                            timeline.event(
+                                "planner_boundary.final_matrix_hold_overlay",
+                                details={
+                                    "candidate_group_count": _candidate_group_count_from_bundle(
+                                        bundle
+                                    ),
+                                    "cache_accesses": _feature_cache_access_summary(
+                                        artifact_provider.get_cache_accesses()
+                                    ),
+                                },
+                            )
             timeline.event(
                 "planner_boundary.feature_requests",
                 details={
@@ -884,9 +929,27 @@ def run_one_scenario(
                     "boundary_request_trace": list(boundary_request_trace),
                 },
             )
+        elif (
+            scenario_spec.controller == BOUNDARY_CONTROLLER
+            and not boundary_request_trace
+            and result is not None
+        ):
+            timeline.event(
+                "planner_boundary.feature_requests",
+                details={
+                    "controller": BOUNDARY_CONTROLLER,
+                    "status": "skipped",
+                    "reason": "boundary_request_replay_disabled",
+                    "request_count": len(tuple(scenario_spec.requests)),
+                },
+            )
         input_after = timeline.timed("input.identity.after", lambda: fingerprint_checkpoint(dcp_path))
         artifact_write_started = time.perf_counter()
-        feature_artifact_paths = write_feature_extraction_artifacts(result, paths)
+        feature_artifact_paths = write_feature_extraction_artifacts(
+            result,
+            paths,
+            artifact_payloads=feature_artifact_payload_override,
+        )
         feature_artifact_write_duration_sec = time.perf_counter() - artifact_write_started
         timeline.event(
             "feature_extraction.artifact_writing",
@@ -1156,10 +1219,14 @@ def relax_policy_for_forced_scenario(config: AgentConfig) -> AgentConfig:
 def write_feature_extraction_artifacts(
     result: RunSummary,
     paths: ScenarioRunPaths,
+    *,
+    artifact_payloads: Mapping[str, Any] | None = None,
 ) -> tuple[Path, ...]:
-    measurement = getattr(result, "final_measurement", None)
-    feature_result = getattr(measurement, "feature_extraction_result", None)
-    artifacts = getattr(feature_result, "artifacts", None)
+    artifacts = artifact_payloads
+    if artifacts is None:
+        measurement = getattr(result, "final_measurement", None)
+        feature_result = getattr(measurement, "feature_extraction_result", None)
+        artifacts = getattr(feature_result, "artifacts", None)
     if not isinstance(artifacts, Mapping):
         return ()
     paths.artifact_root.mkdir(parents=True, exist_ok=True)
@@ -1170,6 +1237,31 @@ def write_feature_extraction_artifacts(
             raise ValueError(f"Invalid feature artifact filename: {filename!r}")
         written.append(write_json_atomic(paths.artifact_root / filename, payload))
     return tuple(written)
+
+
+def _candidate_group_count_from_bundle(bundle: object) -> int | None:
+    snapshot = getattr(bundle, "feature_snapshot", None)
+    candidate_snapshot = getattr(snapshot, "candidate_path_group_snapshot", None)
+    if not isinstance(candidate_snapshot, Mapping):
+        return None
+    groups = candidate_snapshot.get("candidate_path_groups")
+    return len(groups) if isinstance(groups, list) else None
+
+
+def _feature_cache_access_summary(accesses: Sequence[object]) -> list[dict[str, Any]]:
+    summary: list[dict[str, Any]] = []
+    for access in accesses:
+        key = getattr(access, "key", None)
+        stage = getattr(key, "stage", None)
+        if not isinstance(stage, str):
+            continue
+        summary.append(
+            {
+                "stage": stage,
+                "hit": bool(getattr(access, "hit", False)),
+            }
+        )
+    return summary
 
 
 def write_feature_operation_timing_artifact(

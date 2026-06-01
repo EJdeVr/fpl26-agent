@@ -30,6 +30,15 @@ class BenchmarkCliTests(unittest.TestCase):
 
         self.assertEqual(args.scenarios, "feature_extraction")
 
+    def test_boundary_replay_is_opt_in(self) -> None:
+        tool = _load_tool_module()
+
+        default_args = tool.parse_args_for_test([])
+        replay_args = tool.parse_args_for_test(["--replay-boundary-requests"])
+
+        self.assertFalse(default_args.replay_boundary_requests)
+        self.assertTrue(replay_args.replay_boundary_requests)
+
 
 def _load_tool_module():
     path = repo_root() / "tools" / "benchmark" / "run_recipe_portfolio_benchmark.py"

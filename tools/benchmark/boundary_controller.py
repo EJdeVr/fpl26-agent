@@ -213,11 +213,22 @@ def execute_feature_boundary_requests_from_result(
     vivado_session: object | None = None,
     rw_worker: object | None = None,
     checkpoint_identity: Mapping[str, Any] | None = None,
+    feature_cache: FeatureStageCache | None = None,
+    design_state: FeatureDesignState | None = None,
     timeline: object | None = None,
 ) -> tuple[dict[str, Any], ...]:
-    measurement = getattr(result, "final_measurement", None)
-    feature_result = getattr(measurement, "feature_extraction_result", None)
-    if feature_result is None:
+    provider = feature_provider_from_result(
+        result=result,
+        benchmark_id=benchmark_id,
+        target_clock=target_clock,
+        vivado_session=vivado_session,
+        rw_worker=rw_worker,
+        checkpoint_identity=checkpoint_identity,
+        feature_cache=feature_cache,
+        design_state=design_state,
+        timeline=timeline,
+    )
+    if provider is None:
         return (
             {
                 "controller": BOUNDARY_CONTROLLER,
@@ -225,43 +236,6 @@ def execute_feature_boundary_requests_from_result(
                 "error": "runtime measurement did not expose feature evidence result",
             },
         )
-    effective_checkpoint_identity = (
-        checkpoint_identity
-        if checkpoint_identity is not None
-        else getattr(measurement, "checkpoint_identity", {})
-    )
-    feature_cache = None
-    design_state = None
-    if vivado_session is not None:
-        feature_cache = FeatureStageCache()
-        try:
-            from fpl26_agent.types import CheckpointIdentity
-
-            checkpoint = CheckpointIdentity(
-                path=effective_checkpoint_identity["path"],
-                byte_count=effective_checkpoint_identity["byte_count"],
-                sha256=effective_checkpoint_identity["sha256"],
-            )
-            design_state = FeatureDesignState(
-                generation_id=0,
-                checkpoint=checkpoint,
-                target_clock=target_clock,
-            )
-        except Exception:
-            feature_cache = None
-            design_state = None
-    provider = FeatureProvider(
-        benchmark_id=benchmark_id,
-        iteration=0,
-        target_clock=target_clock,
-        checkpoint_identity=effective_checkpoint_identity,
-        vivado_session=vivado_session,
-        rw_worker=rw_worker,
-        extraction_fn=lambda **_: feature_result,
-        cache=feature_cache,
-        design_state=design_state,
-        timeline=timeline,
-    )
     dispatcher = PlannerBoundaryDispatcher(
         FeatureGateway(provider),
         actions=ActionGateway(provider, action_registry),
@@ -281,6 +255,62 @@ def execute_feature_boundary_requests_from_result(
         response = dispatcher.handle(boundary_request)
         trace.append(_response_trace(index, boundary_request, response))
     return tuple(trace)
+
+
+def feature_provider_from_result(
+    *,
+    result: object,
+    benchmark_id: str,
+    target_clock: str,
+    vivado_session: object | None = None,
+    rw_worker: object | None = None,
+    checkpoint_identity: Mapping[str, Any] | None = None,
+    feature_cache: FeatureStageCache | None = None,
+    design_state: FeatureDesignState | None = None,
+    timeline: object | None = None,
+) -> FeatureProvider | None:
+    measurement = getattr(result, "final_measurement", None)
+    feature_result = getattr(measurement, "feature_extraction_result", None)
+    if feature_result is None:
+        return None
+    effective_checkpoint_identity = (
+        checkpoint_identity
+        if checkpoint_identity is not None
+        else getattr(measurement, "checkpoint_identity", {})
+    )
+    effective_feature_cache = feature_cache
+    effective_design_state = design_state
+    if vivado_session is not None and effective_feature_cache is None:
+        effective_feature_cache = FeatureStageCache()
+    if vivado_session is not None and effective_design_state is None:
+        try:
+            from fpl26_agent.types import CheckpointIdentity
+
+            checkpoint = CheckpointIdentity(
+                path=effective_checkpoint_identity["path"],
+                byte_count=effective_checkpoint_identity["byte_count"],
+                sha256=effective_checkpoint_identity["sha256"],
+            )
+            effective_design_state = FeatureDesignState(
+                generation_id=0,
+                checkpoint=checkpoint,
+                target_clock=target_clock,
+            )
+        except Exception:
+            effective_feature_cache = None
+            effective_design_state = None
+    return FeatureProvider(
+        benchmark_id=benchmark_id,
+        iteration=0,
+        target_clock=target_clock,
+        checkpoint_identity=effective_checkpoint_identity,
+        vivado_session=vivado_session,
+        rw_worker=rw_worker,
+        extraction_fn=lambda **_: feature_result,
+        cache=effective_feature_cache,
+        design_state=effective_design_state,
+        timeline=timeline,
+    )
 
 
 def _normalize_request_payload(item: Mapping[str, Any]) -> dict[str, Any]:

@@ -93,6 +93,10 @@ def run_benchmark(args: argparse.Namespace) -> BenchmarkRunResult:
         f"scratch={'keep' if dcp_retention.save_scratch_dcps else 'delete'}"
     )
     print(f"Diagnostics profile: {run_settings.diagnostics_profile}")
+    print(
+        "Boundary request replay: "
+        f"{'enabled' if run_settings.replay_boundary_requests else 'disabled'}"
+    )
     if skipped_dcp_paths:
         print(
             "Skipped generated Output/Scratch DCPs: "
@@ -136,6 +140,7 @@ def run_benchmark(args: argparse.Namespace) -> BenchmarkRunResult:
                 action_registry=action_registry,
                 dcp_retention=dcp_retention,
                 diagnostics_profile=run_settings.diagnostics_profile,
+                replay_boundary_requests=run_settings.replay_boundary_requests,
             )
             records.append(record)
             rows.append(summary_row(record))

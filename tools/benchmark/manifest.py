@@ -78,6 +78,7 @@ class RunSettings:
     save_output_dcp: bool
     save_scratch_dcps: bool
     diagnostics_profile: str
+    replay_boundary_requests: bool
 
 
 @dataclass(frozen=True)
@@ -172,6 +173,10 @@ def run_settings_from_inputs(
         diagnostics_profile=manifest_diagnostics_profile(
             run_options.get("diagnostics_profile"),
             default=args.diagnostics_profile,
+        ),
+        replay_boundary_requests=manifest_bool(
+            run_options.get("replay_boundary_requests"),
+            default=args.replay_boundary_requests,
         ),
     )
 

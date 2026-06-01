@@ -146,10 +146,39 @@ class FeatureProvider:
         return self._result
 
     def get_full_production_bundle(self) -> Any:
-        return self.get_full_production_result()
+        result = self.get_full_production_result()
+        snapshot = self.get_feature_snapshot_with_all_group_hold_slack()
+        artifacts = _artifacts_with_final_feature_snapshot(
+            result.artifacts,
+            feature_snapshot=snapshot,
+        )
+        if is_dataclass(result) and not isinstance(result, type):
+            return replace(result, feature_snapshot=snapshot, artifacts=artifacts)
+        if isinstance(result, SimpleNamespace):
+            values = vars(result).copy()
+            values["feature_snapshot"] = snapshot
+            values["artifacts"] = artifacts
+            return SimpleNamespace(**values)
+        raise TypeError("feature result must be a dataclass instance or SimpleNamespace")
 
     def get_feature_snapshot(self) -> "EvidenceFeatureSnapshot":
         return self.get_full_production_result().feature_snapshot
+
+    def get_feature_snapshot_with_all_group_hold_slack(
+        self,
+    ) -> "EvidenceFeatureSnapshot":
+        result = self.get_full_production_result()
+        snapshot = result.feature_snapshot
+        for group_id in _candidate_group_ids(
+            snapshot.candidate_path_group_snapshot
+        ):
+            hold_risk = self._ensure_group_hold_risk(result, group_id)
+            snapshot = _snapshot_with_group_hold_slack(
+                snapshot,
+                group_id=group_id,
+                hold_slack_min_ns=hold_risk.hold_slack_min_ns,
+            )
+        return snapshot
 
     def get_artifacts(self) -> Mapping[str, Any]:
         return self.get_full_production_result().artifacts
@@ -577,12 +606,32 @@ def _artifacts_with_overlay(
         overlay_snapshot.global_context
     )
     overlay_artifacts[contracts.FINAL_FEATURE_MATRIX_ARTIFACT] = (
-        build_llm_feature_matrix(overlay_snapshot)
+        build_llm_feature_matrix(overlay_snapshot, require_hold_slack=False)
     )
     overlay_artifacts[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT] = (
         overlay_snapshot.to_dict()
     )
     return overlay_artifacts
+
+
+def _artifacts_with_final_feature_snapshot(
+    artifacts: Mapping[str, Any],
+    *,
+    feature_snapshot: "EvidenceFeatureSnapshot",
+) -> dict[str, Any]:
+    from fpl26_agent.features.llm_matrix import build_llm_feature_matrix
+
+    final_artifacts = deepcopy(dict(artifacts))
+    final_artifacts[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = deepcopy(
+        feature_snapshot.candidate_path_group_snapshot
+    )
+    final_artifacts[contracts.FINAL_FEATURE_MATRIX_ARTIFACT] = (
+        build_llm_feature_matrix(feature_snapshot)
+    )
+    final_artifacts[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT] = (
+        feature_snapshot.to_dict()
+    )
+    return final_artifacts
 
 
 def _snapshot_with_group_hold_slack(
@@ -783,6 +832,25 @@ def _candidate_group_by_id(
         if isinstance(group, Mapping) and group.get("candidate_group_id") == group_id:
             return group
     raise FeatureViewProjectionError(f"group_id {group_id!r} is not emitted")
+
+
+def _candidate_group_ids(
+    candidate_path_group_snapshot: Mapping[str, Any],
+) -> tuple[str, ...]:
+    groups = candidate_path_group_snapshot.get("candidate_path_groups")
+    if not isinstance(groups, Sequence) or isinstance(groups, (str, bytes, bytearray)):
+        raise ValueError("candidate_path_group_snapshot.candidate_path_groups missing")
+    result: list[str] = []
+    for index, group in enumerate(groups):
+        if not isinstance(group, Mapping):
+            raise ValueError(f"candidate_path_groups[{index}] must be an object")
+        group_id = group.get("candidate_group_id")
+        if not isinstance(group_id, str) or not group_id:
+            raise ValueError(
+                f"candidate_path_groups[{index}].candidate_group_id missing"
+            )
+        result.append(group_id)
+    return tuple(result)
 
 
 def _bbox_tiles(value: Any, field: str) -> dict[str, int]:

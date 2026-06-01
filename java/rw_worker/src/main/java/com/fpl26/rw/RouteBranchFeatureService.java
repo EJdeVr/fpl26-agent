@@ -334,12 +334,16 @@ final class RouteBranchFeatureService {
             }
             int fanout = Math.max(0, net.getFanOut());
             boolean clockLike = net.isClockNet();
-            BranchGeometry geometry = BRANCH_GEOMETRY_SERVICE.compute(
+            BranchGeometry geometry = BRANCH_GEOMETRY_SERVICE.computeResolvedPins(
                 design,
                 analysisCache,
                 key.netName,
                 key.sourcePinName,
                 key.sinkPinName,
+                sourcePin.sitePin,
+                sinkPin.sitePin,
+                sourcePin.mode,
+                sinkPin.mode,
                 maxNetPipsForBranchGeometry,
                 maxBranchWalkPips
             );
@@ -552,6 +556,12 @@ final class RouteBranchFeatureService {
             );
             if (fromVivado != null) {
                 return new RoutePinResolution(fromVivado, "", "net_specific_logical_pin");
+            }
+            if (wantOutPin) {
+                SitePinInst source = net.getSource();
+                if (isUsableNetPin(net, source, true)) {
+                    return new RoutePinResolution(source, "", "net_source_pin");
+                }
             }
             UniquePinResolution uniqueCellPin = uniqueSitePinForCellOnNet(
                 design,

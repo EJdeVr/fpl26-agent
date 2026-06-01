@@ -891,7 +891,10 @@ def extract_feature_evidence(
             rapidwright_enrichment_report=rapidwright_enrichment_report,
             cross_group_context_diagnostics=cross_group_context_diagnostics,
             derived_evidence_flags_diagnostics=derived_evidence_flags_diagnostics,
-            final_feature_matrix_builder=build_llm_feature_matrix,
+            final_feature_matrix_builder=lambda snapshot: build_llm_feature_matrix(
+                snapshot,
+                require_hold_slack=False,
+            ),
             diagnostics_policy=diagnostics_policy,
         )
     return FeatureEvidenceExtractionResult(

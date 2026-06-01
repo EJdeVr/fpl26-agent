@@ -39,6 +39,7 @@ class BenchmarkManifestTests(unittest.TestCase):
                     "compile_worker": "never",
                     "save_output_dcp": True,
                     "diagnostics_profile": "production",
+                    "replay_boundary_requests": True,
                 }
             }
             settings = run_settings_from_inputs(
@@ -61,6 +62,7 @@ class BenchmarkManifestTests(unittest.TestCase):
             self.assertTrue(settings.save_output_dcp)
             self.assertTrue(settings.save_scratch_dcps)
             self.assertEqual(settings.diagnostics_profile, "production")
+            self.assertTrue(settings.replay_boundary_requests)
 
     def test_manifest_benchmarks_can_be_filtered_by_cli_filter(self) -> None:
         manifest = {
@@ -266,6 +268,7 @@ def _args(**overrides):
         "save_scratch_dcps": False,
         "diagnostics_profile": "benchmark",
         "max_iterations": None,
+        "replay_boundary_requests": False,
     }
     defaults.update(overrides)
     return argparse.Namespace(**defaults)

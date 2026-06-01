@@ -319,6 +319,7 @@ def _feature_result(label: str) -> SimpleNamespace:
         },
         timing_truth_snapshot=timing_truth,
         path_group_branch_extraction_report=_branch_extraction_report(),
+        path_group_generated_commands=_generated_path_group_commands(snapshot),
         operation_log=(
             {"operation": "export_timing_truth_snapshot", "status": "ok"},
             {"operation": "unit_extract", "status": "ok"},
@@ -357,6 +358,26 @@ def _checkpoint_identity() -> CheckpointIdentity:
         byte_count=123,
         sha256="b" * 64,
     )
+
+
+def _generated_path_group_commands(snapshot: Any) -> dict[str, Any]:
+    candidate_snapshot = snapshot.candidate_path_group_snapshot
+    groups = candidate_snapshot.get("candidate_path_groups", [])
+    return {
+        "schema_version": "path_group_generated_commands_v1",
+        "status": "ok",
+        "groups": [
+            {
+                "group_name": group["generated_vivado_path_group_name"],
+                "from_set": list(group["from_set"]),
+                "to_set": list(group["to_set"]),
+                "emit_through": dict(group["emit_through"]),
+                "no_through_fallback": bool(group["no_through_fallback"]),
+                "group_width": int(group["group_width"]),
+            }
+            for group in groups
+        ],
+    }
 
 
 def _design_state(*, generation_id: int = 1) -> FeatureDesignState:

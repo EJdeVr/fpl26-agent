@@ -27,13 +27,18 @@ class LlmFeatureMatrixError(ValueError):
     """Raised when a full feature snapshot cannot be projected for LLM use."""
 
 
-def build_llm_feature_matrix(snapshot: Mapping[str, Any] | Any) -> dict[str, Any]:
+def build_llm_feature_matrix(
+    snapshot: Mapping[str, Any] | Any,
+    *,
+    require_hold_slack: bool = True,
+) -> dict[str, Any]:
     """Project the full internal evidence snapshot to the pruned LLM matrix."""
 
     return {
         "global_context": build_llm_global_context(snapshot),
         "candidate_path_group_snapshot": build_llm_candidate_path_group_snapshot(
-            snapshot
+            snapshot,
+            require_hold_slack=require_hold_slack,
         ),
     }
 
@@ -56,6 +61,8 @@ def build_llm_global_context(
 
 def build_llm_candidate_path_group_snapshot(
     snapshot_or_candidate_path_group_snapshot: Mapping[str, Any] | Any,
+    *,
+    require_hold_slack: bool = True,
 ) -> dict[str, Any]:
     """Project only the per-iteration candidate path group snapshot for LLM use."""
 
@@ -63,12 +70,19 @@ def build_llm_candidate_path_group_snapshot(
         candidate_snapshot = candidate_path_group_snapshot_payload(
             snapshot_or_candidate_path_group_snapshot
         )
-        return _project_candidate_snapshot(candidate_snapshot)
+        return _project_candidate_snapshot(
+            candidate_snapshot,
+            require_hold_slack=require_hold_slack,
+        )
     except FeatureViewProjectionError as exc:
         raise LlmFeatureMatrixError(str(exc)) from exc
 
 
-def _project_candidate_snapshot(snapshot: Mapping[str, Any]) -> dict[str, Any]:
+def _project_candidate_snapshot(
+    snapshot: Mapping[str, Any],
+    *,
+    require_hold_slack: bool,
+) -> dict[str, Any]:
     groups = sequence(snapshot.get("candidate_path_groups"), "candidate_path_groups")
     projected_groups: list[dict[str, Any]] = []
     rank_by_group_id: dict[str, int] = {}
@@ -85,7 +99,7 @@ def _project_candidate_snapshot(snapshot: Mapping[str, Any]) -> dict[str, Any]:
                 group,
                 candidate_group_id=candidate_group_id,
                 criticality_rank=rank,
-                require_hold_slack=False,
+                require_hold_slack=require_hold_slack,
             )
         )
 

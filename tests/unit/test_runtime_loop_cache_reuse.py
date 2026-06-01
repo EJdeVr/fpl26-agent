@@ -1,8 +1,10 @@
 from __future__ import annotations
 
+import re
 import shutil
 from dataclasses import replace
 from pathlib import Path
+from types import SimpleNamespace
 from typing import Any
 
 from fpl26_agent.actions import (
@@ -206,6 +208,17 @@ class MeasurementVivado(FakeVivado):
                 pulse_width_violations=0,
             ),
             raw_line="fake",
+        )
+
+    def run_tcl(self, script: str, *, operation: str = "vivado_tcl") -> Any:
+        match = re.search(r"set fpl26_hold_candidate_group_id \{([^}]*)\}", script)
+        group_id = match.group(1) if match else "PG_AUTO_0"
+        return SimpleNamespace(
+            stdout=(
+                "FPL26_GROUP_HOLD_RISK schema_version=1 status=ok "
+                "query_mode=finalized_generated_group_predicate "
+                f"candidate_group_id={group_id} hold_slack_min_ns=0.080000"
+            )
         )
 
 

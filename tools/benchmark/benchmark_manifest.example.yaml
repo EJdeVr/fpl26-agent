@@ -5,12 +5,15 @@ run:
   compile_worker: auto
   save_output_dcp: false
   save_scratch_dcps: false
+  replay_boundary_requests: false
 
 benchmarks:
   - id: vexriscv_re-place_2025.1
     filter: vexriscv_re-place_2025.1
   - id: amd_mini-isp_2025.1
     filter: amd_mini-isp_2025.1
+  - id: boom_soc_2025.1
+    filter: boom_soc_2025.1
 
 scenarios:
   - id: feature_extraction
