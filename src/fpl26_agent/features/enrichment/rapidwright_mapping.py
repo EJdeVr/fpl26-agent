@@ -3228,6 +3228,38 @@ def _representative_seed_path_payload(
         "path_rank": rank,
         "slack": slack,
         "slack_ns": slack,
+        "requirement_ns": _finite_number(
+            path.get("requirement_ns"),
+            f"{path_id}.requirement_ns",
+        ),
+        "datapath_delay_ns": _finite_number(
+            path.get("datapath_delay_ns"),
+            f"{path_id}.datapath_delay_ns",
+        ),
+        "net_delay_ns": _finite_number(
+            path.get("net_delay_ns"),
+            f"{path_id}.net_delay_ns",
+        ),
+        "logic_delay_ns": _finite_number(
+            path.get("logic_delay_ns"),
+            f"{path_id}.logic_delay_ns",
+        ),
+        "net_delay_percent": _finite_number(
+            path.get("net_delay_percent"),
+            f"{path_id}.net_delay_percent",
+        ),
+        "logic_delay_percent": _finite_number(
+            path.get("logic_delay_percent"),
+            f"{path_id}.logic_delay_percent",
+        ),
+        "logic_levels": _strict_int(
+            path.get("logic_levels"),
+            f"{path_id}.logic_levels",
+        ),
+        "setup_clock_skew_ns": _finite_number(
+            path.get("setup_clock_skew_ns"),
+            f"{path_id}.setup_clock_skew_ns",
+        ),
         "startpoint": _non_empty_string(
             path.get("timing_startpoint_pin"),
             f"{path_id}.timing_startpoint_pin",

@@ -44,7 +44,12 @@ final class CandidateGroupEnrichmentEngine {
         List<OverlapResult> overlapResults = new ArrayList<>();
         for (GroupMapping group : groups) {
             SeedPathInput worstSeedPath = selectWorstSeedPath(group);
-            GeometryResult geometry = geometryService.compute(design, group, options);
+            GeometryResult geometry = geometryService.compute(
+                design,
+                analysisCache,
+                group,
+                options
+            );
             geometries.add(geometry);
             worstPathGeometries.add(
                 geometryService.computeForSeedPath(

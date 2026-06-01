@@ -299,8 +299,8 @@ def test_group_hold_risk_cache_survives_rejected_attempt_overlay() -> None:
         vivado_session=vivado,
     )
 
-    assert clean.get_group_features("PG_AUTO_0")["group"]["timing"]["hold_slack_min_ns"] == 0.08
-    assert overlay.get_group_features("PG_AUTO_0")["group"]["timing"]["hold_slack_min_ns"] == 0.08
+    assert clean.get_group_features("PG_AUTO_0")["group_timing"]["hold_slack_min_ns"] == 0.08
+    assert overlay.get_group_features("PG_AUTO_0")["group_timing"]["hold_slack_min_ns"] == 0.08
 
     assert len(vivado.calls) == 1
     assert any(
@@ -338,7 +338,8 @@ def test_most_critical_group_features_include_hold_slack() -> None:
     view = provider.get_most_critical_group_features()
 
     assert view is not None
-    assert view["group"]["timing"]["hold_slack_min_ns"] == 0.08
+    assert view["worst_path"]["hold_slack_min_ns"] == 0.08
+    assert view["group_timing"]["hold_slack_min_ns"] == 0.08
 
 
 def test_provider_cache_misses_when_config_or_design_state_changes() -> None:

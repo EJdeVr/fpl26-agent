@@ -24,33 +24,36 @@ import java.util.Set;
 final class PlacementGeometryService {
     GeometryResult compute(
             Design design,
+            DcpAnalysisCache analysisCache,
             GroupMapping group,
             EnrichmentOptions options
         ) {
             GeometryResult geometry = new GeometryResult();
-            SitePinInst launchPin = group.resolvedPinsByName.get(group.input.firstDataSourcePin);
-            if (launchPin == null) {
+            Coordinate launchCoordinate = resolveSeedCoordinate(
+                design,
+                analysisCache,
+                group,
+                group.input.firstDataSourcePin
+            );
+            if (launchCoordinate == null) {
                 geometry.launchUnavailableReason = "launch_data_pin_unresolved";
                 geometry.diagnostics.add(
                     new Diagnostic("launch_data_pin_xy", geometry.launchUnavailableReason)
                 );
             } else {
-                geometry.launch = CandidateGroupMapper.coordinateFromSitePin(launchPin);
-                if (geometry.launch == null) {
-                    geometry.launchUnavailableReason = "launch_data_pin_tile_unavailable";
-                    geometry.diagnostics.add(
-                        new Diagnostic("launch_data_pin_xy", geometry.launchUnavailableReason)
-                    );
-                }
+                geometry.launch = launchCoordinate;
             }
             List<String> captureEndpointPins = CandidateGroupMapper.captureEndpointPinNames(group.input);
             List<Coordinate> captureCoordinates = new ArrayList<>();
             boolean unresolvedCapturePin = false;
             int unresolvedCapturePinCount = 0;
             for (String pinName : captureEndpointPins) {
-                SitePinInst capturePin = group.resolvedPinsByName.get(pinName);
-                Coordinate captureCoordinate =
-                    capturePin == null ? null : CandidateGroupMapper.coordinateFromSitePin(capturePin);
+                Coordinate captureCoordinate = resolveSeedCoordinate(
+                    design,
+                    analysisCache,
+                    group,
+                    pinName
+                );
                 if (captureCoordinate == null) {
                     unresolvedCapturePin = true;
                     unresolvedCapturePinCount++;

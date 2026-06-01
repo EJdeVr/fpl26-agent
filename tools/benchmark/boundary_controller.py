@@ -351,6 +351,9 @@ def _response_trace(
     if response.kind == "route_pressure_features":
         record["payload"] = response.payload
     if response.kind in {"most_critical_group_features", "path_group_features"}:
+        proof = _compact_group_payload_proof(response.payload)
+        if proof:
+            record["compact_group_payload"] = proof
         hold_slack = _hold_slack_from_group_payload(response.payload)
         if hold_slack is not None:
             record["hold_slack_min_ns"] = hold_slack
@@ -410,16 +413,100 @@ def _group_ids_from_response(response: PlannerBoundaryResponse) -> list[str]:
 def _hold_slack_from_group_payload(payload: object) -> float | None:
     if not isinstance(payload, Mapping):
         return None
-    group = payload.get("group")
-    if not isinstance(group, Mapping):
-        return None
-    timing = group.get("timing")
-    if not isinstance(timing, Mapping):
-        return None
-    value = timing.get("hold_slack_min_ns")
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
+    for container_name in ("group_timing", "worst_path"):
+        container = payload.get(container_name)
+        if not isinstance(container, Mapping):
+            continue
+        value = container.get("hold_slack_min_ns")
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return float(value)
     return None
+
+
+def _compact_group_payload_proof(payload: object) -> dict[str, Any]:
+    if not isinstance(payload, Mapping):
+        return {}
+    required_top_keys = (
+        "candidate_group_id",
+        "worst_path",
+        "worst_path_geometry",
+        "worst_path_routing",
+        "group",
+        "group_timing",
+        "group_geometry",
+        "group_routing",
+    )
+    removed_top_keys = {
+        "schema_version",
+        "iteration",
+        "criticality_rank",
+        "path_group",
+        "route_branches",
+        "route_branches_partial",
+        "fanout",
+        "congestion_and_pressure_overlap",
+    }
+    proof = {
+        "candidate_group_id": payload.get("candidate_group_id"),
+        "top_level_keys": list(payload.keys()),
+        "required_top_level_keys_present": all(key in payload for key in required_top_keys),
+        "removed_top_level_keys_absent": not bool(removed_top_keys.intersection(payload.keys())),
+        "worst_path_hold_slack_present": _nested_number_present(
+            payload,
+            "worst_path",
+            "hold_slack_min_ns",
+        ),
+        "group_timing_hold_slack_present": _nested_number_present(
+            payload,
+            "group_timing",
+            "hold_slack_min_ns",
+        ),
+        "setup_clock_skew_present": _nested_number_present(
+            payload,
+            "worst_path",
+            "setup_clock_skew_ns",
+        )
+        and _nested_number_present(payload, "group_timing", "setup_clock_skew_ns"),
+        "route_pressure_absent": not _contains_key(
+            payload,
+            {
+                "congestion_and_pressure_overlap",
+                "rapidwright_pressure",
+                "route_pressure",
+            },
+        ),
+        "worst_path_geometry_present": isinstance(
+            payload.get("worst_path_geometry"),
+            Mapping,
+        ),
+        "worst_path_routing_present": isinstance(
+            payload.get("worst_path_routing"),
+            Mapping,
+        ),
+    }
+    return proof
+
+
+def _nested_number_present(
+    payload: Mapping[str, Any],
+    container_name: str,
+    field_name: str,
+) -> bool:
+    container = payload.get(container_name)
+    if not isinstance(container, Mapping):
+        return False
+    value = container.get(field_name)
+    return isinstance(value, (int, float)) and not isinstance(value, bool)
+
+
+def _contains_key(value: object, keys: set[str]) -> bool:
+    if isinstance(value, Mapping):
+        return any(key in keys for key in value) or any(
+            _contains_key(child, keys) for child in value.values()
+        )
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return any(_contains_key(child, keys) for child in value)
+    return False
 
 
 def _response_error_summary(response: PlannerBoundaryResponse) -> str:

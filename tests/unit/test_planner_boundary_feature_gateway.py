@@ -162,24 +162,14 @@ class FakeFeatureProvider:
 
     def get_most_critical_group_features(self) -> dict[str, Any]:
         self._record("get_most_critical_group_features", "most_critical_group_features")
-        return {
-            "schema_version": "group_feature_view_v1",
-            "group": {
-                "candidate_group_id": "PG_AUTO_0",
-                "timing": {"hold_slack_min_ns": 0.08},
-                "group_path_commands": ["should not escape"],
-            },
+        return _group_feature_payload("PG_AUTO_0") | {
+            "group_path_commands": ["should not escape"]
         }
 
     def get_group_features(self, group_id: str) -> dict[str, Any]:
         self._record(f"get_group_features:{group_id}", "group_features")
-        return {
-            "schema_version": "group_feature_view_v1",
-            "group": {
-                "candidate_group_id": group_id,
-                "timing": {"hold_slack_min_ns": 0.08},
-                "cleanup_group_path_commands": ["should not escape"],
-            },
+        return _group_feature_payload(group_id) | {
+            "cleanup_group_path_commands": ["should not escape"]
         }
 
     def get_overlap_summary(self) -> dict[str, Any]:
@@ -254,3 +244,16 @@ def _contains_key(value: Any, key: str) -> bool:
     if isinstance(value, list):
         return any(_contains_key(child, key) for child in value)
     return False
+
+
+def _group_feature_payload(group_id: str) -> dict[str, Any]:
+    return {
+        "candidate_group_id": group_id,
+        "worst_path": {"hold_slack_min_ns": 0.08},
+        "worst_path_geometry": {},
+        "worst_path_routing": {},
+        "group": {},
+        "group_timing": {"hold_slack_min_ns": 0.08},
+        "group_geometry": {},
+        "group_routing": {},
+    }

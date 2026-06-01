@@ -243,37 +243,42 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
         )
         self.assertNotIn("target_clock", candidate_snapshot)
         projected_group = candidate_snapshot["candidate_path_groups"][0]
-        self.assertEqual(projected_group["criticality_rank"], 1)
         self.assertEqual(
-            projected_group["path_group"]["group_kind"],
-            "critical_path_branch_cluster",
+            set(projected_group),
+            {
+                "candidate_group_id",
+                "worst_path",
+                "worst_path_geometry",
+                "worst_path_routing",
+                "group",
+                "group_timing",
+                "group_geometry",
+                "group_routing",
+            },
         )
-        self.assertEqual(projected_group["path_group"]["covered_seed_count"], 1)
-        self.assertEqual(projected_group["path_group"]["group_width"], 1)
-        self.assertEqual(
-            projected_group["path_group"]["emit_through_object_kind"],
-            "net",
-        )
+        self.assertEqual(projected_group["group"]["covered_seed_count"], 1)
+        self.assertEqual(projected_group["group"]["group_width"], 1)
+        self.assertEqual(projected_group["group"]["from_count"], 1)
+        self.assertEqual(projected_group["group"]["to_count"], 1)
+        self.assertEqual(projected_group["worst_path"]["seed_path_id"], "seed_path_0001")
+        self.assertEqual(projected_group["worst_path"]["hold_slack_min_ns"], 0.08)
+        self.assertEqual(projected_group["group_timing"]["hold_slack_min_ns"], 0.08)
         self.assertNotIn("selector", projected_group)
         self.assertNotIn("current_rank", projected_group)
         self.assertNotIn("contains_current_absolute_worst_path", projected_group)
-        self.assertEqual(projected_group["route_branches"][0]["branch_index"], 0)
-        self.assertNotIn("net", projected_group["route_branches"][0])
-        self.assertNotIn("source_pin", projected_group["route_branches"][0])
-        self.assertNotIn("sink_pin", projected_group["route_branches"][0])
+        self.assertEqual(projected_group["group_routing"]["branch_count"], 1)
+        self.assertEqual(
+            projected_group["group_routing"]["route_pip_count"],
+            {"total": 16, "median": 16, "max": 16},
+        )
+        self.assertNotIn("route_branches", projected_group)
         self.assertNotIn(
             "selector_timing_sample_partial",
-            projected_group["timing"],
+            projected_group["group_timing"],
         )
-        self.assertNotIn("hold_slack_ns_for_selector", projected_group["timing"])
-        self.assertEqual(
-            projected_group["route_branches_partial"]["reason"],
-            "route_geometry_unavailable_for_one_candidate_branch",
-        )
-        self.assertNotIn(
-            "rapidwright_pressure",
-            projected_group["congestion_and_pressure_overlap"],
-        )
+        self.assertNotIn("hold_slack_ns_for_selector", projected_group["group_timing"])
+        self.assertNotIn("route_branches_partial", projected_group)
+        self.assertNotIn("congestion_and_pressure_overlap", projected_group)
         for benchmark_only_key in (
             "artifacts",
             "producer_statuses",

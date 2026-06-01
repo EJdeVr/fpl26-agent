@@ -85,6 +85,7 @@ def _project_candidate_snapshot(snapshot: Mapping[str, Any]) -> dict[str, Any]:
                 group,
                 candidate_group_id=candidate_group_id,
                 criticality_rank=rank,
+                require_hold_slack=False,
             )
         )
 

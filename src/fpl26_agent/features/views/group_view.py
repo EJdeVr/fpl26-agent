@@ -1,29 +1,23 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from math import isfinite
+from statistics import median
 from typing import Any
 
 from fpl26_agent.features.views.common import (
     FeatureViewProjectionError,
     candidate_path_group_snapshot_payload,
-    copy_json_like,
     mapping,
-    mapping_or_empty,
-    positive_int_or_fallback,
-    project_mapping_fields,
     sequence,
     string,
 )
 
 
-GROUP_FEATURE_VIEW_SCHEMA_VERSION = "group_feature_view_v1"
+GROUP_FEATURE_VIEW_SCHEMA_VERSION = "group_feature_view_v2"
 
-_TIMING_FIELDS = (
-    "path_count",
-    "failing_path_count",
-    "worst_slack_ns",
-    "median_slack_ns",
-    "tns_ns",
+_WORST_PATH_TIMING_FIELDS = (
+    "slack_ns",
     "requirement_ns",
     "datapath_delay_ns",
     "net_delay_ns",
@@ -32,63 +26,51 @@ _TIMING_FIELDS = (
     "logic_delay_percent",
     "logic_levels",
     "setup_clock_skew_ns",
-    "hold_slack_min_ns",
 )
 
-_SELECTOR_CAP_AFFECTED_TIMING_FIELDS = (
-    "path_count",
-    "failing_path_count",
-    "median_slack_ns",
-    "tns_ns",
-    "datapath_delay_ns",
-    "net_delay_ns",
-    "logic_delay_ns",
-    "net_delay_percent",
-    "logic_delay_percent",
-    "logic_levels",
-)
-
-_ROUTE_BRANCH_FIELDS = (
-    "appears_in_path_count",
-    "fanout",
-    "detour_ratio",
-    "direct_distance_tiles",
-    "routed_length_tiles",
-    "route_pip_count",
-    "net_pip_count",
-    "route_tile_count",
-)
-
-_GEOMETRY_FIELDS = (
+_GEOMETRY_COORD_FIELDS = (
     "launch_data_pin_xy",
     "capture_data_pin_centroid_xy",
     "interior_logic_centroid_xy",
     "endpoint_midpoint_xy",
+)
+
+_GEOMETRY_SCALAR_FIELDS = (
     "source_to_capture_centroid_distance_tiles",
     "capture_data_pin_spread_tiles",
-    "capture_endpoint_pin_count",
-    "cell_bbox_tiles",
-    "clock_region_span",
-    "clb_site_headroom_in_expanded_bbox",
 )
 
 _LOGIC_PLACEMENT_BALANCE_FIELDS = (
     "along_launch_to_capture_fraction",
     "perpendicular_offset_tiles",
-    "sink_side_cell_fraction",
     "source_side_cell_fraction",
+    "sink_side_cell_fraction",
 )
 
 _HARD_BLOCK_ENDPOINT_MIX_FIELDS = ("bram", "dsp", "uram", "clb")
 
-_PRESSURE_TOP_OVERLAP_REGION_COUNT = 5
+_WORST_PATH_ROUTING_FIELDS = (
+    "route_pip_count",
+    "route_tile_count",
+    "routed_length_tiles",
+    "detour_ratio",
+    "max_branch_fanout",
+)
+
+_GROUP_ROUTE_BRANCH_FIELDS = (
+    "route_pip_count",
+    "route_tile_count",
+    "fanout",
+    "detour_ratio",
+    "routed_length_tiles",
+)
 
 
 def build_group_feature_view(
     snapshot_or_candidate_path_group_snapshot: Mapping[str, Any] | Any,
     group_id: str,
 ) -> dict[str, Any]:
-    """Project compact feature details for one emitted candidate path group."""
+    """Project planner-facing feature details for one emitted generated group."""
 
     requested_group_id = string(group_id, "group_id")
     candidate_snapshot = candidate_path_group_snapshot_payload(
@@ -105,21 +87,11 @@ def build_group_feature_view(
             f"candidate_path_groups[{index}].candidate_group_id",
         )
         if candidate_group_id == requested_group_id:
-            return {
-                "schema_version": GROUP_FEATURE_VIEW_SCHEMA_VERSION,
-                "iteration": _non_negative_int(
-                    candidate_snapshot.get("iteration", 0),
-                    "iteration",
-                ),
-                "group": project_group_feature_entry(
-                    group,
-                    candidate_group_id=candidate_group_id,
-                    criticality_rank=positive_int_or_fallback(
-                        group.get("current_rank"),
-                        fallback=index + 1,
-                    ),
-                ),
-            }
+            return project_group_feature_entry(
+                group,
+                candidate_group_id=candidate_group_id,
+                criticality_rank=index + 1,
+            )
     raise FeatureViewProjectionError(f"group_id {requested_group_id!r} is not emitted")
 
 
@@ -127,330 +99,370 @@ def project_group_feature_entry(
     group: Mapping[str, Any],
     *,
     candidate_group_id: str,
-    criticality_rank: int,
+    criticality_rank: int | None = None,
+    require_hold_slack: bool = True,
+) -> dict[str, Any]:
+    """Project one candidate group into the compact planner schema."""
+
+    del criticality_rank
+    candidate_group_id = string(candidate_group_id, "candidate_group_id")
+    covered_paths = _covered_seed_paths(group)
+    selected_path = _select_worst_seed_path(group, covered_paths)
+    hold_slack_min_ns = _hold_slack_min_ns(
+        group,
+        required=require_hold_slack,
+    )
+
+    return {
+        "candidate_group_id": candidate_group_id,
+        "worst_path": _project_worst_path(
+            selected_path,
+            hold_slack_min_ns=hold_slack_min_ns,
+        ),
+        "worst_path_geometry": _project_worst_path_geometry(group),
+        "worst_path_routing": _project_worst_path_routing(group),
+        "group": _project_group_summary(group, covered_paths),
+        "group_timing": _project_group_timing(
+            covered_paths,
+            hold_slack_min_ns=hold_slack_min_ns,
+        ),
+        "group_geometry": _project_group_geometry(group),
+        "group_routing": _project_group_routing(group),
+    }
+
+
+def _covered_seed_paths(group: Mapping[str, Any]) -> list[Mapping[str, Any]]:
+    path_values = sequence(group.get("covered_seed_paths"), "covered_seed_paths")
+    paths = [
+        mapping(path_value, f"covered_seed_paths[{index}]")
+        for index, path_value in enumerate(path_values)
+    ]
+    if not paths:
+        raise FeatureViewProjectionError("covered_seed_paths must not be empty")
+    return paths
+
+
+def _select_worst_seed_path(
+    group: Mapping[str, Any],
+    covered_paths: Sequence[Mapping[str, Any]],
+) -> Mapping[str, Any]:
+    selected_id = group.get("seed_path_id")
+    if isinstance(selected_id, str) and selected_id.strip():
+        for path in covered_paths:
+            if _seed_path_id(path) == selected_id.strip():
+                return path
+
+    ranked_paths: list[tuple[int, Mapping[str, Any]]] = []
+    for index, path in enumerate(covered_paths):
+        rank = _optional_positive_int(path.get("path_rank"))
+        if rank is None:
+            rank = _optional_positive_int(path.get("rank"))
+        if rank is not None:
+            ranked_paths.append((rank, path))
+        elif index == 0:
+            continue
+    if ranked_paths:
+        return min(ranked_paths, key=lambda item: item[0])[1]
+
+    raise FeatureViewProjectionError(
+        "covered_seed_paths must include a selected seed_path_id or positive path_rank"
+    )
+
+
+def _project_worst_path(
+    path: Mapping[str, Any],
+    *,
+    hold_slack_min_ns: float | int | None,
 ) -> dict[str, Any]:
     projected: dict[str, Any] = {
-        "candidate_group_id": candidate_group_id,
-        "criticality_rank": criticality_rank,
-        "path_group": _project_path_group_predicate(group),
-        "timing": _project_timing(group),
-        "route_branches": _project_route_branches(group.get("route_branches")),
+        "seed_path_id": _seed_path_id(path),
     }
-    route_branches_partial = _project_route_branches_partial(group)
-    if route_branches_partial:
-        projected["route_branches_partial"] = route_branches_partial
-    projected["geometry"] = _project_geometry(group.get("geometry"))
-    projected["fanout"] = _project_fanout(group.get("fanout"))
-    projected["congestion_and_pressure_overlap"] = (
-        _project_congestion_and_pressure_overlap(
-            group.get("congestion_and_pressure_overlap")
-        )
-    )
+    for field_name in _WORST_PATH_TIMING_FIELDS:
+        projected[field_name] = _finite_number(path.get(field_name), field_name)
+    if hold_slack_min_ns is not None:
+        projected["hold_slack_min_ns"] = hold_slack_min_ns
     return projected
 
 
-def _project_path_group_predicate(group: Mapping[str, Any]) -> dict[str, Any]:
-    projected = project_mapping_fields(
-        group,
-        (
-            "group_kind",
-            "seed_rank",
-            "seed_slack",
-            "covered_seed_count",
-            "group_width",
-            "max_group_width",
-            "match_anchor_kind",
-            "emit_through_object_kind",
-        ),
-    )
-    projected["exact_seed_boundary_fallback"] = (
-        group.get("group_kind") == "exact_seed_boundary"
-    )
-    if isinstance(group.get("no_through_fallback"), bool):
-        projected["no_through_fallback"] = group["no_through_fallback"]
-    if isinstance(group.get("object_fallback_evidence"), bool):
-        projected["object_fallback_evidence"] = group["object_fallback_evidence"]
-    for source_field, output_field in (
-        ("branch_status_counts", "branch_status_counts"),
-        ("branch_resolution_status_counts", "branch_resolution_status_counts"),
-        ("admission_reason_counts", "admission_reason_counts"),
-    ):
-        value = group.get(source_field)
-        if isinstance(value, Mapping):
-            projected[output_field] = copy_json_like(value)
-    return projected
-
-
-def _project_timing(group: Mapping[str, Any]) -> dict[str, Any]:
-    timing = mapping(group.get("timing"), "timing")
-    projected: dict[str, Any] = {}
-    for field_name in _TIMING_FIELDS:
-        if field_name in timing:
-            projected[field_name] = copy_json_like(timing[field_name])
-
-    selector = group.get("selector")
-    validation = selector.get("validation") if isinstance(selector, Mapping) else None
-    if isinstance(validation, Mapping) and validation.get("truncated_by_cap") is True:
-        projected["selector_timing_sample_partial"] = {
-            "queried_path_count": _non_negative_int(
-                validation.get("queried_path_count"),
-                "selector.validation.queried_path_count",
-            ),
-            "max_paths_requested": _positive_int(
-                validation.get("max_paths_requested"),
-                "selector.validation.max_paths_requested",
-            ),
-            "reason": "selector_query_cap_reached",
-            "affected_fields": list(_SELECTOR_CAP_AFFECTED_TIMING_FIELDS),
-        }
-
-    hold = timing.get("hold_slack_ns_for_selector")
-    if isinstance(hold, Mapping) and "min" in hold:
-        projected["hold_slack_ns_for_selector"] = {"min": copy_json_like(hold["min"])}
-    elif "hold_slack_ns_for_selector" in timing:
-        projected["hold_slack_ns_for_selector"] = copy_json_like(
-            timing["hold_slack_ns_for_selector"]
-        )
-    return projected
-
-
-def _project_route_branches(value: Any) -> list[dict[str, Any]]:
-    branches = (
-        value
-        if isinstance(value, Sequence)
-        and not isinstance(value, (str, bytes, bytearray))
-        else []
-    )
-    projected: list[dict[str, Any]] = []
-    for index, branch_value in enumerate(branches):
-        if not isinstance(branch_value, Mapping):
-            continue
-        branch: dict[str, Any] = {"branch_index": index}
-        for field_name in _ROUTE_BRANCH_FIELDS:
-            if field_name in branch_value:
-                branch[field_name] = copy_json_like(branch_value[field_name])
-        projected.append(branch)
-    return projected
-
-
-def _project_route_branches_partial(group: Mapping[str, Any]) -> dict[str, Any]:
-    summary = group.get("route_branch_summary")
-    if not isinstance(summary, Mapping):
-        evidence_limits = group.get("evidence_limits")
-        if isinstance(evidence_limits, Mapping):
-            summary = evidence_limits.get("route_branch_evaluation_limits")
-    if not isinstance(summary, Mapping):
-        return {}
-
-    candidate_count = _optional_non_negative_int(summary.get("candidate_branch_count"))
-    emitted_count = _optional_non_negative_int(summary.get("emitted_branch_count"))
-    unavailable_count = _optional_non_negative_int(
-        summary.get("route_geometry_unavailable_branch_count")
-    )
-    partial_count = _optional_non_negative_int(
-        summary.get("partial_route_geometry_branch_count")
-    )
-    net_pip_limited_count = _optional_non_negative_int(
-        summary.get("net_pip_limited_branch_count")
-    )
-    branch_walk_limited_count = _optional_non_negative_int(
-        summary.get("branch_walk_limited_branch_count")
-    )
-    if candidate_count is None or emitted_count is None:
-        return {}
-    is_partial = (
-        emitted_count < candidate_count
-        or (unavailable_count or 0) > 0
-        or (partial_count or 0) > 0
-        or (net_pip_limited_count or 0) > 0
-        or (branch_walk_limited_count or 0) > 0
-        or summary.get("evaluation_limited") is True
-        or summary.get("route_geometry_limited") is True
-    )
-    if not is_partial:
-        return {}
+def _project_group_summary(
+    group: Mapping[str, Any],
+    covered_paths: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    from_set = sequence(group.get("from_set"), "from_set")
+    to_set = sequence(group.get("to_set"), "to_set")
+    covered_count = _consistent_covered_seed_count(group, covered_paths)
     return {
-        "candidate_branch_count": candidate_count,
-        "emitted_branch_count": emitted_count,
-        "route_geometry_unavailable_branch_count": unavailable_count or 0,
-        "reason": _route_branches_partial_reason(
-            unavailable_count=unavailable_count or 0,
-            partial_count=partial_count or 0,
-            net_pip_limited_count=net_pip_limited_count or 0,
-            branch_walk_limited_count=branch_walk_limited_count or 0,
-            evaluation_limited=summary.get("evaluation_limited") is True,
-            route_geometry_limited=summary.get("route_geometry_limited") is True,
-        ),
+        "covered_seed_count": covered_count,
+        "from_count": len(from_set),
+        "to_count": len(to_set),
+        "group_width": _non_negative_int(group.get("group_width"), "group_width"),
     }
 
 
-def _route_branches_partial_reason(
+def _project_group_timing(
+    covered_paths: Sequence[Mapping[str, Any]],
     *,
-    unavailable_count: int,
-    partial_count: int,
-    net_pip_limited_count: int,
-    branch_walk_limited_count: int,
-    evaluation_limited: bool,
-    route_geometry_limited: bool,
-) -> str:
-    if unavailable_count == 1:
-        return "route_geometry_unavailable_for_one_candidate_branch"
-    if unavailable_count > 1:
-        return "route_geometry_unavailable_for_candidate_branches"
-    if partial_count:
-        return "partial_route_geometry_for_candidate_branches"
-    if net_pip_limited_count:
-        return "net_pip_limit_reached_for_candidate_branches"
-    if branch_walk_limited_count:
-        return "branch_walk_limit_reached_for_candidate_branches"
-    if evaluation_limited:
-        return "route_branch_evaluation_limit_reached"
-    if route_geometry_limited:
-        return "route_geometry_limit_reached"
-    return "candidate_branches_not_emitted"
-
-
-def _project_geometry(value: Any) -> dict[str, Any]:
-    geometry = mapping_or_empty(value)
-    projected = project_mapping_fields(geometry, _GEOMETRY_FIELDS)
-    headroom = geometry.get("clb_site_headroom_details")
-    if isinstance(headroom, Mapping):
-        projected_headroom = project_mapping_fields(
-            headroom,
-            (
-                "available_clb_like_sites",
-                "occupied_clb_like_sites",
-                "expanded_bbox_tiles",
-            ),
-        )
-        if projected_headroom:
-            projected["clb_site_headroom_details"] = projected_headroom
-    balance = geometry.get("logic_placement_balance")
-    if isinstance(balance, Mapping):
-        projected_balance = project_mapping_fields(
-            balance,
-            _LOGIC_PLACEMENT_BALANCE_FIELDS,
-        )
-        if projected_balance:
-            projected["logic_placement_balance"] = projected_balance
-    endpoint_mix = geometry.get("hard_block_endpoint_mix")
-    if isinstance(endpoint_mix, Mapping):
-        projected_mix = project_mapping_fields(
-            endpoint_mix,
-            _HARD_BLOCK_ENDPOINT_MIX_FIELDS,
-        )
-        if projected_mix:
-            projected["hard_block_endpoint_mix"] = projected_mix
-    return projected
-
-
-def _project_fanout(value: Any) -> dict[str, Any]:
-    fanout = mapping_or_empty(value)
-    if "max_fanout" in fanout:
-        return {"max_fanout": copy_json_like(fanout["max_fanout"])}
-    return {"max_fanout": 0}
-
-
-def _project_congestion_and_pressure_overlap(value: Any) -> dict[str, Any]:
-    overlap = mapping_or_empty(value)
-    rapidwright = _project_rapidwright_overlap(overlap.get("rapidwright_pressure"))
-    return {"rapidwright_pressure": rapidwright} if rapidwright else {}
-
-
-def _project_rapidwright_overlap(value: Any) -> dict[str, Any]:
-    pressure = mapping_or_empty(value)
-    regions = pressure.get("regions")
-    region_list = (
-        [region for region in regions if isinstance(region, Mapping)]
-        if isinstance(regions, Sequence)
-        and not isinstance(regions, (str, bytes, bytearray))
-        else []
-    )
-    overlap_records: list[tuple[str, float, int]] = []
-    for region in region_list:
-        region_id = region.get("region_id")
-        pip_count = region.get("path_group_pips_inside_region")
-        fraction = region.get("fraction_candidate_route_pips_inside")
-        if fraction is None:
-            fraction = region.get("fraction_worst_path_pips_inside")
-        if not isinstance(region_id, str) or not region_id:
-            continue
-        normalized_fraction = _number_or_zero(fraction)
-        normalized_pips = _int_or_zero(pip_count)
-        if normalized_fraction <= 0.0 and normalized_pips <= 0:
-            continue
-        overlap_records.append((region_id, normalized_fraction, normalized_pips))
-
-    overlap_records.sort(key=lambda item: (-item[1], -item[2], item[0]))
-    if not overlap_records:
-        return {}
-    top_records = overlap_records[:_PRESSURE_TOP_OVERLAP_REGION_COUNT]
-    omitted_records = overlap_records[_PRESSURE_TOP_OVERLAP_REGION_COUNT:]
+    hold_slack_min_ns: float | int | None,
+) -> dict[str, Any]:
+    slacks = [_finite_number(path.get("slack_ns"), "covered_seed_paths[].slack_ns") for path in covered_paths]
+    net_delay_percent = [
+        _finite_number(path.get("net_delay_percent"), "covered_seed_paths[].net_delay_percent")
+        for path in covered_paths
+    ]
+    logic_delay_percent = [
+        _finite_number(path.get("logic_delay_percent"), "covered_seed_paths[].logic_delay_percent")
+        for path in covered_paths
+    ]
+    logic_levels = [
+        _finite_number(path.get("logic_levels"), "covered_seed_paths[].logic_levels")
+        for path in covered_paths
+    ]
+    setup_clock_skew = [
+        _finite_number(path.get("setup_clock_skew_ns"), "covered_seed_paths[].setup_clock_skew_ns")
+        for path in covered_paths
+    ]
 
     projected: dict[str, Any] = {
-        "nonzero_overlap_region_count": len(overlap_records),
-        "top_overlap_regions": [
-            [region_id, fraction, pip_count]
-            for region_id, fraction, pip_count in top_records
-        ],
-        "overlap_distribution": _pressure_overlap_distribution(overlap_records),
+        "path_count": len(covered_paths),
+        "failing_path_count": sum(1 for slack in slacks if slack < 0),
+        "worst_slack_ns": min(slacks),
+        "median_slack_ns": median(slacks),
+        "tns_ns": sum(slack for slack in slacks if slack < 0),
+        "net_delay_percent": median(net_delay_percent),
+        "logic_delay_percent": median(logic_delay_percent),
+        "logic_levels": median(logic_levels),
+        "setup_clock_skew_ns": median(setup_clock_skew),
     }
-    if omitted_records:
-        projected["summarized_tail"] = {
-            "omitted_nonzero_region_count": len(omitted_records),
-            "max_omitted_fraction": max(record[1] for record in omitted_records),
-            "max_omitted_pips": max(record[2] for record in omitted_records),
-        }
+    if hold_slack_min_ns is not None:
+        projected["hold_slack_min_ns"] = hold_slack_min_ns
     return projected
 
 
-def _pressure_overlap_distribution(
-    overlap_records: Sequence[tuple[str, float, int]],
-) -> dict[str, int]:
-    distribution = {
-        "ge_0p25": 0,
-        "ge_0p10_lt_0p25": 0,
-        "gt_0_lt_0p10": 0,
+def _project_worst_path_geometry(group: Mapping[str, Any]) -> dict[str, Any]:
+    return _project_geometry(
+        mapping(group.get("worst_path_geometry"), "worst_path_geometry"),
+        context="worst_path_geometry",
+        include_group_only_fields=False,
+    )
+
+
+def _project_group_geometry(group: Mapping[str, Any]) -> dict[str, Any]:
+    return _project_geometry(
+        mapping(group.get("geometry"), "geometry"),
+        context="geometry",
+        include_group_only_fields=True,
+    )
+
+
+def _project_geometry(
+    geometry: Mapping[str, Any],
+    *,
+    context: str,
+    include_group_only_fields: bool,
+) -> dict[str, Any]:
+    projected: dict[str, Any] = {}
+    for field_name in _GEOMETRY_COORD_FIELDS:
+        projected[field_name] = _xy_pair(
+            geometry.get(field_name),
+            f"{context}.{field_name}",
+        )
+    for field_name in _GEOMETRY_SCALAR_FIELDS:
+        projected[field_name] = _finite_number(
+            geometry.get(field_name),
+            f"{context}.{field_name}",
+        )
+    if include_group_only_fields:
+        projected["capture_endpoint_pin_count"] = _non_negative_int(
+            geometry.get("capture_endpoint_pin_count"),
+            f"{context}.capture_endpoint_pin_count",
+        )
+        projected["cell_bbox_tiles"] = _cell_bbox_tiles(
+            mapping(geometry.get("cell_bbox_tiles"), f"{context}.cell_bbox_tiles"),
+            context=f"{context}.cell_bbox_tiles",
+        )
+    projected["logic_placement_balance"] = _project_logic_balance(
+        mapping(
+            geometry.get("logic_placement_balance"),
+            f"{context}.logic_placement_balance",
+        ),
+        context=f"{context}.logic_placement_balance",
+    )
+    if include_group_only_fields:
+        projected["hard_block_endpoint_mix"] = _project_hard_block_mix(
+            mapping(
+                geometry.get("hard_block_endpoint_mix"),
+                f"{context}.hard_block_endpoint_mix",
+            ),
+            context=f"{context}.hard_block_endpoint_mix",
+        )
+    return projected
+
+
+def _project_worst_path_routing(group: Mapping[str, Any]) -> dict[str, Any]:
+    routing = mapping(group.get("worst_path_routing"), "worst_path_routing")
+    return {
+        field_name: (
+            _non_negative_int(routing.get(field_name), f"worst_path_routing.{field_name}")
+            if field_name != "detour_ratio"
+            else _non_negative_number(
+                routing.get(field_name),
+                f"worst_path_routing.{field_name}",
+            )
+        )
+        for field_name in _WORST_PATH_ROUTING_FIELDS
     }
-    for _, fraction, _ in overlap_records:
-        if fraction >= 0.25:
-            distribution["ge_0p25"] += 1
-        elif fraction >= 0.10:
-            distribution["ge_0p10_lt_0p25"] += 1
-        elif fraction > 0.0:
-            distribution["gt_0_lt_0p10"] += 1
-    return distribution
 
 
-def _positive_int(value: Any, field_name: str) -> int:
-    if not isinstance(value, int) or isinstance(value, bool) or value < 1:
-        raise FeatureViewProjectionError(f"{field_name} must be a positive integer")
+def _project_group_routing(group: Mapping[str, Any]) -> dict[str, Any]:
+    branch_values = sequence(group.get("route_branches"), "route_branches")
+    if not branch_values:
+        raise FeatureViewProjectionError("route_branches must not be empty")
+
+    branches = [
+        mapping(branch_value, f"route_branches[{index}]")
+        for index, branch_value in enumerate(branch_values)
+    ]
+    values: dict[str, list[float | int]] = {
+        field_name: [
+            (
+                _non_negative_number(branch.get(field_name), f"route_branches[].{field_name}")
+                if field_name == "detour_ratio"
+                else _non_negative_int(branch.get(field_name), f"route_branches[].{field_name}")
+            )
+            for branch in branches
+        ]
+        for field_name in _GROUP_ROUTE_BRANCH_FIELDS
+    }
+    return {
+        "branch_count": len(branches),
+        "route_pip_count": _total_median_max(values["route_pip_count"]),
+        "route_tile_count": _total_median_max(values["route_tile_count"]),
+        "fanout": _median_max(values["fanout"]),
+        "detour_ratio": _median_max(values["detour_ratio"]),
+        "routed_length_tiles": _median_max(values["routed_length_tiles"]),
+    }
+
+
+def _hold_slack_min_ns(
+    group: Mapping[str, Any],
+    *,
+    required: bool,
+) -> float | int | None:
+    timing = mapping(group.get("timing"), "timing")
+    if "hold_slack_min_ns" not in timing and not required:
+        return None
+    return _finite_number(timing.get("hold_slack_min_ns"), "timing.hold_slack_min_ns")
+
+
+def _consistent_covered_seed_count(
+    group: Mapping[str, Any],
+    covered_paths: Sequence[Mapping[str, Any]],
+) -> int:
+    computed_count = len(covered_paths)
+    explicit_count = group.get("covered_seed_count")
+    if explicit_count is not None:
+        explicit = _non_negative_int(explicit_count, "covered_seed_count")
+        if explicit != computed_count:
+            raise FeatureViewProjectionError(
+                "covered_seed_count must match covered_seed_paths length"
+            )
+        return explicit
+    ids = group.get("covered_seed_path_ids")
+    if isinstance(ids, Sequence) and not isinstance(ids, (str, bytes, bytearray)):
+        if len(ids) != computed_count:
+            raise FeatureViewProjectionError(
+                "covered_seed_path_ids length must match covered_seed_paths length"
+            )
+    return computed_count
+
+
+def _seed_path_id(path: Mapping[str, Any]) -> str:
+    raw_id = path.get("seed_path_id", path.get("path_id"))
+    return string(raw_id, "covered_seed_paths[].seed_path_id")
+
+
+def _project_logic_balance(
+    balance: Mapping[str, Any],
+    *,
+    context: str,
+) -> dict[str, Any]:
+    return {
+        field_name: _finite_number(balance.get(field_name), f"{context}.{field_name}")
+        for field_name in _LOGIC_PLACEMENT_BALANCE_FIELDS
+    }
+
+
+def _project_hard_block_mix(
+    mix: Mapping[str, Any],
+    *,
+    context: str,
+) -> dict[str, Any]:
+    return {
+        field_name: _finite_number(mix.get(field_name), f"{context}.{field_name}")
+        for field_name in _HARD_BLOCK_ENDPOINT_MIX_FIELDS
+    }
+
+
+def _cell_bbox_tiles(bbox: Mapping[str, Any], *, context: str) -> dict[str, Any]:
+    return {
+        "min_x": _finite_number(_bbox_value(bbox, "min_x", "xmin"), f"{context}.min_x"),
+        "min_y": _finite_number(_bbox_value(bbox, "min_y", "ymin"), f"{context}.min_y"),
+        "max_x": _finite_number(_bbox_value(bbox, "max_x", "xmax"), f"{context}.max_x"),
+        "max_y": _finite_number(_bbox_value(bbox, "max_y", "ymax"), f"{context}.max_y"),
+    }
+
+
+def _bbox_value(bbox: Mapping[str, Any], normalized_key: str, legacy_key: str) -> Any:
+    if normalized_key in bbox:
+        return bbox[normalized_key]
+    return bbox.get(legacy_key)
+
+
+def _xy_pair(value: Any, field_name: str) -> list[float | int]:
+    pair = sequence(value, field_name)
+    if len(pair) != 2:
+        raise FeatureViewProjectionError(f"{field_name} must contain exactly two numbers")
+    return [
+        _finite_number(pair[0], f"{field_name}[0]"),
+        _finite_number(pair[1], f"{field_name}[1]"),
+    ]
+
+
+def _total_median_max(values: Sequence[float | int]) -> dict[str, float | int]:
+    return {
+        "total": sum(values),
+        "median": median(values),
+        "max": max(values),
+    }
+
+
+def _median_max(values: Sequence[float | int]) -> dict[str, float | int]:
+    return {
+        "median": median(values),
+        "max": max(values),
+    }
+
+
+def _finite_number(value: Any, field_name: str) -> float | int:
+    if not isinstance(value, (int, float)) or isinstance(value, bool) or not isfinite(value):
+        raise FeatureViewProjectionError(f"{field_name} must be a finite number")
     return value
+
+
+def _non_negative_number(value: Any, field_name: str) -> float | int:
+    number = _finite_number(value, field_name)
+    if number < 0:
+        raise FeatureViewProjectionError(f"{field_name} must be non-negative")
+    return number
 
 
 def _non_negative_int(value: Any, field_name: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-        raise FeatureViewProjectionError(
-            f"{field_name} must be a non-negative integer"
-        )
+        raise FeatureViewProjectionError(f"{field_name} must be a non-negative integer")
     return value
 
 
-def _optional_non_negative_int(value: Any) -> int | None:
-    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+def _optional_positive_int(value: Any) -> int | None:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 1:
         return value
     return None
-
-
-def _number_or_zero(value: Any) -> float:
-    if isinstance(value, (int, float)) and not isinstance(value, bool):
-        return float(value)
-    return 0.0
-
-
-def _int_or_zero(value: Any) -> int:
-    if isinstance(value, int) and not isinstance(value, bool):
-        return value
-    if isinstance(value, float) and value.is_integer():
-        return int(value)
-    return 0

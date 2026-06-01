@@ -212,10 +212,7 @@ class FeatureViewModuleTests(unittest.TestCase):
         self.assertTrue(callable(build_group_feature_view))
         self.assertNotIn("fpl26_agent.features.llm_matrix", sys.modules)
 
-    def test_group_view_matches_compatibility_group_projection(self) -> None:
-        from fpl26_agent.features.llm_matrix import (
-            build_llm_candidate_path_group_snapshot,
-        )
+    def test_group_view_returns_compact_target_schema(self) -> None:
         from fpl26_agent.features.views.group_view import build_group_feature_view
         from tests.evidence_fixtures import (
             candidate_path_group_snapshot,
@@ -225,18 +222,115 @@ class FeatureViewModuleTests(unittest.TestCase):
         snapshot = candidate_path_group_snapshot()
 
         view = build_group_feature_view(snapshot, "PG_AUTO_0")
-        compatibility_group = build_llm_candidate_path_group_snapshot(snapshot)[
-            "candidate_path_groups"
-        ][0]
-
-        self.assertEqual(view["schema_version"], "group_feature_view_v1")
-        self.assertEqual(view["iteration"], 0)
-        self.assertEqual(view["group"], compatibility_group)
         self.assertEqual(
-            build_group_feature_view(evidence_feature_snapshot_object(), "PG_AUTO_0")[
-                "group"
+            list(view),
+            [
+                "candidate_group_id",
+                "worst_path",
+                "worst_path_geometry",
+                "worst_path_routing",
+                "group",
+                "group_timing",
+                "group_geometry",
+                "group_routing",
             ],
-            compatibility_group,
+        )
+        self.assertEqual(
+            build_group_feature_view(evidence_feature_snapshot_object(), "PG_AUTO_0"),
+            view,
+        )
+        self.assertEqual(
+            view,
+            {
+                "candidate_group_id": "PG_AUTO_0",
+                "worst_path": {
+                    "seed_path_id": "seed_path_0001",
+                    "slack_ns": -0.1,
+                    "requirement_ns": 4.0,
+                    "datapath_delay_ns": 4.1,
+                    "net_delay_ns": 3.4,
+                    "logic_delay_ns": 0.7,
+                    "net_delay_percent": 82.9,
+                    "logic_delay_percent": 17.1,
+                    "logic_levels": 4,
+                    "setup_clock_skew_ns": 0.0,
+                    "hold_slack_min_ns": 0.08,
+                },
+                "worst_path_geometry": {
+                    "launch_data_pin_xy": [10.0, 20.0],
+                    "capture_data_pin_centroid_xy": [14.0, 25.0],
+                    "interior_logic_centroid_xy": [12.0, 22.0],
+                    "endpoint_midpoint_xy": [12.0, 22.5],
+                    "source_to_capture_centroid_distance_tiles": 9.0,
+                    "capture_data_pin_spread_tiles": 0.0,
+                    "logic_placement_balance": {
+                        "along_launch_to_capture_fraction": 0.5,
+                        "perpendicular_offset_tiles": 0.5,
+                        "source_side_cell_fraction": 0.5,
+                        "sink_side_cell_fraction": 0.5,
+                    },
+                },
+                "worst_path_routing": {
+                    "route_pip_count": 3,
+                    "route_tile_count": 2,
+                    "routed_length_tiles": 4,
+                    "detour_ratio": 1.25,
+                    "max_branch_fanout": 1,
+                },
+                "group": {
+                    "covered_seed_count": 1,
+                    "from_count": 1,
+                    "to_count": 1,
+                    "group_width": 1,
+                },
+                "group_timing": {
+                    "path_count": 1,
+                    "failing_path_count": 1,
+                    "worst_slack_ns": -0.1,
+                    "median_slack_ns": -0.1,
+                    "tns_ns": -0.1,
+                    "net_delay_percent": 82.9,
+                    "logic_delay_percent": 17.1,
+                    "logic_levels": 4,
+                    "setup_clock_skew_ns": 0.0,
+                    "hold_slack_min_ns": 0.08,
+                },
+                "group_geometry": {
+                    "launch_data_pin_xy": [9.0, 19.0],
+                    "capture_data_pin_centroid_xy": [15.0, 26.0],
+                    "interior_logic_centroid_xy": [11.0, 21.0],
+                    "endpoint_midpoint_xy": [12.0, 22.5],
+                    "source_to_capture_centroid_distance_tiles": 10.0,
+                    "capture_data_pin_spread_tiles": 2.0,
+                    "capture_endpoint_pin_count": 2,
+                    "cell_bbox_tiles": {
+                        "min_x": 8,
+                        "min_y": 18,
+                        "max_x": 16,
+                        "max_y": 27,
+                    },
+                    "logic_placement_balance": {
+                        "along_launch_to_capture_fraction": 0.4,
+                        "perpendicular_offset_tiles": 1.0,
+                        "source_side_cell_fraction": 0.25,
+                        "sink_side_cell_fraction": 0.75,
+                    },
+                    "hard_block_endpoint_mix": {
+                        "bram": 0.0,
+                        "dsp": 0.0,
+                        "uram": 0.0,
+                        "clb": 1.0,
+                    },
+                },
+                "group_routing": {
+                    "branch_count": 2,
+                    "route_pip_count": {"total": 10, "median": 5.0, "max": 7},
+                    "route_tile_count": {"total": 8, "median": 4.0, "max": 6},
+                    "fanout": {"median": 3.0, "max": 4},
+                    "detour_ratio": {"median": 1.25, "max": 1.4},
+                    "routed_length_tiles": {"median": 6.0, "max": 8},
+                },
+            },
         )
 
     def test_group_view_rejects_empty_or_unknown_group_id(self) -> None:
@@ -251,21 +345,80 @@ class FeatureViewModuleTests(unittest.TestCase):
         with self.assertRaisesRegex(FeatureViewProjectionError, "not emitted"):
             build_group_feature_view(snapshot, "PG_AUTO_MISSING")
 
+    def test_group_view_selects_seed_id_and_computes_group_timing(self) -> None:
+        from fpl26_agent.features.views.group_view import build_group_feature_view
+        from tests.evidence_fixtures import candidate_group, candidate_path_group_snapshot
+
+        base = candidate_group()
+        older_path = deepcopy(base["covered_seed_paths"][0])
+        older_path.update(
+            {
+                "path_id": "seed_path_0000",
+                "path_rank": 1,
+                "slack_ns": -0.3,
+                "net_delay_percent": 70.0,
+                "logic_delay_percent": 30.0,
+                "logic_levels": 8,
+                "setup_clock_skew_ns": -0.04,
+            }
+        )
+        selected_path = deepcopy(base["covered_seed_paths"][0])
+        selected_path.update(
+            {
+                "path_id": "seed_path_0002",
+                "path_rank": 2,
+                "slack_ns": -0.2,
+                "net_delay_percent": 90.0,
+                "logic_delay_percent": 10.0,
+                "logic_levels": 2,
+                "setup_clock_skew_ns": 0.02,
+            }
+        )
+        group = candidate_group(
+            seed_path_id="seed_path_0002",
+            covered_seed_count=2,
+            covered_seed_path_ids=["seed_path_0000", "seed_path_0002"],
+            covered_seed_paths=[older_path, selected_path],
+        )
+        snapshot = candidate_path_group_snapshot(candidate_path_groups=[group])
+
+        view = build_group_feature_view(snapshot, "PG_AUTO_0")
+
+        self.assertEqual(view["worst_path"]["seed_path_id"], "seed_path_0002")
+        self.assertEqual(view["worst_path"]["slack_ns"], -0.2)
+        self.assertEqual(
+            view["group_timing"],
+            {
+                "path_count": 2,
+                "failing_path_count": 2,
+                "worst_slack_ns": -0.3,
+                "median_slack_ns": -0.25,
+                "tns_ns": -0.5,
+                "net_delay_percent": 80.0,
+                "logic_delay_percent": 20.0,
+                "logic_levels": 5.0,
+                "setup_clock_skew_ns": -0.01,
+                "hold_slack_min_ns": 0.08,
+            },
+        )
+
+        fallback_group = candidate_group(
+            seed_path_id="seed_path_missing",
+            covered_seed_count=2,
+            covered_seed_path_ids=["seed_path_0000", "seed_path_0002"],
+            covered_seed_paths=[selected_path, older_path],
+        )
+        fallback = build_group_feature_view(
+            candidate_path_group_snapshot(candidate_path_groups=[fallback_group]),
+            "PG_AUTO_0",
+        )
+        self.assertEqual(fallback["worst_path"]["seed_path_id"], "seed_path_0000")
+
     def test_group_view_excludes_raw_debug_fields(self) -> None:
         from fpl26_agent.features.views.group_view import build_group_feature_view
         from tests.evidence_fixtures import candidate_group, candidate_path_group_snapshot
 
         group = candidate_group(
-            route_branches=[
-                {
-                    "net": "top/raw_net",
-                    "source_pin": "top/src/Q",
-                    "sink_pin": "top/dst/D",
-                    "appears_in_path_count": 2,
-                    "fanout": 10,
-                    "route_pip_count": 3,
-                }
-            ],
             selector={"validation": {"truncated_by_cap": False}},
         )
         snapshot = candidate_path_group_snapshot(candidate_path_groups=[group])
@@ -289,9 +442,16 @@ class FeatureViewModuleTests(unittest.TestCase):
             "rapidwright_mapping_report",
             "rapidwright_enrichment_report",
             "source",
+            "path_group",
+            "schema_version",
+            "iteration",
+            "criticality_rank",
+            "route_branches",
+            "route_branches_partial",
+            "congestion_and_pressure_overlap",
         }
         self.assertFalse(
-            _contains_any_key(view["group"], forbidden_keys),
+            _contains_any_key(view, forbidden_keys),
             "group view exposed raw/debug evidence",
         )
 

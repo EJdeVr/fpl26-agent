@@ -139,6 +139,11 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("resolveSeedCoordinate", geometry_source)
         self.assertIn("resolveSeedPin", geometry_source)
         self.assertIn("CandidateGroupMapper.coordinateFromTile(tile)", geometry_source)
+        self.assertIn("DcpAnalysisCache analysisCache", geometry_source)
+        self.assertIn(
+            "geometryService.compute(\n                design,\n                analysisCache,",
+            engine_source,
+        )
         self.assertIn("computeWorstPathRoute", route_source)
         self.assertIn("observation.pathRank != seedPath.pathRank", route_source)
         self.assertIn("computeRouteBranchEvidence", route_source)
