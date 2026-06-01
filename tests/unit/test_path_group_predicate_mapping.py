@@ -36,7 +36,7 @@ def test_clustered_group_representative_paths_are_covered_seed_paths_only() -> N
     assert group["to_set"] == ["top/dst1/D", "top/dst2/D"]
     assert group["emit_through"] == {"object_kind": "net", "object_name": "top/shared"}
     assert group["match_anchor"]["resource"] == "BRANCH:top/shared"
-    assert "group_path -name PG_AUTO_0" in group["generated_group_path_tcl"]
+    assert "group_path -name PG_AUTO_0" in group["group_path_command"]
 
 
 def test_exact_seed_boundary_representative_path_is_single_covered_seed() -> None:
@@ -198,7 +198,7 @@ def _exact_group(rank: int) -> dict[str, object]:
 
 def _generated_tcl(group_names: list[str]) -> dict[str, object]:
     return {
-        "schema_version": "path_group_generated_tcl_v1",
+        "schema_version": "path_group_generated_commands_v1",
         "groups": [
             {
                 "group_name": group_name,

@@ -98,7 +98,6 @@ class FeatureViewModuleTests(unittest.TestCase):
         self.assertFalse(group["object_fallback_evidence"])
 
         forbidden_fields = {
-            "generated_group_path_tcl",
             "covered_seed_paths",
             "ordered_pins",
             "ordered_cells",
@@ -163,7 +162,6 @@ class FeatureViewModuleTests(unittest.TestCase):
 
         self.assertEqual(most_critical["current_most_critical_group_id"], "PG_AUTO_0")
         self.assertEqual(most_critical["group"], index_group)
-        self.assertNotIn("generated_group_path_tcl", most_critical["group"])
 
     def test_most_critical_group_view_allows_empty_zero_seed_snapshot(self) -> None:
         from fpl26_agent.features.views.path_group_index_view import (
@@ -275,7 +273,6 @@ class FeatureViewModuleTests(unittest.TestCase):
         view = build_group_feature_view(snapshot, "PG_AUTO_0")
 
         forbidden_keys = {
-            "generated_group_path_tcl",
             "covered_seed_paths",
             "ordered_pins",
             "ordered_cells",

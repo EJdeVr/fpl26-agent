@@ -58,7 +58,6 @@
         "to_set",
         "group_width",
         "max_group_width",
-        "generated_group_path_tcl",
         "group_path_command",
         "cleanup_group_path_command",
         "timing",
@@ -103,7 +102,6 @@
         },
         "group_width": { "type": "integer", "minimum": 1 },
         "max_group_width": { "type": "integer", "minimum": 1 },
-        "generated_group_path_tcl": { "type": "string", "minLength": 1 },
         "group_path_command": { "type": "string", "minLength": 1 },
         "cleanup_group_path_command": { "type": "string", "minLength": 1 },
         "timing": {

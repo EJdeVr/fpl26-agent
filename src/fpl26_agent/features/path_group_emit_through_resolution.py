@@ -19,8 +19,8 @@ from fpl26_agent.features.path_groups.models import (
     ADMISSION_REASON_SEED_ANCHOR,
     BRANCH_ATTEMPT_STATUS_BRANCH_EMIT_THROUGH_UNAVAILABLE,
     EXACT_SEED_BOUNDARY_SOURCE,
-    PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA,
-    PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SOURCE,
+    PATH_GROUP_GENERATED_SPECS_SCHEMA,
+    PATH_GROUP_GENERATED_SPECS_SOURCE,
     PathGroupBranchClustering,
 )
 from fpl26_agent.sessions.vivado_session import VivadoSession, tcl_word
@@ -430,11 +430,11 @@ def _clustering_payload(
         value = value.to_dict()
     if not isinstance(value, Mapping):
         raise PathGroupEmitThroughResolutionError("path_group_clustering must be an object")
-    if value.get("schema_version") != PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA:
+    if value.get("schema_version") != PATH_GROUP_GENERATED_SPECS_SCHEMA:
         raise PathGroupEmitThroughResolutionError(
             "path_group_clustering schema mismatch"
         )
-    if value.get("source") != PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SOURCE:
+    if value.get("source") != PATH_GROUP_GENERATED_SPECS_SOURCE:
         raise PathGroupEmitThroughResolutionError(
             "path_group_clustering source mismatch"
         )
@@ -546,4 +546,3 @@ def _finite_float(value: Any, field_name: str) -> float:
     if result != result or result in {float("inf"), float("-inf")}:
         raise PathGroupEmitThroughResolutionError(f"{field_name} must be finite")
     return result
-

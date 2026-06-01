@@ -261,7 +261,7 @@ def _exact_group(rank: int) -> dict[str, object]:
 
 def _generated_tcl(group_names: list[str]) -> dict[str, object]:
     return {
-        "schema_version": "path_group_generated_tcl_v1",
+        "schema_version": "path_group_generated_commands_v1",
         "groups": [
             {"group_name": group_name, "generated_tcl_text": f"group_path -name {group_name}"}
             for group_name in group_names

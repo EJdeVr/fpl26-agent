@@ -5,15 +5,17 @@ import re
 from dataclasses import replace
 
 from fpl26_agent.features.path_groups import anchor_resolution as lazy_anchor_impl
-from fpl26_agent.features.path_group_anchor_resolution import (
+from fpl26_agent.features.path_groups.anchor_candidates import (
+    build_branch_anchor_candidates,
+)
+from fpl26_agent.features.path_groups.anchor_resolution import (
     ANCHOR_KIND_BRANCH_SIGNATURE,
     ANCHOR_KIND_NET_SEGMENT,
     ANCHOR_KIND_NODE,
     ANCHOR_KIND_PIP,
-    PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA,
-    build_branch_anchor_candidates,
+    PATH_GROUP_OVERLAP_INDEX_DIAGNOSTICS_SCHEMA,
     build_lazy_path_groups_with_anchor_resolution,
-    build_path_group_anchor_resolution,
+    build_path_group_overlap_index_diagnostics,
     build_resource_overlap_index,
 )
 from fpl26_agent.features.path_groups.anchor_candidates import (
@@ -117,13 +119,13 @@ def test_anchor_resolution_selects_first_local_candidate() -> None:
         branch_extraction_report=_branch_report(),
     )[:2]
 
-    artifact = build_path_group_anchor_resolution(
+    artifact = build_path_group_overlap_index_diagnostics(
         seed_pool_export=_seed_pool(),
         branch_extraction_report=_branch_report(),
         anchors=anchors,
     ).to_dict()
 
-    assert artifact["schema_version"] == PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA
+    assert artifact["schema_version"] == PATH_GROUP_OVERLAP_INDEX_DIAGNOSTICS_SCHEMA
     assert artifact["anchor_count"] == 2
     assert artifact["usable_anchor_count"] == 2
     assert artifact["unusable_anchor_count"] == 0
@@ -141,7 +143,7 @@ def test_repeated_anchor_candidates_use_local_candidate_handles() -> None:
         branch_extraction_report=_branch_report(),
     )[:2]
 
-    artifact = build_path_group_anchor_resolution(
+    artifact = build_path_group_overlap_index_diagnostics(
         seed_pool_export=_seed_pool(),
         branch_extraction_report=_branch_report(),
         anchors=anchors,

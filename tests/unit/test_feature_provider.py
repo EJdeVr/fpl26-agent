@@ -119,7 +119,7 @@ def test_runtime_scope_is_explicit_ordered_and_contains_selected_tcl_only() -> N
     provider = _provider(
         lambda **_: _feature_result(
             feature_snapshot=snapshot,
-            generated_tcl=_generated_tcl_export("PG_AUTO_0", "PG_AUTO_1"),
+            generated_tcl=_generated_command_export("PG_AUTO_0", "PG_AUTO_1"),
             emit_through_resolution=_emit_through_resolution_export(
                 "PG_AUTO_0",
                 "PG_AUTO_1",
@@ -176,7 +176,6 @@ def test_planning_context_assembles_only_requested_compact_views() -> None:
         "overlap_pairs",
         "overlap_summary",
     }
-    assert not _contains_key(payload, "generated_group_path_tcl")
     assert not _contains_key(payload, "generated_tcl_text")
 
 
@@ -525,9 +524,11 @@ def _feature_result(
         timing_truth_snapshot={"timing_truth": "fixture"},
         path_group_seed_pool_export={"seed_pool": "fixture"},
         path_group_branch_extraction_report={"branches": "fixture"},
-        path_group_anchor_resolution={"anchors": "fixture"},
+        path_group_overlap_index_diagnostics={"overlap_index": "fixture"},
         path_group_clustering={"path_groups": "fixture"},
-        path_group_generated_tcl=generated_tcl or _generated_tcl_export("PG_AUTO_0"),
+        path_group_generated_commands=(
+            generated_tcl or _generated_command_export("PG_AUTO_0")
+        ),
         path_group_emit_through_resolution=(
             emit_through_resolution
             or _emit_through_resolution_export("PG_AUTO_0")
@@ -552,7 +553,7 @@ def _two_group_snapshot_object():
         group_name="PG_AUTO_1",
         current_rank=2,
         contains_current_absolute_worst_path=False,
-        generated_group_path_tcl="group_path -name {PG_AUTO_1}",
+        group_path_command="group_path -name {PG_AUTO_1}",
     )
     third = candidate_group(
         candidate_group_id="PG_AUTO_2",
@@ -560,7 +561,7 @@ def _two_group_snapshot_object():
         group_name="PG_AUTO_2",
         current_rank=3,
         contains_current_absolute_worst_path=False,
-        generated_group_path_tcl="group_path -name {PG_AUTO_2}",
+        group_path_command="group_path -name {PG_AUTO_2}",
     )
     return EvidenceFeatureSnapshot(
         benchmark_id="fixture",
@@ -600,9 +601,9 @@ def _two_group_snapshot_object():
     )
 
 
-def _generated_tcl_export(*group_names: str) -> dict[str, Any]:
+def _generated_command_export(*group_names: str) -> dict[str, Any]:
     return {
-        "schema_version": "path_group_generated_tcl_v1",
+        "schema_version": "path_group_generated_commands_v1",
         "status": "ok",
         "groups": [
             {

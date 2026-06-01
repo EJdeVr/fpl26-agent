@@ -313,11 +313,11 @@ class FeatureProvider:
             config={"group_ids": group_id_tuple},
             dependency_values=(
                 result.feature_snapshot.candidate_path_group_snapshot,
-                result.path_group_generated_tcl,
+                result.path_group_generated_commands,
             ),
             compute=lambda: build_runtime_scope_view(
                 result.feature_snapshot,
-                result.path_group_generated_tcl,
+                result.path_group_generated_commands,
                 group_id_tuple,
             ),
         )

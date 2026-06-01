@@ -597,8 +597,8 @@ final class CandidateGroupJsonWriter {
         }
         appendStringField(
             builder,
-            "generated_group_path_tcl",
-            group.input.generatedGroupPathTcl
+            "group_path_command",
+            group.input.groupPathCommand
         );
         appendIntField(
             builder,

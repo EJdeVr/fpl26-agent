@@ -42,11 +42,12 @@ def build_production_feature_artifacts(
         contracts.PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT: (
             branch_extraction_report.to_dict()
         ),
-        contracts.PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT: anchor_resolution.to_dict(),
-        contracts.PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT: (
+        contracts.PATH_GROUP_OVERLAP_INDEX_DIAGNOSTICS_ARTIFACT: (
+            anchor_resolution.to_dict()
+        ),
+        contracts.PATH_GROUP_GENERATED_SPECS_ARTIFACT: (
             path_group_clustering.to_dict()
         ),
-        contracts.GENERATED_PATH_GROUP_TCL_ARTIFACT: generated_tcl.to_dict(),
         contracts.PATH_GROUP_EMIT_THROUGH_RESOLUTION_ARTIFACT: (
             emit_through_resolution.to_dict()
         ),
@@ -147,7 +148,6 @@ def _omit_feature_key(
     normalized = key.lower()
     if (
         "generated_tcl_text" in normalized
-        or normalized == "generated_group_path_tcl"
         or normalized == "raw_tcl"
     ):
         return not feature_policy.include_generated_tcl_text

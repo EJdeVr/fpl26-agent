@@ -44,7 +44,6 @@ class FeatureProviderProtocol(Protocol):
 
 _TCL_FIELDS = {
     "cleanup_group_path_commands",
-    "generated_group_path_tcl",
     "generated_tcl_text",
     "group_path_commands",
     "raw_tcl",

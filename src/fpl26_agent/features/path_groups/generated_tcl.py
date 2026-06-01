@@ -8,7 +8,9 @@ from typing import Any
 from fpl26_agent.features import vivado_path_groups as _vivado_path_groups
 
 
-GENERATED_PATH_GROUP_TCL_SCHEMA = _vivado_path_groups.GENERATED_PATH_GROUP_TCL_SCHEMA
+GENERATED_PATH_GROUP_COMMANDS_SCHEMA = (
+    _vivado_path_groups.GENERATED_PATH_GROUP_COMMANDS_SCHEMA
+)
 GeneratedPathGroupTcl = _vivado_path_groups.GeneratedPathGroupTcl
 GeneratedPathGroupTclExport = _vivado_path_groups.GeneratedPathGroupTclExport
 
@@ -28,7 +30,7 @@ def render_generated_path_groups_tcl(
 
 
 __all__ = [
-    "GENERATED_PATH_GROUP_TCL_SCHEMA",
+    "GENERATED_PATH_GROUP_COMMANDS_SCHEMA",
     "GeneratedPathGroupTcl",
     "GeneratedPathGroupTclExport",
     "render_generated_path_group_tcl",

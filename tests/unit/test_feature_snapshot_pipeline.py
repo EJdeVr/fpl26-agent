@@ -260,7 +260,6 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
             "first_data_source_pin",
             "timing_endpoint_pins",
             "through_data_pins",
-            "generated_group_path_tcl",
             "canonical_selector_json_sha256_prefix",
             "derived_evidence_flags",
             "relationship_reasons",

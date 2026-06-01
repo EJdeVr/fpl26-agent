@@ -365,7 +365,7 @@ def build_path_group_predicate_cross_group_snapshot(
             "max_group_width": group.get("max_group_width"),
             "match_anchor": _copy_json_like(group.get("match_anchor")),
             "emit_through": _copy_json_like(group.get("emit_through")),
-            "generated_group_path_tcl": group.get("generated_group_path_tcl", ""),
+            "group_path_command": group.get("group_path_command", ""),
             "contains_current_absolute_worst_path": (
                 "seed_path_0001" in set(group.get("covered_seed_path_ids", []))
             ),
@@ -2984,7 +2984,7 @@ def _path_group_predicate_payload(
         "max_group_width": max_group_width,
         "match_anchor": _copy_json_like(match_anchor),
         "emit_through": _copy_json_like(emit_through),
-        "generated_group_path_tcl": generated_tcl_text,
+        "group_path_command": generated_tcl_text,
         "first_data_source_pin": first_data_source_pin,
         "timing_endpoint_pins": to_set,
         "capture_data_pins": capture_data_pins,

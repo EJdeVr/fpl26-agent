@@ -251,7 +251,7 @@ final class CandidateGroupInputParser {
             JsonSupport.optionalArrayField(groupJson, "covered_seed_paths"),
             JsonSupport.optionalObjectField(groupJson, "match_anchor"),
             JsonSupport.optionalObjectField(groupJson, "emit_through"),
-            JsonSupport.optionalStringField(groupJson, "generated_group_path_tcl"),
+            JsonSupport.optionalStringField(groupJson, "group_path_command"),
             firstDataSourcePin,
             timingEndpointPins,
             optionalStringArrayField(groupJson, "capture_data_pins"),

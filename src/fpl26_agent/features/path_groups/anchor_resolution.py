@@ -63,8 +63,8 @@ from fpl26_agent.features.path_groups.models import (
     GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER,
     MAX_GROUP_WIDTH,
     N_GROUPS,
-    PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA,
-    PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SOURCE,
+    PATH_GROUP_GENERATED_SPECS_SCHEMA,
+    PATH_GROUP_GENERATED_SPECS_SOURCE,
     RAPIDWRIGHT_BRANCH_ANCHOR_SOURCE,
     PathGroupBranchClustering,
     PathGroupPredicate,
@@ -78,12 +78,16 @@ from fpl26_agent.features.path_groups.models import (
 from fpl26_agent.features.vivado_timing import VivadoPathGroupSeedPoolExport
 
 
-PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA = "path_group_anchor_resolution_v1"
-PATH_GROUP_ANCHOR_RESOLUTION_SOURCE = (
+PATH_GROUP_OVERLAP_INDEX_DIAGNOSTICS_SCHEMA = (
+    "path_group_overlap_index_diagnostics_v1"
+)
+PATH_GROUP_OVERLAP_INDEX_DIAGNOSTICS_SOURCE = (
     "timing truth seed pool + RapidWright branch extraction + Python "
     "resource-overlap indexing"
 )
-PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT = "path_group_anchor_resolution.json"
+PATH_GROUP_OVERLAP_INDEX_DIAGNOSTICS_ARTIFACT = (
+    "path_group_overlap_index_diagnostics.json"
+)
 
 RESOURCE_OVERLAP_INDEX_SCHEMA = "path_group_resource_overlap_index_v1"
 RESOURCE_OVERLAP_INDEX_SOURCE = (
@@ -620,7 +624,7 @@ def build_lazy_path_groups_with_anchor_resolution(
         covered = set(predicate.covered_seed_path_ids)
         uncovered_ids = [path_id for path_id in uncovered_ids if path_id not in covered]
 
-    anchor_resolution = build_path_group_anchor_resolution(
+    anchor_resolution = build_path_group_overlap_index_diagnostics(
         seed_pool_export=seed_payload,
         branch_extraction_report=branch_payload,
         anchors=selected_anchors,
@@ -648,9 +652,9 @@ def build_lazy_path_groups_with_anchor_resolution(
         key=lambda path_id: (index.seed_by_id[path_id].record.rank, path_id),
     )
     clustering_payload = {
-        "schema_version": PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA,
+        "schema_version": PATH_GROUP_GENERATED_SPECS_SCHEMA,
         "status": "ok",
-        "source": PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SOURCE,
+        "source": PATH_GROUP_GENERATED_SPECS_SOURCE,
         "source_artifacts": {
             "seed_pool_schema": seed_payload.get(
                 "path_group_seed_pool_export_schema",
@@ -690,7 +694,7 @@ def build_lazy_path_groups_with_anchor_resolution(
     )
 
 
-def build_path_group_anchor_resolution(
+def build_path_group_overlap_index_diagnostics(
     *,
     seed_pool_export: VivadoPathGroupSeedPoolExport | Mapping[str, Any],
     branch_extraction_report: PathGroupBranchExtractionReport | Mapping[str, Any],
@@ -754,9 +758,9 @@ def build_path_group_anchor_resolution(
             }
         )
     payload = {
-        "schema_version": PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA,
+        "schema_version": PATH_GROUP_OVERLAP_INDEX_DIAGNOSTICS_SCHEMA,
         "status": "ok",
-        "source": PATH_GROUP_ANCHOR_RESOLUTION_SOURCE,
+        "source": PATH_GROUP_OVERLAP_INDEX_DIAGNOSTICS_SOURCE,
         "source_artifacts": {
             "seed_pool_schema": seed_payload.get("path_group_seed_pool_export_schema"),
             "branch_extraction_schema": branch_payload.get("schema_version"),
@@ -1174,14 +1178,14 @@ def _lazy_branch_resolution_status_counts(
 
 __all__ = [
     "LAZY_ANCHOR_RESOLUTION_SOURCE",
-    "PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT",
-    "PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA",
+    "PATH_GROUP_OVERLAP_INDEX_DIAGNOSTICS_ARTIFACT",
+    "PATH_GROUP_OVERLAP_INDEX_DIAGNOSTICS_SCHEMA",
     "RESOURCE_OVERLAP_INDEX_SCHEMA",
     "RESOURCE_OVERLAP_INDEX_SOURCE",
     "LazyPathGroupResolutionResult",
     "PathGroupBranchAnchorResolution",
     "PathGroupResourceOverlapIndex",
     "build_lazy_path_groups_with_anchor_resolution",
-    "build_path_group_anchor_resolution",
+    "build_path_group_overlap_index_diagnostics",
     "build_resource_overlap_index",
 ]

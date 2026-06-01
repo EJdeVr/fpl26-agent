@@ -4,7 +4,7 @@ from fpl26_agent.features.extraction import _build_seed_clustering_checkpoint
 from fpl26_agent.features.path_group_branch_extraction import (
     validate_path_group_branch_extraction_report,
 )
-from fpl26_agent.features.path_group_anchor_resolution import (
+from fpl26_agent.features.path_groups.anchor_resolution import (
     build_lazy_path_groups_with_anchor_resolution,
 )
 from fpl26_agent.features.path_group_creation import (

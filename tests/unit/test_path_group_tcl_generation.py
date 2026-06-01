@@ -9,7 +9,7 @@ from fpl26_agent.features.path_group_creation import (
     GROUP_KIND_EXACT_SEED_BOUNDARY,
 )
 from fpl26_agent.features.vivado_path_groups import (
-    GENERATED_PATH_GROUP_TCL_SCHEMA,
+    GENERATED_PATH_GROUP_COMMANDS_SCHEMA,
     GeneratedPathGroupTclError,
     render_generated_path_group_tcl,
     render_generated_path_groups_tcl,
@@ -193,7 +193,7 @@ def test_export_serialization_is_json_compatible_and_stable() -> None:
     )
     payload = export.to_dict()
 
-    assert payload["schema_version"] == GENERATED_PATH_GROUP_TCL_SCHEMA
+    assert payload["schema_version"] == GENERATED_PATH_GROUP_COMMANDS_SCHEMA
     assert payload["group_count"] == 2
     assert json.dumps(payload, sort_keys=True) == json.dumps(
         render_generated_path_groups_tcl(payload).to_dict(),

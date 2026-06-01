@@ -512,7 +512,7 @@ def _resolve_generated_predicate_group(
     else:
         raise ValueError(UNSUPPORTED_GENERATED_PATH_GROUP_KIND)
     create_command = _generated_group_path_command(group)
-    _validate_generated_group_path_tcl(
+    _validate_group_path_command(
         create_command,
         group_id=group_id,
         generated_name=generated_name,
@@ -521,7 +521,7 @@ def _resolve_generated_predicate_group(
         emit_through=emit_through,
     )
     cleanup_command = _generated_cleanup_group_path_command(group)
-    _validate_generated_group_path_tcl(
+    _validate_group_path_command(
         cleanup_command,
         group_id=group_id,
         generated_name=generated_name,
@@ -807,7 +807,7 @@ def _json_ready(value: Any) -> Any:
     return value
 
 
-def _validate_generated_group_path_tcl(
+def _validate_group_path_command(
     command: str,
     *,
     group_id: str,

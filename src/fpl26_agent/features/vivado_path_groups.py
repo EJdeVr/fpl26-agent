@@ -20,9 +20,8 @@ from fpl26_agent.sessions.vivado_session import VivadoSession, tcl_list_word, tc
 
 
 TCL_RECORD_SCHEMA_VERSION = 1
-GENERATED_PATH_GROUP_TCL_SCHEMA = "path_group_generated_tcl_v1"
-GENERATED_PATH_GROUP_TCL_ARTIFACT = "path_group_generated_tcl.json"
-GENERATED_PATH_GROUP_TCL_SOURCE = "Prompt 7 generated path-group Tcl renderer"
+GENERATED_PATH_GROUP_COMMANDS_SCHEMA = "path_group_generated_commands_v1"
+GENERATED_PATH_GROUP_COMMANDS_SOURCE = "generated path-group command renderer"
 
 _CLUSTERED_GROUP_KINDS = {GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER}
 _GROUP_KINDS = {
@@ -93,9 +92,9 @@ class GeneratedPathGroupTclExport:
 
     def to_dict(self) -> dict[str, Any]:
         return {
-            "schema_version": GENERATED_PATH_GROUP_TCL_SCHEMA,
+            "schema_version": GENERATED_PATH_GROUP_COMMANDS_SCHEMA,
             "status": "ok",
-            "source": GENERATED_PATH_GROUP_TCL_SOURCE,
+            "source": GENERATED_PATH_GROUP_COMMANDS_SOURCE,
             "source_group_schema": self.source_group_schema,
             "target_clock": self.target_clock,
             "group_count": self.group_count,
@@ -206,7 +205,7 @@ def render_generated_path_groups_tcl(
     path_group_artifact: Mapping[str, Any] | Any,
 ) -> GeneratedPathGroupTclExport:
     payload = _generated_artifact_payload(path_group_artifact)
-    if payload.get("schema_version") == GENERATED_PATH_GROUP_TCL_SCHEMA:
+    if payload.get("schema_version") == GENERATED_PATH_GROUP_COMMANDS_SCHEMA:
         return _generated_tcl_export_payload(payload)
     groups_value = payload.get("groups")
     if not isinstance(groups_value, Sequence) or isinstance(
@@ -350,7 +349,7 @@ def _generated_tcl_export_payload(
     if isinstance(value, GeneratedPathGroupTclExport):
         return value
     payload = _generated_artifact_payload(value)
-    if payload.get("schema_version") != GENERATED_PATH_GROUP_TCL_SCHEMA:
+    if payload.get("schema_version") != GENERATED_PATH_GROUP_COMMANDS_SCHEMA:
         return render_generated_path_groups_tcl(payload)
     groups_value = payload.get("groups")
     if not isinstance(groups_value, Sequence) or isinstance(

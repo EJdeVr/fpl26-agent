@@ -305,7 +305,7 @@ class PhysoptPortfolioTests(unittest.TestCase):
     def test_resolves_clustered_generated_group_without_legacy_validation(self) -> None:
         feature_snapshot = evidence_feature_snapshot_dict()
         feature_snapshot["candidate_path_group_snapshot"]["candidate_path_groups"][0][
-            "generated_group_path_tcl"
+            "legacy_unused_field"
         ] = "phys_opt_design -routing_opt"
         source = SimpleNamespace(
             feature_snapshot=feature_snapshot,
@@ -343,13 +343,6 @@ class PhysoptPortfolioTests(unittest.TestCase):
             "from_set": ["top/src_reg/C"],
             "to_set": ["top/dst_reg/D"],
             "group_width": 1,
-            "generated_group_path_tcl": (
-                "set PG_AUTO_1_FROM [get_pins -quiet [list {top/src_reg/C}]]\n"
-                "set PG_AUTO_1_TO [get_pins -quiet [list {top/dst_reg/D}]]\n"
-                "group_path -name {PG_AUTO_1} \\\n"
-                "  -from ${PG_AUTO_1_FROM} \\\n"
-                "  -to   ${PG_AUTO_1_TO}"
-            ),
             "group_path_command": (
                 "set PG_AUTO_1_FROM [get_pins -quiet [list {top/src_reg/C}]]\n"
                 "set PG_AUTO_1_TO [get_pins -quiet [list {top/dst_reg/D}]]\n"

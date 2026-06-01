@@ -105,7 +105,6 @@ def candidate_group(**overrides: Any) -> dict[str, Any]:
         "classification_summary": {},
         "admission_reason_counts": {"seed_path": 1},
         "rejection_samples": [],
-        "generated_group_path_tcl": generated_tcl,
         "group_path_command": generated_tcl,
         "cleanup_group_path_command": cleanup_tcl,
         "representative_paths": [deepcopy(covered_path)],
@@ -411,8 +410,6 @@ def candidate_group(**overrides: Any) -> dict[str, Any]:
         "derived_evidence_flags": {name: False for name in FLAG_NAMES},
     }
     group.update(overrides)
-    if "generated_group_path_tcl" in overrides and "group_path_command" not in overrides:
-        group["group_path_command"] = group["generated_group_path_tcl"]
     return group
 
 

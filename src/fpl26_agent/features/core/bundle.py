@@ -13,9 +13,9 @@ class DesignEvidenceBundle:
     timing_truth_snapshot: Any
     path_group_seed_pool_export: Any
     path_group_branch_extraction_report: Any
-    path_group_anchor_resolution: Any
+    path_group_overlap_index_diagnostics: Any
     path_group_clustering: Any
-    path_group_generated_tcl: Any
+    path_group_generated_commands: Any
     path_group_emit_through_resolution: Any
     path_group_seed_clustering_checkpoint: Mapping[str, Any]
     path_group_predicate_mapping_payload: Mapping[str, Any]
@@ -37,9 +37,11 @@ class DesignEvidenceBundle:
             path_group_branch_extraction_report=(
                 result.path_group_branch_extraction_report
             ),
-            path_group_anchor_resolution=result.path_group_anchor_resolution,
+            path_group_overlap_index_diagnostics=(
+                result.path_group_overlap_index_diagnostics
+            ),
             path_group_clustering=result.path_group_clustering,
-            path_group_generated_tcl=result.path_group_generated_tcl,
+            path_group_generated_commands=result.path_group_generated_commands,
             path_group_emit_through_resolution=(
                 result.path_group_emit_through_resolution
             ),

@@ -147,7 +147,7 @@ def _clustering_payload() -> dict[str, object]:
         "emit_through_present": True,
     }
     return {
-        "schema_version": "path_group_object_fallback_clusters_v1",
+        "schema_version": "path_group_generated_specs_v1",
         "status": "ok",
         "source": "timing truth seed pool + RapidWright branch anchors + Python overlap clustering",
         "target_clock": "clk_fpl26contest",

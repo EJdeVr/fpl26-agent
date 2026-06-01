@@ -192,7 +192,7 @@ final class GroupInput {
     final String coveredSeedPathsJson;
     final String matchAnchorJson;
     final String emitThroughJson;
-    final String generatedGroupPathTcl;
+    final String groupPathCommand;
     final String firstDataSourcePin;
     final List<String> timingEndpointPins;
     final List<String> captureDataPins;
@@ -215,7 +215,7 @@ final class GroupInput {
         String coveredSeedPathsJson,
         String matchAnchorJson,
         String emitThroughJson,
-        String generatedGroupPathTcl,
+        String groupPathCommand,
         String firstDataSourcePin,
         List<String> timingEndpointPins,
         List<String> captureDataPins,
@@ -237,7 +237,7 @@ final class GroupInput {
         this.coveredSeedPathsJson = coveredSeedPathsJson;
         this.matchAnchorJson = matchAnchorJson;
         this.emitThroughJson = emitThroughJson;
-        this.generatedGroupPathTcl = generatedGroupPathTcl;
+        this.groupPathCommand = groupPathCommand;
         this.firstDataSourcePin = firstDataSourcePin;
         this.timingEndpointPins = timingEndpointPins;
         this.captureDataPins = captureDataPins;

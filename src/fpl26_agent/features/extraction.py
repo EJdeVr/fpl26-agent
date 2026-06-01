@@ -29,8 +29,8 @@ from fpl26_agent.features.evidence_flags import (
 )
 from fpl26_agent.features.global_context import build_global_context
 from fpl26_agent.features.llm_matrix import build_llm_feature_matrix
-from fpl26_agent.features.path_group_anchor_resolution import (
-    PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA,
+from fpl26_agent.features.path_groups.anchor_resolution import (
+    PATH_GROUP_OVERLAP_INDEX_DIAGNOSTICS_SCHEMA,
     PathGroupBranchAnchorResolution,
     build_lazy_path_groups_with_anchor_resolution,
     build_resource_overlap_index,
@@ -44,7 +44,7 @@ from fpl26_agent.features.path_group_creation import (
     GROUP_KIND_EXACT_SEED_BOUNDARY,
     MAX_GROUP_WIDTH,
     N_GROUPS,
-    PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA,
+    PATH_GROUP_GENERATED_SPECS_SCHEMA,
     PathGroupBranchClustering,
 )
 from fpl26_agent.features.path_groups.branch_extraction import (
@@ -86,7 +86,7 @@ from fpl26_agent.features.rapidwright_mapping import (
     validate_path_group_predicate_enrichment_report,
 )
 from fpl26_agent.features.vivado_path_groups import (
-    GENERATED_PATH_GROUP_TCL_SCHEMA,
+    GENERATED_PATH_GROUP_COMMANDS_SCHEMA,
     GeneratedPathGroupTclExport,
 )
 from fpl26_agent.features.vivado_timing import (
@@ -584,9 +584,9 @@ class FeatureEvidenceExtractionResult:
     timing_truth_snapshot: VivadoTimingTruthSnapshot
     path_group_seed_pool_export: VivadoPathGroupSeedPoolExport
     path_group_branch_extraction_report: PathGroupBranchExtractionReport
-    path_group_anchor_resolution: PathGroupBranchAnchorResolution
+    path_group_overlap_index_diagnostics: PathGroupBranchAnchorResolution
     path_group_clustering: PathGroupBranchClustering
-    path_group_generated_tcl: GeneratedPathGroupTclExport
+    path_group_generated_commands: GeneratedPathGroupTclExport
     path_group_emit_through_resolution: PathGroupEmitThroughResolutionExport
     path_group_seed_clustering_checkpoint: Mapping[str, Any]
     path_group_predicate_mapping_payload: Mapping[str, Any]
@@ -900,9 +900,9 @@ def extract_feature_evidence(
         timing_truth_snapshot=timing_truth_snapshot,
         path_group_seed_pool_export=seed_pool_export,
         path_group_branch_extraction_report=branch_extraction_report,
-        path_group_anchor_resolution=anchor_resolution,
+        path_group_overlap_index_diagnostics=anchor_resolution,
         path_group_clustering=path_group_clustering,
-        path_group_generated_tcl=generated_tcl,
+        path_group_generated_commands=generated_tcl,
         path_group_emit_through_resolution=emit_through_resolution,
         path_group_seed_clustering_checkpoint=seed_clustering_checkpoint,
         path_group_predicate_mapping_payload=predicate_mapping_payload,
@@ -1090,7 +1090,6 @@ def _build_production_candidate_snapshot(
             ),
             "admission_reason_counts": _admission_reason_counts(covered_paths),
             "rejection_samples": _copy_json_like(raw_group.get("rejection_samples", [])),
-            "generated_group_path_tcl": group_path_command,
             "group_path_command": group_path_command,
             "cleanup_group_path_command": cleanup_group_path_command,
             "timing": timing,
@@ -1163,9 +1162,11 @@ def _build_production_candidate_snapshot(
             "status": "ok" if seed_pool_export.paths else "no_failing_seed_paths",
             "seed_pool_schema": PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
             "branch_extraction_schema": PATH_GROUP_BRANCH_EXTRACTION_SCHEMA,
-            "anchor_resolution_schema": PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA,
-            "clustering_schema": PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA,
-            "generated_tcl_schema": GENERATED_PATH_GROUP_TCL_SCHEMA,
+            "overlap_index_diagnostics_schema": (
+                PATH_GROUP_OVERLAP_INDEX_DIAGNOSTICS_SCHEMA
+            ),
+            "generated_specs_schema": PATH_GROUP_GENERATED_SPECS_SCHEMA,
+            "generated_commands_schema": GENERATED_PATH_GROUP_COMMANDS_SCHEMA,
             "emit_through_resolution_schema": (
                 PATH_GROUP_EMIT_THROUGH_RESOLUTION_SCHEMA
             ),
@@ -1312,11 +1313,10 @@ def _build_seed_clustering_checkpoint(
         "artifact_paths": {
             "path_group_seed_pool_export": contracts.PATH_GROUP_SEED_POOL_ARTIFACT,
             "path_group_branch_extraction": contracts.PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT,
-            "path_group_anchor_resolution": contracts.PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT,
-            "path_group_object_fallback_clusters": (
-                contracts.PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT
+            "path_group_overlap_index_diagnostics": (
+                contracts.PATH_GROUP_OVERLAP_INDEX_DIAGNOSTICS_ARTIFACT
             ),
-            "path_group_generated_tcl": contracts.GENERATED_PATH_GROUP_TCL_ARTIFACT,
+            "path_group_generated_specs": contracts.PATH_GROUP_GENERATED_SPECS_ARTIFACT,
             "path_group_emit_through_resolution": (
                 contracts.PATH_GROUP_EMIT_THROUGH_RESOLUTION_ARTIFACT
             ),
@@ -2575,20 +2575,17 @@ def _validate_final_candidate_group_shape(
             raise FeatureEvidenceExtractionError(
                 f"{prefix}.exact_seed_boundary must cover one seed path"
             )
-    generated_tcl = group.get("generated_group_path_tcl")
-    if not isinstance(generated_tcl, str) or "group_path" not in generated_tcl:
-        raise FeatureEvidenceExtractionError(f"{prefix}.generated_group_path_tcl missing")
     group_path_command = group.get("group_path_command")
-    if group_path_command != generated_tcl:
-        raise FeatureEvidenceExtractionError(f"{prefix}.group_path_command mismatch")
+    if not isinstance(group_path_command, str) or "group_path" not in group_path_command:
+        raise FeatureEvidenceExtractionError(f"{prefix}.group_path_command missing")
     cleanup_command = group.get("cleanup_group_path_command")
     if not isinstance(cleanup_command, str) or "group_path -default" not in cleanup_command:
         raise FeatureEvidenceExtractionError(
             f"{prefix}.cleanup_group_path_command missing"
         )
-    if group_kind == GROUP_KIND_EXACT_SEED_BOUNDARY and "-through" in generated_tcl:
+    if group_kind == GROUP_KIND_EXACT_SEED_BOUNDARY and "-through" in group_path_command:
         raise FeatureEvidenceExtractionError(
-            f"{prefix}.exact_seed_boundary generated Tcl contains -through"
+            f"{prefix}.exact_seed_boundary group_path_command contains -through"
         )
     if group_kind == GROUP_KIND_EXACT_SEED_BOUNDARY and "-through" in cleanup_command:
         raise FeatureEvidenceExtractionError(

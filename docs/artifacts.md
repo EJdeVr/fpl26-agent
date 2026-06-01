@@ -64,13 +64,12 @@ Planner-boundary scenarios also record compact `controller` and `boundary_reques
 The production feature extractor publishes stable artifact contracts for:
 
 - `schema_contracts.json`
-- `vivado_critical_paths.json`
+- `timing_truth_snapshot.json`
 - `path_group_seed_pool_export.json`
 - `path_group_branch_extraction.json`
-- `path_group_anchor_resolution.json`
-- `path_group_object_fallback_clusters.json`
-- `path_group_generated_tcl.json`
-- `path_group_tcl_resolution.json`
+- `path_group_overlap_index_diagnostics.json`
+- `path_group_generated_specs.json`
+- `path_group_emit_through_resolution.json`
 - `path_group_seed_clustering_checkpoint.json`
 - `candidate_path_group_snapshot.json`
 - `global_context.json`

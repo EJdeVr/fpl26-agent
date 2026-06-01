@@ -68,16 +68,12 @@ class FeatureArtifactWriterTests(unittest.TestCase):
             sources["branch_extraction_report"].to_dict(),
         )
         self.assertEqual(
-            artifacts[contracts.PATH_GROUP_ANCHOR_RESOLUTION_ARTIFACT],
+            artifacts[contracts.PATH_GROUP_OVERLAP_INDEX_DIAGNOSTICS_ARTIFACT],
             sources["anchor_resolution"].to_dict(),
         )
         self.assertEqual(
-            artifacts[contracts.PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT],
+            artifacts[contracts.PATH_GROUP_GENERATED_SPECS_ARTIFACT],
             sources["path_group_clustering"].to_dict(),
-        )
-        self.assertEqual(
-            artifacts[contracts.GENERATED_PATH_GROUP_TCL_ARTIFACT],
-            sources["generated_tcl"].to_dict(),
         )
         self.assertEqual(
             artifacts[contracts.PATH_GROUP_EMIT_THROUGH_RESOLUTION_ARTIFACT],
@@ -140,13 +136,6 @@ class FeatureArtifactWriterTests(unittest.TestCase):
                 "segments": [{"pips": ["PIP_A"], "nodes": ["NODE_A"]}],
             }
         )
-        sources["generated_tcl"] = _ToDict(
-            {
-                "schema_version": "generated",
-                "groups": [{"generated_tcl_text": "group_path -name {PG_AUTO_0}"}],
-            }
-        )
-
         artifacts = build_production_feature_artifacts(
             **sources,
             final_feature_matrix_builder=lambda snapshot: {"matrix": ["ok"]},
@@ -154,11 +143,8 @@ class FeatureArtifactWriterTests(unittest.TestCase):
         )
 
         branch_payload = artifacts[contracts.PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT]
-        tcl_payload = artifacts[contracts.GENERATED_PATH_GROUP_TCL_ARTIFACT]
         self.assertNotIn("segments", branch_payload)
         self.assertTrue(branch_payload["segments_omitted_by_diagnostics_policy"])
-        self.assertNotIn("group_path -name", str(tcl_payload))
-        self.assertIn("generated_tcl_text_omitted_by_diagnostics_policy", str(tcl_payload))
 
     def test_extraction_delegates_artifact_assembly_to_writer(self) -> None:
         self.assertIn(
