@@ -74,6 +74,7 @@ class TimingTruthSeedPathRecord:
     net_delay_percent: float
     logic_delay_percent: float
     logic_levels: int
+    setup_clock_skew_ns: float
     original_vivado_clock_group: str
     timing_startpoint_pin: str
     timing_endpoint_pin: str
@@ -91,6 +92,7 @@ class TimingTruthSeedPathRecord:
             "net_delay_percent": self.net_delay_percent,
             "logic_delay_percent": self.logic_delay_percent,
             "logic_levels": self.logic_levels,
+            "setup_clock_skew_ns": self.setup_clock_skew_ns,
             "original_vivado_clock_group": self.original_vivado_clock_group,
             "timing_startpoint_pin": self.timing_startpoint_pin,
             "timing_endpoint_pin": self.timing_endpoint_pin,
@@ -109,6 +111,7 @@ class VivadoPathGroupSeedRecord:
     net_delay_percent: float
     logic_delay_percent: float
     logic_levels: int
+    setup_clock_skew_ns: float
     original_vivado_clock_group: str
     timing_startpoint_pin: str
     timing_endpoint_pin: str
@@ -125,6 +128,7 @@ class VivadoPathGroupSeedRecord:
             "net_delay_percent": self.net_delay_percent,
             "logic_delay_percent": self.logic_delay_percent,
             "logic_levels": self.logic_levels,
+            "setup_clock_skew_ns": self.setup_clock_skew_ns,
             "original_vivado_clock_group": self.original_vivado_clock_group,
             "timing_startpoint_pin": self.timing_startpoint_pin,
             "timing_endpoint_pin": self.timing_endpoint_pin,
@@ -529,6 +533,7 @@ def _parse_timing_truth_path(
         net_delay_percent=_require_float(fields, "net_delay_percent"),
         logic_delay_percent=_require_float(fields, "logic_delay_percent"),
         logic_levels=_non_negative_int_field(fields, "logic_levels"),
+        setup_clock_skew_ns=_require_float(fields, "setup_clock_skew_ns"),
         original_vivado_clock_group=_require_field(
             fields,
             "original_vivado_clock_group",
@@ -567,6 +572,7 @@ def _seed_record_from_timing_path(path: TimingTruthSeedPathRecord) -> VivadoPath
         net_delay_percent=path.net_delay_percent,
         logic_delay_percent=path.logic_delay_percent,
         logic_levels=path.logic_levels,
+        setup_clock_skew_ns=path.setup_clock_skew_ns,
         original_vivado_clock_group=path.original_vivado_clock_group,
         timing_startpoint_pin=path.timing_startpoint_pin,
         timing_endpoint_pin=path.timing_endpoint_pin,

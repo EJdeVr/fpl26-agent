@@ -46,7 +46,9 @@ final class CandidateGroupJsonWriter {
         EnrichmentOptions options = request.options;
         List<GroupMapping> groups = result.groups;
         List<GeometryResult> geometries = enrichment.geometries;
+        List<GeometryResult> worstPathGeometries = enrichment.worstPathGeometries;
         List<RouteBranchResult> routeBranchResults = enrichment.routeBranchResults;
+        List<WorstPathRouteResult> worstPathRouteResults = enrichment.worstPathRouteResults;
         List<FanoutResult> fanoutResults = enrichment.fanoutResults;
         List<OverlapResult> overlapResults = enrichment.overlapResults;
         int groupsWithCompleteEndpointGeometry = 0;
@@ -164,7 +166,9 @@ final class CandidateGroupJsonWriter {
                 builder,
                 groups.get(index),
                 geometries.get(index),
+                worstPathGeometries.get(index),
                 routeBranchResults.get(index),
+                worstPathRouteResults.get(index),
                 fanoutResults.get(index),
                 overlapResults.get(index)
             );
@@ -422,7 +426,9 @@ final class CandidateGroupJsonWriter {
         StringBuilder builder,
         GroupMapping group,
         GeometryResult geometry,
+        GeometryResult worstPathGeometry,
         RouteBranchResult routeBranches,
+        WorstPathRouteResult worstPathRoute,
         FanoutResult fanout,
         OverlapResult overlap
     ) {
@@ -439,6 +445,10 @@ final class CandidateGroupJsonWriter {
         builder.append("}");
         appendFieldName(builder, "geometry");
         appendGeometry(builder, geometry);
+        appendFieldName(builder, "worst_path_geometry");
+        appendWorstPathGeometry(builder, worstPathGeometry);
+        appendFieldName(builder, "worst_path_routing");
+        appendWorstPathRouting(builder, worstPathRoute);
         appendFieldName(builder, "route_branches");
         appendRouteBranches(builder, routeBranches.branches, false);
         appendFieldName(builder, "route_branch_details");
@@ -732,6 +742,127 @@ final class CandidateGroupJsonWriter {
         appendEndpointMix(builder, geometry.endpointMix);
         appendDiagnostics(builder, geometry.diagnostics);
         builder.append("}");
+    }
+
+    private static void appendWorstPathGeometry(StringBuilder builder, GeometryResult geometry) {
+        if (geometry == null) {
+            throw new IllegalArgumentException("worst_path_geometry is required");
+        }
+        builder.append("{");
+        appendStringField(builder, "source", SOURCE);
+        appendRequiredCoordinate(builder, "launch_data_pin_xy", geometry.launch);
+        appendRequiredCoordinate(
+            builder,
+            "capture_data_pin_centroid_xy",
+            geometry.captureCentroid
+        );
+        appendRequiredDouble(
+            builder,
+            "capture_data_pin_spread_tiles",
+            geometry.captureSpreadTiles
+        );
+        appendRequiredDouble(
+            builder,
+            "source_to_capture_centroid_distance_tiles",
+            geometry.sourceToCaptureDistanceTiles
+        );
+        appendRequiredCoordinate(builder, "endpoint_midpoint_xy", geometry.endpointMidpoint);
+        appendRequiredCoordinate(
+            builder,
+            "interior_logic_centroid_xy",
+            geometry.interiorCentroid
+        );
+        if (geometry.logicBalance == null) {
+            throw new IllegalArgumentException(
+                "worst_path_geometry.logic_placement_balance is required"
+            );
+        }
+        appendFieldName(builder, "logic_placement_balance");
+        appendWorstPathLogicBalance(builder, geometry.logicBalance);
+        builder.append("}");
+    }
+
+    private static void appendWorstPathRouting(
+        StringBuilder builder,
+        WorstPathRouteResult route
+    ) {
+        if (route == null) {
+            throw new IllegalArgumentException("worst_path_routing is required");
+        }
+        if (route.resolvedBranchCount <= 0) {
+            throw new IllegalArgumentException(
+                "worst_path_routing requires at least one resolved branch"
+            );
+        }
+        builder.append("{");
+        appendStringField(builder, "source", SOURCE);
+        appendStringField(builder, "seed_path_id", route.seedPathId);
+        appendIntField(builder, "path_rank", route.pathRank);
+        appendIntField(builder, "branch_observation_count", route.branchObservationCount);
+        appendIntField(builder, "resolved_branch_count", route.resolvedBranchCount);
+        appendIntField(builder, "route_pip_count", route.routePipCount);
+        appendIntField(builder, "route_tile_count", route.routeTileCount);
+        appendIntField(builder, "routed_length_tiles", route.routedLengthTiles);
+        appendDoubleField(builder, "detour_ratio", route.detourRatio);
+        appendIntField(builder, "max_branch_fanout", route.maxBranchFanout);
+        appendFieldName(builder, "diagnostics");
+        appendRouteBranchDiagnostics(builder, route.diagnostics);
+        builder.append("}");
+    }
+
+    private static void appendWorstPathLogicBalance(
+        StringBuilder builder,
+        LogicBalance balance
+    ) {
+        builder.append("{");
+        appendDoubleField(
+            builder,
+            "along_launch_to_capture_fraction",
+            balance.alongLaunchToCaptureFraction
+        );
+        appendDoubleField(
+            builder,
+            "perpendicular_offset_tiles",
+            balance.perpendicularOffsetTiles
+        );
+        appendDoubleField(
+            builder,
+            "source_side_cell_fraction",
+            balance.sourceSideCellFraction
+        );
+        appendDoubleField(
+            builder,
+            "sink_side_cell_fraction",
+            balance.sinkSideCellFraction
+        );
+        builder.append("}");
+    }
+
+    private static void appendRequiredCoordinate(
+        StringBuilder builder,
+        String fieldName,
+        Coordinate coordinate
+    ) {
+        if (coordinate == null) {
+            throw new IllegalArgumentException("worst_path_geometry." + fieldName + " is required");
+        }
+        appendFieldName(builder, fieldName);
+        builder.append("[")
+            .append(numberJson(coordinate.x))
+            .append(",")
+            .append(numberJson(coordinate.y))
+            .append("]");
+    }
+
+    private static void appendRequiredDouble(
+        StringBuilder builder,
+        String fieldName,
+        Double value
+    ) {
+        if (value == null) {
+            throw new IllegalArgumentException("worst_path_geometry." + fieldName + " is required");
+        }
+        appendDoubleField(builder, fieldName, value);
     }
 
     private static void appendRouteBranches(

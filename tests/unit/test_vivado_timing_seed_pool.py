@@ -4,6 +4,7 @@ import unittest
 from pathlib import Path
 
 from fpl26_agent.feature_extraction_limits import feature_extraction_limit_hard_max
+from fpl26_agent.features.global_context import build_critical_sample_distribution
 from fpl26_agent.features.vivado_timing import (
     PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
     TIMING_TRUTH_SNAPSHOT_SCHEMA,
@@ -28,10 +29,15 @@ class VivadoTimingTruthSnapshotTests(unittest.TestCase):
         self.assertEqual([path.path_rank for path in snapshot.paths], [1, 2])
         self.assertEqual([path.path_id for path in snapshot.paths], ["seed_1", "seed_2"])
         self.assertEqual([path.slack_ns for path in snapshot.paths], [-0.2, -0.1])
+        self.assertEqual(
+            [path.setup_clock_skew_ns for path in snapshot.paths],
+            [0.05, -0.025],
+        )
         self.assertEqual(snapshot.paths[0].ordered_pins, ("top/src_reg/C", "top/dst1/D"))
 
         payload = snapshot.to_dict()
         self.assertEqual(payload["timing_truth_snapshot_schema"], TIMING_TRUTH_SNAPSHOT_SCHEMA)
+        self.assertEqual(payload["paths"][0]["setup_clock_skew_ns"], 0.05)
         self.assertNotIn("ordered_cells", payload["paths"][0])
         self.assertNotIn("ordered_nets", payload["paths"][0])
         self.assertNotIn("net_source_pins", payload["paths"][0])
@@ -43,6 +49,22 @@ class VivadoTimingTruthSnapshotTests(unittest.TestCase):
             PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
         )
         self.assertEqual(seed_pool.paths[0].ordered_pins, snapshot.paths[0].ordered_pins)
+        self.assertEqual(seed_pool.paths[0].setup_clock_skew_ns, 0.05)
+        self.assertEqual(
+            seed_pool.to_dict()["paths"][0]["setup_clock_skew_ns"],
+            0.05,
+        )
+
+        distribution = build_critical_sample_distribution(snapshot)
+        self.assertEqual(
+            distribution["clock_skew_ns"],
+            {
+                "min": -0.025,
+                "median": 0.0125,
+                "max": 0.05,
+                "sample_path_count": 2,
+            },
+        )
 
     def test_parser_rejects_missing_or_duplicate_header(self) -> None:
         path_only = _path_record(1, -0.1, "top/dst1/D")
@@ -80,6 +102,23 @@ class VivadoTimingTruthSnapshotTests(unittest.TestCase):
             )
         )
         with self.assertRaisesRegex(VivadoTimingExportError, "summary"):
+            parse_timing_truth_snapshot_output(output)
+
+    def test_parser_rejects_timing_path_missing_setup_clock_skew(self) -> None:
+        output = _snapshot_output(
+            path_lines=(
+                _path_record(
+                    1,
+                    -0.2,
+                    "top/dst1/D",
+                    include_setup_clock_skew=False,
+                ),
+            ),
+            queried=1,
+            failing=1,
+        )
+
+        with self.assertRaisesRegex(VivadoTimingExportError, "setup_clock_skew_ns"):
             parse_timing_truth_snapshot_output(output)
 
     def test_export_function_rejects_invalid_limits_before_running_tcl(self) -> None:
@@ -125,6 +164,20 @@ class VivadoTimingTruthSnapshotTests(unittest.TestCase):
         self.assertNotIn("get_nets -segments", body)
         self.assertNotIn("group_path", body)
         self.assertNotIn("report_timing -group", body)
+
+    def test_tcl_timing_path_fields_emit_setup_clock_skew_from_path_properties(self) -> None:
+        body = _timing_path_fields_proc_body()
+
+        self.assertIn("STARTPOINT_CLOCK_DELAY", body)
+        self.assertIn("ENDPOINT_CLOCK_DELAY", body)
+        self.assertIn("CLOCK_PESSIMISM", body)
+        self.assertIn("setup_clock_skew_ns", body)
+        self.assertIn(
+            "double($endpoint_clock_delay_ns) - double($startpoint_clock_delay_ns) + double($clock_pessimism_ns)",
+            body,
+        )
+        self.assertNotIn("report_timing", body)
+        self.assertNotIn("get_timing_paths", body)
 
 
 class _FailIfRunTclSession:
@@ -185,7 +238,15 @@ def _summary_record() -> str:
     )
 
 
-def _path_record(rank: int, slack: float, endpoint: str) -> str:
+def _path_record(
+    rank: int,
+    slack: float,
+    endpoint: str,
+    *,
+    include_setup_clock_skew: bool = True,
+) -> str:
+    setup_clock_skew = "setup_clock_skew_ns=0.050000 " if rank == 1 else "setup_clock_skew_ns=-0.025000 "
+    optional_skew = setup_clock_skew if include_setup_clock_skew else ""
     return (
         "FPL26_FEATURE_TIMING_PATH "
         f"schema_version=1 path_rank={rank} path_id=seed_{rank} "
@@ -193,6 +254,7 @@ def _path_record(rank: int, slack: float, endpoint: str) -> str:
         "datapath_delay_ns=2.000000 net_delay_ns=1.000000 "
         "logic_delay_ns=1.000000 net_delay_percent=50.000000 "
         "logic_delay_percent=50.000000 logic_levels=3 "
+        f"{optional_skew}"
         "original_vivado_clock_group=clk_fpl26contest "
         "timing_startpoint_pin=top/src_reg/C "
         f"timing_endpoint_pin={endpoint} ordered_pins=top/src_reg/C|{endpoint}"
@@ -204,6 +266,15 @@ def _timing_truth_proc_body() -> str:
     helper = root / "tcl" / "feature_extraction.tcl"
     text = helper.read_text(encoding="utf-8")
     start = text.index("proc fpl26_export_timing_truth_snapshot")
+    end = text.index("\nproc ", start + 1)
+    return text[start:end]
+
+
+def _timing_path_fields_proc_body() -> str:
+    root = Path(__file__).resolve().parents[2]
+    helper = root / "tcl" / "feature_extraction.tcl"
+    text = helper.read_text(encoding="utf-8")
+    start = text.index("proc fpl26_feature_timing_truth_path_fields")
     end = text.index("\nproc ", start + 1)
     return text[start:end]
 

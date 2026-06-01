@@ -7,6 +7,7 @@ import subprocess
 import sys
 import time
 import traceback
+from contextlib import nullcontext
 from dataclasses import dataclass, replace
 from datetime import datetime, timezone
 from pathlib import Path
@@ -850,9 +851,20 @@ def run_one_scenario(
             and not boundary_request_trace
             and result is not None
         ):
-            if _requests_route_pressure_features(scenario_spec.requests):
-                with rw_factory() as boundary_rw:
-                    boundary_rw.reload_from(paths.official_output)
+            needs_route_pressure = _requests_route_pressure_features(
+                scenario_spec.requests
+            )
+            needs_group_hold = _requests_group_features(scenario_spec.requests)
+            boundary_rw_context = rw_factory() if needs_route_pressure else nullcontext(None)
+            boundary_vivado_context = (
+                vivado_factory() if needs_group_hold else nullcontext(None)
+            )
+            with boundary_vivado_context as boundary_vivado:
+                if boundary_vivado is not None:
+                    boundary_vivado.open_checkpoint(paths.official_output)
+                with boundary_rw_context as boundary_rw:
+                    if boundary_rw is not None:
+                        boundary_rw.reload_from(paths.official_output)
                     boundary_request_trace = execute_feature_boundary_requests_from_result(
                         requests=scenario_spec.requests,
                         result=result,
@@ -860,19 +872,11 @@ def run_one_scenario(
                         benchmark_id=benchmark_id,
                         scenario_id=scenario,
                         target_clock=active_config.contest_clock,
+                        vivado_session=boundary_vivado,
                         rw_worker=boundary_rw,
                         checkpoint_identity=final_identity.to_dict(),
+                        timeline=timeline,
                     )
-            else:
-                boundary_request_trace = execute_feature_boundary_requests_from_result(
-                    requests=scenario_spec.requests,
-                    result=result,
-                    action_registry=action_registry,
-                    benchmark_id=benchmark_id,
-                    scenario_id=scenario,
-                    target_clock=active_config.contest_clock,
-                    checkpoint_identity=final_identity.to_dict(),
-                )
             timeline.event(
                 "planner_boundary.feature_requests",
                 details={
@@ -1528,6 +1532,20 @@ def _requests_route_pressure_features(requests: Sequence[Mapping[str, Any]]) -> 
     for request in requests:
         kind = request.get("kind", request.get("type"))
         if kind == "get_route_pressure_features":
+            return True
+    return False
+
+
+def _requests_group_features(requests: Sequence[Mapping[str, Any]]) -> bool:
+    group_feature_kinds = {
+        "get_most_critical_group",
+        "get_most_critical_group_features",
+        "get_group_features",
+        "get_path_group_features",
+    }
+    for request in requests:
+        kind = request.get("kind", request.get("type"))
+        if kind in group_feature_kinds:
             return True
     return False
 

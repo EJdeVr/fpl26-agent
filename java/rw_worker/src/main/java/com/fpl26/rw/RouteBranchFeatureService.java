@@ -168,6 +168,86 @@ final class RouteBranchFeatureService {
             );
             return result;
         }
+    WorstPathRouteResult computeWorstPathRoute(
+            Design design,
+            DcpAnalysisCache analysisCache,
+            GroupMapping group,
+            SeedPathInput seedPath,
+            EnrichmentOptions options
+        ) {
+            WorstPathRouteResult result = new WorstPathRouteResult(
+                seedPath.pathId,
+                seedPath.pathRank
+            );
+            Map<BranchKey, BranchAccumulator> branchesByKey = new LinkedHashMap<>();
+            for (RouteBranchObservation observation : group.input.routeBranchObservations) {
+                if (observation.pathRank != seedPath.pathRank) {
+                    continue;
+                }
+                result.branchObservationCount++;
+                BranchKey key = new BranchKey(
+                    observation.netName,
+                    observation.sourcePinName,
+                    observation.sinkPinName
+                );
+                BranchAccumulator accumulator = branchesByKey.get(key);
+                if (accumulator == null) {
+                    accumulator = new BranchAccumulator(key);
+                    branchesByKey.put(key, accumulator);
+                }
+                accumulator.appearsInPathCount++;
+                accumulator.representativePathRank = Math.min(
+                    accumulator.representativePathRank,
+                    observation.pathRank
+                );
+                accumulator.representativeNetIndex = Math.min(
+                    accumulator.representativeNetIndex,
+                    observation.netIndex
+                );
+            }
+            if (result.branchObservationCount == 0) {
+                throw new IllegalArgumentException(
+                    group.input.candidateGroupId
+                        + " has no route branch observations for selected seed path rank "
+                        + seedPath.pathRank
+                );
+            }
+            Set<String> uniqueRoutePips = new LinkedHashSet<>();
+            Set<String> uniqueRouteTiles = new LinkedHashSet<>();
+            double maxDetourRatio = 1.0;
+            for (BranchAccumulator branch : branchesByKey.values()) {
+                RouteBranchComputation computation = computeRouteBranchEvidence(
+                    design,
+                    analysisCache,
+                    group,
+                    branch,
+                    options.maxNetPipsForBranchGeometry,
+                    options.maxBranchWalkPips
+                );
+                if (computation.evidence != null) {
+                    RouteBranchEvidence evidence = computation.evidence;
+                    result.resolvedBranchCount++;
+                    uniqueRoutePips.addAll(evidence.routePipKeys);
+                    uniqueRouteTiles.addAll(evidence.routeTileKeys);
+                    result.routedLengthTiles += evidence.routedLengthTiles;
+                    maxDetourRatio = Math.max(maxDetourRatio, evidence.detourRatio);
+                    result.maxBranchFanout = Math.max(result.maxBranchFanout, evidence.fanout);
+                } else if (computation.diagnostic != null) {
+                    result.diagnostics.add(computation.diagnostic);
+                }
+            }
+            if (result.resolvedBranchCount == 0) {
+                throw new IllegalArgumentException(
+                    group.input.candidateGroupId
+                        + " could not resolve any worst-path route branches for seed path "
+                        + seedPath.pathId
+                );
+            }
+            result.routePipCount = uniqueRoutePips.size();
+            result.routeTileCount = uniqueRouteTiles.size();
+            result.detourRatio = maxDetourRatio;
+            return result;
+        }
     private static int countRouteGeometryFallbacks(
             List<RouteBranchGeometryFallback> fallbacks,
             String status

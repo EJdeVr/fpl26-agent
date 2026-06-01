@@ -32,6 +32,7 @@ _TIMING_FIELDS = (
     "logic_delay_percent",
     "logic_levels",
     "setup_clock_skew_ns",
+    "hold_slack_min_ns",
 )
 
 _SELECTOR_CAP_AFFECTED_TIMING_FIELDS = (

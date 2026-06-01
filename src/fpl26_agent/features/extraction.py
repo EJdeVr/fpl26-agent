@@ -1113,6 +1113,12 @@ def _build_production_candidate_snapshot(
                 rapidwright_enrichment_report=rapidwright_enrichment_report,
             ),
             "geometry": _copy_json_like(enrichment_group.get("geometry", {})),
+            "worst_path_geometry": _copy_json_like(
+                enrichment_group.get("worst_path_geometry", {})
+            ),
+            "worst_path_routing": _copy_json_like(
+                enrichment_group.get("worst_path_routing", {})
+            ),
             "route_branches": _copy_json_like(
                 enrichment_group.get("route_branches", [])
             ),
@@ -2446,11 +2452,34 @@ def _validate_final_candidate_group_shape(
     prefix = f"candidate_path_groups[{index}]"
     for field_name in (
         "geometry",
+        "worst_path_geometry",
+        "worst_path_routing",
         "fanout",
         "congestion_and_pressure_overlap",
     ):
         if not isinstance(group.get(field_name), Mapping):
             raise FeatureEvidenceExtractionError(f"{prefix}.{field_name} missing")
+    worst_path_routing = group.get("worst_path_routing")
+    assert isinstance(worst_path_routing, Mapping)
+    _non_empty_string(
+        worst_path_routing.get("seed_path_id"),
+        f"{prefix}.worst_path_routing.seed_path_id",
+    )
+    _validate_non_negative_int_fields(
+        worst_path_routing,
+        prefix=f"{prefix}.worst_path_routing",
+        fields=(
+            "path_rank",
+            "route_pip_count",
+            "route_tile_count",
+            "routed_length_tiles",
+            "max_branch_fanout",
+        ),
+    )
+    if worst_path_routing["path_rank"] <= 0:
+        raise FeatureEvidenceExtractionError(
+            f"{prefix}.worst_path_routing.path_rank must be positive"
+        )
     route_branches = group.get("route_branches")
     if not isinstance(route_branches, Sequence) or isinstance(
         route_branches,

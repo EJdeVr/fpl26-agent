@@ -249,6 +249,8 @@ final class CandidateGroupInputParser {
             toSet,
             optionalStringArrayField(groupJson, "covered_seed_path_ids"),
             JsonSupport.optionalArrayField(groupJson, "covered_seed_paths"),
+            JsonSupport.optionalStringField(groupJson, "seed_path_id"),
+            parseSeedPathInputs(groupJson),
             JsonSupport.optionalObjectField(groupJson, "match_anchor"),
             JsonSupport.optionalObjectField(groupJson, "emit_through"),
             JsonSupport.optionalStringField(groupJson, "group_path_command"),
@@ -317,6 +319,33 @@ final class CandidateGroupInputParser {
             );
         }
         return observations;
+    }
+
+    private static List<SeedPathInput> parseSeedPathInputs(String groupJson) {
+        String seedPathsArray = JsonSupport.optionalArrayField(groupJson, "covered_seed_paths");
+        List<SeedPathInput> seedPaths = new ArrayList<>();
+        if (seedPathsArray.isEmpty()) {
+            return seedPaths;
+        }
+        Set<String> seenPathIds = new HashSet<>();
+        for (String seedPathJson : JsonSupport.objectArrayItems(seedPathsArray)) {
+            SeedPathInput seedPath = new SeedPathInput(
+                JsonSupport.requiredStringField(seedPathJson, "path_id"),
+                JsonSupport.requiredStrictIntField(seedPathJson, "path_rank"),
+                JsonSupport.stringArrayField(seedPathJson, "ordered_pins"),
+                JsonSupport.requiredStringField(seedPathJson, "timing_startpoint_pin"),
+                JsonSupport.requiredStringField(seedPathJson, "timing_endpoint_pin"),
+                JsonSupport.optionalStringField(seedPathJson, "first_data_source_pin"),
+                JsonSupport.optionalStringField(seedPathJson, "capture_data_pin")
+            );
+            if (!seenPathIds.add(seedPath.pathId)) {
+                throw new IllegalArgumentException(
+                    "Duplicate covered_seed_paths.path_id: " + seedPath.pathId
+                );
+            }
+            seedPaths.add(seedPath);
+        }
+        return seedPaths;
     }
 
 }

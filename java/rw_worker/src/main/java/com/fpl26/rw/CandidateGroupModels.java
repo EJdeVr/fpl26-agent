@@ -111,20 +111,26 @@ final class CandidateGroupResult {
 
 final class CandidateGroupEnrichmentResult {
     final java.util.List<GeometryResult> geometries;
+    final java.util.List<GeometryResult> worstPathGeometries;
     final java.util.List<RouteBranchResult> routeBranchResults;
+    final java.util.List<WorstPathRouteResult> worstPathRouteResults;
     final java.util.List<FanoutResult> fanoutResults;
     final java.util.List<OverlapResult> overlapResults;
     final DcpAnalysisCache.CacheMetrics analysisCacheMetrics;
 
     CandidateGroupEnrichmentResult(
         java.util.List<GeometryResult> geometries,
+        java.util.List<GeometryResult> worstPathGeometries,
         java.util.List<RouteBranchResult> routeBranchResults,
+        java.util.List<WorstPathRouteResult> worstPathRouteResults,
         java.util.List<FanoutResult> fanoutResults,
         java.util.List<OverlapResult> overlapResults,
         DcpAnalysisCache.CacheMetrics analysisCacheMetrics
     ) {
         this.geometries = geometries;
+        this.worstPathGeometries = worstPathGeometries;
         this.routeBranchResults = routeBranchResults;
+        this.worstPathRouteResults = worstPathRouteResults;
         this.fanoutResults = fanoutResults;
         this.overlapResults = overlapResults;
         this.analysisCacheMetrics = analysisCacheMetrics;
@@ -190,6 +196,8 @@ final class GroupInput {
     final List<String> toSet;
     final List<String> coveredSeedPathIds;
     final String coveredSeedPathsJson;
+    final String seedPathId;
+    final List<SeedPathInput> coveredSeedPaths;
     final String matchAnchorJson;
     final String emitThroughJson;
     final String groupPathCommand;
@@ -213,6 +221,8 @@ final class GroupInput {
         List<String> toSet,
         List<String> coveredSeedPathIds,
         String coveredSeedPathsJson,
+        String seedPathId,
+        List<SeedPathInput> coveredSeedPaths,
         String matchAnchorJson,
         String emitThroughJson,
         String groupPathCommand,
@@ -235,6 +245,8 @@ final class GroupInput {
         this.toSet = toSet;
         this.coveredSeedPathIds = coveredSeedPathIds;
         this.coveredSeedPathsJson = coveredSeedPathsJson;
+        this.seedPathId = seedPathId;
+        this.coveredSeedPaths = coveredSeedPaths;
         this.matchAnchorJson = matchAnchorJson;
         this.emitThroughJson = emitThroughJson;
         this.groupPathCommand = groupPathCommand;
@@ -248,6 +260,55 @@ final class GroupInput {
         this.representativePathCount = representativePathCount;
         this.vivadoPathEvidenceLimitsJson = vivadoPathEvidenceLimitsJson;
         this.mappingPayloadLimitsJson = mappingPayloadLimitsJson;
+    }
+}
+
+final class SeedPathInput {
+    final String pathId;
+    final int pathRank;
+    final List<String> orderedPins;
+    final String timingStartpointPin;
+    final String timingEndpointPin;
+    final String firstDataSourcePin;
+    final String captureDataPin;
+
+    SeedPathInput(
+        String pathId,
+        int pathRank,
+        List<String> orderedPins,
+        String timingStartpointPin,
+        String timingEndpointPin,
+        String firstDataSourcePin,
+        String captureDataPin
+    ) {
+        if (pathRank < 1) {
+            throw new IllegalArgumentException("seed path_rank must be positive");
+        }
+        if (pathId == null || pathId.isBlank()) {
+            throw new IllegalArgumentException("seed path_id must be non-empty");
+        }
+        if (orderedPins == null || orderedPins.isEmpty()) {
+            throw new IllegalArgumentException("seed ordered_pins must be non-empty");
+        }
+        if (timingStartpointPin == null || timingStartpointPin.isBlank()) {
+            throw new IllegalArgumentException("seed timing_startpoint_pin must be non-empty");
+        }
+        if (timingEndpointPin == null || timingEndpointPin.isBlank()) {
+            throw new IllegalArgumentException("seed timing_endpoint_pin must be non-empty");
+        }
+        this.pathId = pathId;
+        this.pathRank = pathRank;
+        this.orderedPins = orderedPins;
+        this.timingStartpointPin = timingStartpointPin;
+        this.timingEndpointPin = timingEndpointPin;
+        this.firstDataSourcePin =
+            firstDataSourcePin == null || firstDataSourcePin.isBlank()
+                ? timingStartpointPin
+                : firstDataSourcePin;
+        this.captureDataPin =
+            captureDataPin == null || captureDataPin.isBlank()
+                ? timingEndpointPin
+                : captureDataPin;
     }
 }
 
@@ -842,6 +903,24 @@ final class RoutePressureSummary {
             copy.include(bbox.xmax, bbox.ymax);
         }
         return copy;
+    }
+}
+
+final class WorstPathRouteResult {
+    final String seedPathId;
+    final int pathRank;
+    int branchObservationCount;
+    int resolvedBranchCount;
+    int routePipCount;
+    int routeTileCount;
+    int routedLengthTiles;
+    double detourRatio = 1.0;
+    int maxBranchFanout;
+    final List<RouteBranchDiagnostic> diagnostics = new ArrayList<>();
+
+    WorstPathRouteResult(String seedPathId, int pathRank) {
+        this.seedPathId = seedPathId;
+        this.pathRank = pathRank;
     }
 }
 

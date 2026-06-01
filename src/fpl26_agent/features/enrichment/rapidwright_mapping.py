@@ -377,6 +377,8 @@ def build_path_group_predicate_cross_group_snapshot(
         if isinstance(enrichment_group, Mapping):
             for field_name in (
                 "geometry",
+                "worst_path_geometry",
+                "worst_path_routing",
                 "route_branches",
                 "route_branch_summary",
                 "fanout",
@@ -727,6 +729,26 @@ def validate_rapidwright_enrichment_report(
                 f"enrichment candidate_groups[{index}].geometry must be an object"
             )
         _validate_geometry_block(geometry, f"candidate_groups[{index}].geometry")
+        worst_path_geometry = report_group.get("worst_path_geometry")
+        if not isinstance(worst_path_geometry, Mapping):
+            raise RapidWrightMappingError(
+                "enrichment "
+                f"candidate_groups[{index}].worst_path_geometry must be an object"
+            )
+        _validate_worst_path_geometry_block(
+            worst_path_geometry,
+            f"candidate_groups[{index}].worst_path_geometry",
+        )
+        worst_path_routing = report_group.get("worst_path_routing")
+        if not isinstance(worst_path_routing, Mapping):
+            raise RapidWrightMappingError(
+                "enrichment "
+                f"candidate_groups[{index}].worst_path_routing must be an object"
+            )
+        _validate_worst_path_routing_block(
+            worst_path_routing,
+            f"candidate_groups[{index}].worst_path_routing",
+        )
         route_branches = report_group.get("route_branches")
         if not isinstance(route_branches, Sequence) or isinstance(
             route_branches,
@@ -939,6 +961,16 @@ def apply_rapidwright_enrichment_to_snapshot(
         for group in enrichment_groups
         if isinstance(group, Mapping)
     }
+    worst_path_geometry_by_group_id = {
+        group["candidate_group_id"]: group["worst_path_geometry"]
+        for group in enrichment_groups
+        if isinstance(group, Mapping)
+    }
+    worst_path_routing_by_group_id = {
+        group["candidate_group_id"]: group["worst_path_routing"]
+        for group in enrichment_groups
+        if isinstance(group, Mapping)
+    }
     route_branches_by_group_id = {
         group["candidate_group_id"]: group.get("route_branches", [])
         for group in enrichment_groups
@@ -987,6 +1019,14 @@ def apply_rapidwright_enrichment_to_snapshot(
             raise RapidWrightMappingError(
                 f"Missing RapidWright geometry for {candidate_group_id}"
             )
+        if candidate_group_id not in worst_path_geometry_by_group_id:
+            raise RapidWrightMappingError(
+                f"Missing RapidWright worst_path_geometry for {candidate_group_id}"
+            )
+        if candidate_group_id not in worst_path_routing_by_group_id:
+            raise RapidWrightMappingError(
+                f"Missing RapidWright worst_path_routing for {candidate_group_id}"
+            )
         if candidate_group_id not in fanout_by_group_id:
             raise RapidWrightMappingError(
                 f"Missing RapidWright fanout evidence for {candidate_group_id}"
@@ -1029,6 +1069,12 @@ def apply_rapidwright_enrichment_to_snapshot(
             for key, value in dict(group).items()
         }
         group_payload["geometry"] = _copy_json_like(geometry_by_group_id[candidate_group_id])
+        group_payload["worst_path_geometry"] = _copy_json_like(
+            worst_path_geometry_by_group_id[candidate_group_id]
+        )
+        group_payload["worst_path_routing"] = _copy_json_like(
+            worst_path_routing_by_group_id[candidate_group_id]
+        )
         group_payload["route_branches"] = _copy_json_like(
             route_branches_by_group_id[candidate_group_id]
         )
@@ -1704,6 +1750,111 @@ def _validate_geometry_block(geometry: Mapping[str, Any], field: str) -> None:
         if abs(total - 1.0) > 0.000001:
             raise RapidWrightMappingError(
                 f"{field}.hard_block_endpoint_mix fractions must sum to 1.0"
+            )
+
+
+def _validate_worst_path_geometry_block(
+    geometry: Mapping[str, Any],
+    field: str,
+) -> None:
+    if geometry.get("source") != RAPIDWRIGHT_MAPPING_REPORT_SOURCE:
+        raise RapidWrightMappingError(f"{field}.source mismatch")
+    forbidden_group_only_fields = {
+        "capture_endpoint_pin_count",
+        "cell_bbox_tiles",
+        "hard_block_endpoint_mix",
+        "clock_region_span",
+        "clb_site_headroom_in_expanded_bbox",
+        "clb_site_headroom_details",
+    }
+    for key in forbidden_group_only_fields:
+        if key in geometry:
+            raise RapidWrightMappingError(
+                f"{field} must not include group-only field {key!r}"
+            )
+    for key in (
+        "launch_data_pin_xy",
+        "capture_data_pin_centroid_xy",
+        "interior_logic_centroid_xy",
+        "endpoint_midpoint_xy",
+    ):
+        _validate_required_coordinate(geometry.get(key), f"{field}.{key}")
+    _finite_non_negative_number(
+        geometry.get("source_to_capture_centroid_distance_tiles"),
+        f"{field}.source_to_capture_centroid_distance_tiles",
+    )
+    _finite_non_negative_number(
+        geometry.get("capture_data_pin_spread_tiles"),
+        f"{field}.capture_data_pin_spread_tiles",
+    )
+    balance = geometry.get("logic_placement_balance")
+    if not isinstance(balance, Mapping):
+        raise RapidWrightMappingError(f"{field}.logic_placement_balance must be an object")
+    for key in (
+        "along_launch_to_capture_fraction",
+        "source_side_cell_fraction",
+        "sink_side_cell_fraction",
+    ):
+        value = _finite_number(balance.get(key), f"{field}.logic_placement_balance.{key}")
+        if value < 0.0 or value > 1.0:
+            raise RapidWrightMappingError(
+                f"{field}.logic_placement_balance.{key} must be in [0, 1]"
+            )
+    _finite_non_negative_number(
+        balance.get("perpendicular_offset_tiles"),
+        f"{field}.logic_placement_balance.perpendicular_offset_tiles",
+    )
+
+
+def _validate_worst_path_routing_block(
+    routing: Mapping[str, Any],
+    field: str,
+) -> None:
+    if routing.get("source") != RAPIDWRIGHT_MAPPING_REPORT_SOURCE:
+        raise RapidWrightMappingError(f"{field}.source mismatch")
+    _non_empty_string(routing.get("seed_path_id"), f"{field}.seed_path_id")
+    path_rank = _non_negative_int(routing.get("path_rank"), f"{field}.path_rank")
+    if path_rank <= 0:
+        raise RapidWrightMappingError(f"{field}.path_rank must be positive")
+    for key in (
+        "route_pip_count",
+        "route_tile_count",
+        "routed_length_tiles",
+        "max_branch_fanout",
+    ):
+        _non_negative_int(routing.get(key), f"{field}.{key}")
+    for key in ("branch_observation_count", "resolved_branch_count"):
+        if key in routing:
+            count = _non_negative_int(routing.get(key), f"{field}.{key}")
+            if key == "resolved_branch_count" and count <= 0:
+                raise RapidWrightMappingError(
+                    f"{field}.resolved_branch_count must be positive"
+                )
+    detour_ratio = _finite_number(routing.get("detour_ratio"), f"{field}.detour_ratio")
+    if detour_ratio < 1.0:
+        raise RapidWrightMappingError(f"{field}.detour_ratio must be >= 1.0")
+    diagnostics = routing.get("diagnostics", [])
+    if not isinstance(diagnostics, Sequence) or isinstance(
+        diagnostics,
+        (str, bytes, bytearray),
+    ):
+        raise RapidWrightMappingError(f"{field}.diagnostics must be a list")
+    for index, diagnostic in enumerate(diagnostics):
+        if not isinstance(diagnostic, Mapping):
+            raise RapidWrightMappingError(
+                f"{field}.diagnostics[{index}] must be an object"
+            )
+        _validate_route_branch_diagnostic(
+            diagnostic,
+            f"{field}.diagnostics[{index}]",
+        )
+    for forbidden_key in (
+        "worst_path_route_pip_set_source",
+        "total_worst_path_route_pips_considered",
+    ):
+        if forbidden_key in routing:
+            raise RapidWrightMappingError(
+                f"{field} must not include congestion-overlap field {forbidden_key!r}"
             )
 
 
@@ -2503,6 +2654,15 @@ def _validate_coordinate_or_unavailable(value: Any, field: str) -> None:
     _finite_number(value[1], f"{field}[1]")
 
 
+def _validate_required_coordinate(value: Any, field: str) -> None:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        raise RapidWrightMappingError(f"{field} must be an [x, y] pair")
+    if len(value) != 2:
+        raise RapidWrightMappingError(f"{field} must contain two coordinates")
+    _finite_number(value[0], f"{field}[0]")
+    _finite_number(value[1], f"{field}[1]")
+
+
 def _validate_number_or_unavailable(
     value: Any,
     field: str,
@@ -2518,6 +2678,13 @@ def _validate_number_or_unavailable(
         raise RapidWrightMappingError(f"{field} must be >= {minimum}")
     if maximum is not None and number > maximum:
         raise RapidWrightMappingError(f"{field} must be <= {maximum}")
+
+
+def _finite_non_negative_number(value: Any, field: str) -> float:
+    number = _finite_number(value, field)
+    if number < 0.0:
+        raise RapidWrightMappingError(f"{field} must be >= 0.0")
+    return number
 
 
 def _validate_unavailable_object(value: Any, field: str) -> None:

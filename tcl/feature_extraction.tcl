@@ -313,6 +313,9 @@ proc fpl26_feature_timing_truth_path_fields {
     set net_delay_ns [fpl26_feature_required_numeric_path_property $path DATAPATH_NET_DELAY]
     set logic_delay_ns [fpl26_feature_required_numeric_path_property $path DATAPATH_LOGIC_DELAY]
     set logic_levels [fpl26_feature_required_integer_path_property $path LOGIC_LEVELS]
+    set startpoint_clock_delay_ns [fpl26_feature_required_numeric_path_property $path STARTPOINT_CLOCK_DELAY]
+    set endpoint_clock_delay_ns [fpl26_feature_required_numeric_path_property $path ENDPOINT_CLOCK_DELAY]
+    set clock_pessimism_ns [fpl26_feature_required_numeric_path_property $path CLOCK_PESSIMISM]
     set group [fpl26_feature_required_path_property $path GROUP]
     set startpoint_pin [fpl26_feature_required_object_name_property $path STARTPOINT_PIN]
     set endpoint_pin [fpl26_feature_required_object_name_property $path ENDPOINT_PIN]
@@ -327,6 +330,7 @@ proc fpl26_feature_timing_truth_path_fields {
     }
     set net_delay_percent [expr {100.0 * double($net_delay_ns) / double($datapath_delay_ns)}]
     set logic_delay_percent [expr {100.0 * double($logic_delay_ns) / double($datapath_delay_ns)}]
+    set setup_clock_skew_ns [expr {double($endpoint_clock_delay_ns) - double($startpoint_clock_delay_ns) + double($clock_pessimism_ns)}]
     set emitted_pins [fpl26_feature_limited_list $pins $max_ordered_pins]
     return [list \
         schema_version 1 \
@@ -340,6 +344,7 @@ proc fpl26_feature_timing_truth_path_fields {
         net_delay_percent [format %.6f $net_delay_percent] \
         logic_delay_percent [format %.6f $logic_delay_percent] \
         logic_levels $logic_levels \
+        setup_clock_skew_ns [format %.6f $setup_clock_skew_ns] \
         original_vivado_clock_group $group \
         timing_startpoint_pin [fpl26_feature_escape_name $startpoint_pin] \
         timing_endpoint_pin [fpl26_feature_escape_name $endpoint_pin] \

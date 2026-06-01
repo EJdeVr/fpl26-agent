@@ -38,6 +38,7 @@ def candidate_group(**overrides: Any) -> dict[str, Any]:
         "path_rank": 1,
         "slack": -0.1,
         "slack_ns": -0.1,
+        "setup_clock_skew_ns": 0.0,
         "startpoint": "top/src_reg/C",
         "endpoint": "top/dst_reg/D",
         "timing_startpoint_pin": "top/src_reg/C",
@@ -129,6 +130,7 @@ def candidate_group(**overrides: Any) -> dict[str, Any]:
             "logic_delay_percent": {"median": 17.1, "max": 17.1},
             "logic_levels": {"median": 4, "max": 4},
             "setup_clock_skew_ns": {"median": 0.0, "max_abs": 0.0},
+            "hold_slack_min_ns": 0.08,
         },
         "evidence_limits": {
             "source": "Vivado timing path export",
@@ -331,6 +333,34 @@ def candidate_group(**overrides: Any) -> dict[str, Any]:
             "notes": [],
         },
         "geometry": {},
+        "worst_path_geometry": {
+            "source": "RapidWright routed DCP",
+            "launch_data_pin_xy": [10.0, 20.0],
+            "capture_data_pin_centroid_xy": [14.0, 25.0],
+            "interior_logic_centroid_xy": [12.0, 22.0],
+            "endpoint_midpoint_xy": [12.0, 22.5],
+            "source_to_capture_centroid_distance_tiles": 9.0,
+            "capture_data_pin_spread_tiles": 0.0,
+            "logic_placement_balance": {
+                "along_launch_to_capture_fraction": 0.5,
+                "perpendicular_offset_tiles": 0.5,
+                "source_side_cell_fraction": 0.5,
+                "sink_side_cell_fraction": 0.5,
+            },
+        },
+        "worst_path_routing": {
+            "source": "RapidWright routed DCP",
+            "seed_path_id": "seed_path_0001",
+            "path_rank": 1,
+            "branch_observation_count": 1,
+            "resolved_branch_count": 1,
+            "route_pip_count": 3,
+            "route_tile_count": 2,
+            "routed_length_tiles": 4,
+            "detour_ratio": 1.25,
+            "max_branch_fanout": 1,
+            "diagnostics": [],
+        },
         "route_branch_summary": {
             "definition": (
                 "Unique candidate timing branches keyed by net, source pin, and sink pin."
@@ -470,7 +500,12 @@ def global_context(previous_attempts: list[dict[str, Any]] | None = None) -> dic
             "logic_levels": {"min": 4, "median": 4, "max": 4},
             "net_delay_percent": {"median": 82.9, "p90": 82.9},
             "logic_delay_percent": {"median": 17.1, "p90": 17.1},
-            "clock_skew_ns": {"min": 0.0, "median": 0.0, "max": 0.0},
+            "clock_skew_ns": {
+                "min": 0.0,
+                "median": 0.0,
+                "max": 0.0,
+                "sample_path_count": 1,
+            },
         },
         "global_fanout_context": {
             "source": "RapidWright netlist/connectivity",

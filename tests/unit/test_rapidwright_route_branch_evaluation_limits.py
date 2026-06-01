@@ -66,6 +66,58 @@ class RapidWrightRouteBranchEvaluationLimitTests(unittest.TestCase):
         )
         self.assertIn("route_geometry_limits", limits)
         self.assertFalse(limits["rapidwright_route_geometry_limited"])
+        self.assertEqual(
+            group["worst_path_geometry"],
+            report["candidate_groups"][0]["worst_path_geometry"],
+        )
+        self.assertEqual(
+            group["worst_path_routing"],
+            report["candidate_groups"][0]["worst_path_routing"],
+        )
+
+    def test_enrichment_validator_requires_worst_path_blocks(self) -> None:
+        snapshot = candidate_path_group_snapshot()
+        report = _enrichment_report(snapshot)
+        del report["candidate_groups"][0]["worst_path_geometry"]
+
+        with self.assertRaisesRegex(RapidWrightMappingError, "worst_path_geometry"):
+            validate_rapidwright_enrichment_report(
+                report,
+                checkpoint=_checkpoint(),
+                candidate_path_group_snapshot=snapshot,
+            )
+
+    def test_worst_path_geometry_rejects_group_aggregate_fields(self) -> None:
+        snapshot = candidate_path_group_snapshot()
+        report = _enrichment_report(snapshot)
+        report["candidate_groups"][0]["worst_path_geometry"]["cell_bbox_tiles"] = {
+            "xmin": 0,
+            "xmax": 0,
+            "ymin": 0,
+            "ymax": 0,
+            "area_tiles2": 1,
+        }
+
+        with self.assertRaisesRegex(RapidWrightMappingError, "group-only"):
+            validate_rapidwright_enrichment_report(
+                report,
+                checkpoint=_checkpoint(),
+                candidate_path_group_snapshot=snapshot,
+            )
+
+    def test_worst_path_routing_rejects_congestion_overlap_source_fields(self) -> None:
+        snapshot = candidate_path_group_snapshot()
+        report = _enrichment_report(snapshot)
+        report["candidate_groups"][0]["worst_path_routing"][
+            "worst_path_route_pip_set_source"
+        ] = "lowest_representative_path_rank_from_emitted_route_branches"
+
+        with self.assertRaisesRegex(RapidWrightMappingError, "congestion-overlap"):
+            validate_rapidwright_enrichment_report(
+                report,
+                checkpoint=_checkpoint(),
+                candidate_path_group_snapshot=snapshot,
+            )
 
 
 def _checkpoint() -> dict[str, object]:
@@ -202,6 +254,8 @@ def _enrichment_report(snapshot: dict) -> dict[str, object]:
                 "generated_vivado_path_group_name": group_id,
                 "mapping": mapping_group,
                 "geometry": _geometry(),
+                "worst_path_geometry": _worst_path_geometry(),
+                "worst_path_routing": _worst_path_routing(group_id),
                 "route_branches": [],
                 "route_branch_details": [],
                 "route_branch_geometry_fallbacks": [],
@@ -378,6 +432,40 @@ def _geometry() -> dict[str, object]:
             "uram": 0.0,
             "classified_endpoint_count": 0,
         },
+    }
+
+
+def _worst_path_geometry() -> dict[str, object]:
+    return {
+        "source": RAPIDWRIGHT_MAPPING_REPORT_SOURCE,
+        "launch_data_pin_xy": [10.0, 20.0],
+        "capture_data_pin_centroid_xy": [16.0, 24.0],
+        "interior_logic_centroid_xy": [13.0, 22.0],
+        "endpoint_midpoint_xy": [13.0, 22.0],
+        "source_to_capture_centroid_distance_tiles": 10.0,
+        "capture_data_pin_spread_tiles": 0.0,
+        "logic_placement_balance": {
+            "along_launch_to_capture_fraction": 0.5,
+            "perpendicular_offset_tiles": 0.0,
+            "source_side_cell_fraction": 0.5,
+            "sink_side_cell_fraction": 0.5,
+        },
+    }
+
+
+def _worst_path_routing(group_id: str) -> dict[str, object]:
+    return {
+        "source": RAPIDWRIGHT_MAPPING_REPORT_SOURCE,
+        "seed_path_id": "seed_path_0001",
+        "path_rank": 1,
+        "branch_observation_count": 1,
+        "resolved_branch_count": 1,
+        "route_pip_count": 3,
+        "route_tile_count": 2,
+        "routed_length_tiles": 4,
+        "detour_ratio": 1.25,
+        "max_branch_fanout": 1,
+        "diagnostics": [],
     }
 
 

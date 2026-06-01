@@ -116,6 +116,51 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("rapidwright_path_group_branch_extraction_v1", branch_extraction_source)
         self.assertNotIn("CandidateGroupEnrichmentEngine", branch_extraction_source)
 
+    def test_candidate_group_enrichment_emits_authoritative_worst_seed_path_blocks(self) -> None:
+        parser_source = java_source("CandidateGroupInputParser.java")
+        models_source = java_source("CandidateGroupModels.java")
+        engine_source = java_source("CandidateGroupEnrichmentEngine.java")
+        geometry_source = java_source("PlacementGeometryService.java")
+        route_source = java_source("RouteBranchFeatureService.java")
+        branch_geometry_source = java_source("BranchGeometryService.java")
+        writer_source = java_source("CandidateGroupJsonWriter.java")
+
+        self.assertIn("final class SeedPathInput", models_source)
+        self.assertIn("parseSeedPathInputs", parser_source)
+        self.assertIn('requiredStringField(seedPathJson, "path_id")', parser_source)
+        self.assertIn('requiredStrictIntField(seedPathJson, "path_rank")', parser_source)
+        self.assertIn('stringArrayField(seedPathJson, "ordered_pins")', parser_source)
+        self.assertIn("selectWorstSeedPath", engine_source)
+        self.assertIn("group.input.seedPathId", engine_source)
+        self.assertIn("seedPath.pathRank < best.pathRank", engine_source)
+
+        self.assertIn("computeForSeedPath", geometry_source)
+        self.assertIn("seedPath.orderedPins", geometry_source)
+        self.assertIn("resolveSeedCoordinate", geometry_source)
+        self.assertIn("resolveSeedPin", geometry_source)
+        self.assertIn("CandidateGroupMapper.coordinateFromTile(tile)", geometry_source)
+        self.assertIn("computeWorstPathRoute", route_source)
+        self.assertIn("observation.pathRank != seedPath.pathRank", route_source)
+        self.assertIn("computeRouteBranchEvidence", route_source)
+        self.assertIn("BRANCH_GEOMETRY_SERVICE.compute", route_source)
+        self.assertIn("routedBranchWalk", branch_geometry_source)
+
+        self.assertIn('"worst_path_geometry"', writer_source)
+        self.assertIn('"worst_path_routing"', writer_source)
+        worst_geometry_method = writer_source[
+            writer_source.index("private static void appendWorstPathGeometry")
+            : writer_source.index("private static void appendWorstPathRouting")
+        ]
+        worst_route_method = writer_source[
+            writer_source.index("private static void appendWorstPathRouting")
+            : writer_source.index("private static void appendWorstPathLogicBalance")
+        ]
+        self.assertNotIn("cell_bbox_tiles", worst_geometry_method)
+        self.assertNotIn("clock_region_span", worst_geometry_method)
+        self.assertNotIn("hard_block_endpoint_mix", worst_geometry_method)
+        self.assertNotIn("CongestionOverlapService", worst_route_method)
+        self.assertNotIn("worstPathRoutePipSetSource", worst_route_method)
+
     def test_full_design_route_pressure_is_standalone_worker_method(self) -> None:
         server_source = java_source("RwWorkerServer.java")
         service_source = java_source("RoutePressureFeatureService.java")

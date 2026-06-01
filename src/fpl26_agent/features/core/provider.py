@@ -21,6 +21,7 @@ from fpl26_agent.features.views.global_view import (
     LLM_GLOBAL_CONTEXT_SCHEMA_VERSION,
     build_global_feature_view,
 )
+from fpl26_agent.features.views.common import FeatureViewProjectionError
 from fpl26_agent.features.views.group_view import (
     GROUP_FEATURE_VIEW_SCHEMA_VERSION,
     build_group_feature_view,
@@ -52,6 +53,13 @@ from fpl26_agent.features.rapidwright_mapping import (
     RW_ROUTE_PRESSURE_WINDOW_HEIGHT_TILES_DEFAULT,
     RW_ROUTE_PRESSURE_WINDOW_WIDTH_TILES_DEFAULT,
 )
+from fpl26_agent.features.vivado_hold_risk import (
+    GROUP_HOLD_RISK_SCHEMA_VERSION,
+    GroupHoldRiskError,
+    GroupHoldRiskPredicate,
+    GroupHoldRiskResult,
+    query_group_hold_risk,
+)
 
 if TYPE_CHECKING:
     from fpl26_agent.features.extraction import (
@@ -66,6 +74,7 @@ ExtractionFunction = Callable[..., "FeatureEvidenceExtractionResult"]
 
 FULL_PRODUCTION_RESULT_STAGE = "full_production_result"
 FULL_PRODUCTION_RESULT_SCHEMA_VERSION = "feature_evidence_extraction_result_v1"
+GROUP_HOLD_RISK_STAGE = "group_hold_risk"
 
 
 class FeatureProviderCacheError(RuntimeError):
@@ -244,12 +253,18 @@ class FeatureProvider:
 
     def get_group_features(self, group_id: str) -> Mapping[str, Any]:
         result = self.get_full_production_result()
+        hold_risk = self._ensure_group_hold_risk(result, group_id)
+        snapshot = _snapshot_with_group_hold_slack(
+            result.feature_snapshot,
+            group_id=group_id,
+            hold_slack_min_ns=hold_risk.hold_slack_min_ns,
+        )
         return self._cached_view(
             stage="group_features",
             schema_version=GROUP_FEATURE_VIEW_SCHEMA_VERSION,
             config={"group_id": group_id},
-            dependency_values=(result.feature_snapshot.candidate_path_group_snapshot,),
-            compute=lambda: build_group_feature_view(result.feature_snapshot, group_id),
+            dependency_values=(snapshot.candidate_path_group_snapshot,),
+            compute=lambda: build_group_feature_view(snapshot, group_id),
         )
 
     def get_most_critical_group_features(self) -> Mapping[str, Any] | None:
@@ -272,6 +287,82 @@ class FeatureProvider:
             dependency_values=(result.feature_snapshot.candidate_path_group_snapshot,),
             compute=compute,
         )
+
+    def _ensure_group_hold_risk(
+        self,
+        result: "FeatureEvidenceExtractionResult",
+        group_id: str,
+    ) -> GroupHoldRiskResult:
+        predicate = _group_hold_risk_predicate(
+            result,
+            group_id=group_id,
+            target_clock=self.target_clock,
+        )
+
+        def compute() -> GroupHoldRiskResult:
+            return self._query_group_hold_risk(predicate)
+
+        if not self._design_cache_enabled():
+            return compute()
+        key = self._stage_key(
+            stage=GROUP_HOLD_RISK_STAGE,
+            schema_version=GROUP_HOLD_RISK_SCHEMA_VERSION,
+            config={
+                "candidate_group_id": predicate.candidate_group_id,
+                "target_clock": predicate.target_clock,
+                "predicate_digest": predicate.predicate_digest(),
+            },
+            dependency_fingerprints=(
+                stable_fingerprint(getattr(result, "timing_truth_snapshot", None)),
+            ),
+        )
+        assert self.cache is not None
+        hold_risk, access = self.cache.get_or_compute(key, compute)
+        self._cache_accesses.append(access)
+        if not isinstance(hold_risk, GroupHoldRiskResult):
+            raise FeatureProviderCacheError("cached group hold-risk value is malformed")
+        return hold_risk
+
+    def _query_group_hold_risk(
+        self,
+        predicate: GroupHoldRiskPredicate,
+    ) -> GroupHoldRiskResult:
+        def query() -> GroupHoldRiskResult:
+            return query_group_hold_risk(
+                self.vivado_session,
+                predicate,
+                queried_at_iteration=self.iteration,
+            )
+
+        timeline = self.timeline
+        timed = getattr(timeline, "timed", None)
+        if callable(timed):
+            return timed(
+                "vivado.group_hold_risk",
+                query,
+                details={
+                    "candidate_group_id": predicate.candidate_group_id,
+                    "generated_vivado_path_group_name": (
+                        predicate.generated_vivado_path_group_name
+                    ),
+                    "query_mode": "finalized_generated_group_predicate",
+                    "query_shape": (
+                        "get_timing_paths -hold -from <from_set> "
+                        + (
+                            "-through <emit_through> "
+                            if predicate.emit_through is not None
+                            else ""
+                        )
+                        + "-to <to_set> -max_paths 1 -nworst 1 "
+                        "-sort_by slack -no_report_unconstrained"
+                    ),
+                    "predicate_digest": predicate.predicate_digest(),
+                },
+            )
+        try:
+            return query()
+        except GroupHoldRiskError:
+            raise
 
     def get_overlap_features(
         self,
@@ -494,6 +585,160 @@ def _artifacts_with_overlay(
     return overlay_artifacts
 
 
+def _snapshot_with_group_hold_slack(
+    feature_snapshot: "EvidenceFeatureSnapshot",
+    *,
+    group_id: str,
+    hold_slack_min_ns: float,
+) -> "EvidenceFeatureSnapshot":
+    candidate_snapshot = deepcopy(feature_snapshot.candidate_path_group_snapshot)
+    groups = candidate_snapshot.get("candidate_path_groups")
+    if not isinstance(groups, Sequence) or isinstance(groups, (str, bytes, bytearray)):
+        raise ValueError("candidate_path_group_snapshot.candidate_path_groups missing")
+    updated_groups: list[Any] = []
+    found = False
+    for group_value in groups:
+        if isinstance(group_value, Mapping) and group_value.get("candidate_group_id") == group_id:
+            group = deepcopy(dict(group_value))
+            timing = group.get("timing")
+            timing_payload = dict(timing) if isinstance(timing, Mapping) else {}
+            timing_payload["hold_slack_min_ns"] = float(hold_slack_min_ns)
+            group["timing"] = timing_payload
+            updated_groups.append(group)
+            found = True
+        else:
+            updated_groups.append(group_value)
+    if not found:
+        raise ValueError(f"unknown candidate group id {group_id!r}")
+    candidate_snapshot["candidate_path_groups"] = updated_groups
+    return replace(
+        feature_snapshot,
+        candidate_path_group_snapshot=candidate_snapshot,
+    )
+
+
+def _group_hold_risk_predicate(
+    result: "FeatureEvidenceExtractionResult",
+    *,
+    group_id: str,
+    target_clock: str,
+) -> GroupHoldRiskPredicate:
+    snapshot = result.feature_snapshot.candidate_path_group_snapshot
+    group = _candidate_group_by_id(snapshot, group_id)
+    group_name = _group_string(
+        group,
+        ("generated_vivado_path_group_name", "group_name", "candidate_group_id"),
+        field="generated_vivado_path_group_name",
+    )
+    generated = _generated_group_by_name(result.path_group_generated_commands, group_name)
+
+    from_set = _group_string_tuple(
+        generated,
+        group,
+        "from_set",
+    )
+    to_set = _group_string_tuple(
+        generated,
+        group,
+        "to_set",
+    )
+    emit_through = _group_emit_through(generated, group)
+    no_through_fallback = _group_bool(generated, group, "no_through_fallback")
+    group_width = _group_int(generated, group, "group_width")
+    return GroupHoldRiskPredicate(
+        candidate_group_id=group_id,
+        generated_vivado_path_group_name=group_name,
+        target_clock=target_clock,
+        from_set=from_set,
+        to_set=to_set,
+        emit_through=emit_through,
+        no_through_fallback=no_through_fallback,
+        group_width=group_width,
+    )
+
+
+def _generated_group_by_name(value: Any, group_name: str) -> Mapping[str, Any]:
+    payload = value.to_dict() if hasattr(value, "to_dict") and callable(value.to_dict) else value
+    if not isinstance(payload, Mapping):
+        return {}
+    groups = payload.get("groups")
+    if not isinstance(groups, Sequence) or isinstance(groups, (str, bytes, bytearray)):
+        return {}
+    for item in groups:
+        if not isinstance(item, Mapping):
+            continue
+        if item.get("group_name") == group_name:
+            return item
+    return {}
+
+
+def _group_string(
+    group: Mapping[str, Any],
+    keys: Sequence[str],
+    *,
+    field: str,
+) -> str:
+    for key in keys:
+        value = group.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    raise ValueError(f"{field} must be a non-empty string")
+
+
+def _group_string_tuple(
+    generated: Mapping[str, Any],
+    group: Mapping[str, Any],
+    field: str,
+) -> tuple[str, ...]:
+    value = generated.get(field) if field in generated else group.get(field)
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        raise ValueError(f"{field} must be a list of strings")
+    result: list[str] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"{field}[{index}] must be a non-empty string")
+        result.append(item.strip())
+    return tuple(result)
+
+
+def _group_emit_through(
+    generated: Mapping[str, Any],
+    group: Mapping[str, Any],
+) -> dict[str, str] | None:
+    value = generated.get("emit_through") if "emit_through" in generated else group.get("emit_through")
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise ValueError("emit_through must be an object or null")
+    object_kind = value.get("object_kind")
+    object_name = value.get("object_name")
+    if not isinstance(object_kind, str) or not object_kind.strip():
+        raise ValueError("emit_through.object_kind must be a non-empty string")
+    if not isinstance(object_name, str) or not object_name.strip():
+        raise ValueError("emit_through.object_name must be a non-empty string")
+    return {"object_kind": object_kind.strip(), "object_name": object_name.strip()}
+
+
+def _group_bool(generated: Mapping[str, Any], group: Mapping[str, Any], field: str) -> bool:
+    value = generated.get(field) if field in generated else group.get(field)
+    if not isinstance(value, bool):
+        raise ValueError(f"{field} must be boolean")
+    return value
+
+
+def _group_int(generated: Mapping[str, Any], group: Mapping[str, Any], field: str) -> int:
+    value = generated.get(field) if field in generated else group.get(field)
+    if isinstance(value, bool) or value is None:
+        raise ValueError(f"{field} must be an integer")
+    try:
+        result = int(value)
+    except (TypeError, ValueError) as exc:
+        raise ValueError(f"{field} must be an integer") from exc
+    if float(result) != float(value):
+        raise ValueError(f"{field} must be an integer")
+    return result
+
+
 def _route_pressure_request_limits(
     config: Any,
     *,
@@ -537,7 +782,7 @@ def _candidate_group_by_id(
     for group in groups:
         if isinstance(group, Mapping) and group.get("candidate_group_id") == group_id:
             return group
-    raise ValueError(f"unknown candidate group id {group_id!r}")
+    raise FeatureViewProjectionError(f"group_id {group_id!r} is not emitted")
 
 
 def _bbox_tiles(value: Any, field: str) -> dict[str, int]:

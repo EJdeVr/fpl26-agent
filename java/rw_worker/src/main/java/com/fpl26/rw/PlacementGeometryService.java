@@ -151,6 +151,184 @@ final class PlacementGeometryService {
         );
             return geometry;
         }
+    GeometryResult computeForSeedPath(
+            Design design,
+            DcpAnalysisCache analysisCache,
+            GroupMapping group,
+            SeedPathInput seedPath,
+            EnrichmentOptions options
+        ) {
+            GeometryResult geometry = new GeometryResult();
+            Coordinate launchCoordinate = resolveSeedCoordinate(
+                design,
+                analysisCache,
+                group,
+                seedPath.firstDataSourcePin
+            );
+            if (launchCoordinate == null) {
+                geometry.launchUnavailableReason = "launch_data_pin_unresolved";
+                geometry.diagnostics.add(
+                    new Diagnostic("launch_data_pin_xy", geometry.launchUnavailableReason)
+                );
+            } else {
+                geometry.launch = launchCoordinate;
+            }
+
+            List<String> capturePins = CandidateGroupMapper.uniqueOrdered(
+                List.of(seedPath.timingEndpointPin, seedPath.captureDataPin)
+            );
+            List<Coordinate> captureCoordinates = new ArrayList<>();
+            int unresolvedCapturePinCount = 0;
+            for (String pinName : capturePins) {
+                Coordinate captureCoordinate = resolveSeedCoordinate(
+                    design,
+                    analysisCache,
+                    group,
+                    pinName
+                );
+                if (captureCoordinate == null) {
+                    unresolvedCapturePinCount++;
+                    geometry.diagnostics.add(
+                        new Diagnostic("capture_data_pin_centroid_xy", "capture_endpoint_pin_unresolved")
+                    );
+                } else {
+                    captureCoordinates.add(captureCoordinate);
+                }
+            }
+            geometry.captureEndpointPinCount = capturePins.size();
+            geometry.resolvedCaptureEndpointPinCount = captureCoordinates.size();
+            geometry.unresolvedCaptureEndpointPinCount = unresolvedCapturePinCount;
+            if (captureCoordinates.isEmpty()) {
+                geometry.captureUnavailableReason = "no_resolved_capture_endpoint_pins";
+                geometry.diagnostics.add(
+                    new Diagnostic("capture_data_pin_centroid_xy", geometry.captureUnavailableReason)
+                );
+            } else {
+                geometry.captureCentroid = Coordinate.centroid(captureCoordinates);
+                geometry.captureSpreadTiles = maxManhattanDistance(captureCoordinates);
+            }
+            if (geometry.launch != null && geometry.captureCentroid != null) {
+                geometry.sourceToCaptureDistanceTiles =
+                    manhattanDistance(geometry.launch, geometry.captureCentroid);
+                geometry.endpointMidpoint = Coordinate.midpoint(geometry.launch, geometry.captureCentroid);
+            }
+
+            Set<String> endpointCellNames = new LinkedHashSet<>();
+            for (String pinName : List.of(
+                seedPath.firstDataSourcePin,
+                seedPath.timingStartpointPin,
+                seedPath.timingEndpointPin,
+                seedPath.captureDataPin
+            )) {
+                String cellName = CandidateGroupMapper.cellNameFromPin(pinName);
+                if (cellName != null && !cellName.isBlank()) {
+                    endpointCellNames.add(cellName);
+                }
+            }
+            List<CellCoordinate> interiorCoordinates = new ArrayList<>();
+            for (String pinName : seedPath.orderedPins) {
+                String cellName = CandidateGroupMapper.cellNameFromPin(pinName);
+                if (cellName == null || cellName.isBlank() || endpointCellNames.contains(cellName)) {
+                    continue;
+                }
+                Cell cell = group.resolvedCellsByName.get(cellName);
+                if (cell == null) {
+                    cell = analysisCache.cellByName(design, cellName);
+                }
+                Tile tile = cell == null ? null : cell.getTile();
+                if (tile == null) {
+                    continue;
+                }
+                interiorCoordinates.add(
+                    new CellCoordinate(cellName, CandidateGroupMapper.coordinateFromTile(tile))
+                );
+            }
+            if (interiorCoordinates.isEmpty()) {
+                geometry.interiorUnavailableReason = "no_interior_logic_cells";
+                geometry.balanceUnavailableReason = geometry.interiorUnavailableReason;
+                geometry.diagnostics.add(
+                    new Diagnostic("interior_logic_centroid_xy", geometry.interiorUnavailableReason)
+                );
+            } else {
+                List<Coordinate> interiorPoints = new ArrayList<>();
+                for (CellCoordinate coordinate : interiorCoordinates) {
+                    interiorPoints.add(coordinate.coordinate);
+                }
+                geometry.interiorCentroid = Coordinate.centroid(interiorPoints);
+                if (geometry.launch == null || geometry.captureCentroid == null) {
+                    geometry.balanceUnavailableReason = "launch_or_capture_geometry_unavailable";
+                } else {
+                    geometry.logicBalance = computeLogicBalance(
+                        geometry.launch,
+                        geometry.captureCentroid,
+                        geometry.interiorCentroid,
+                        interiorCoordinates
+                    );
+                }
+            }
+            return geometry;
+        }
+
+    private static Coordinate resolveSeedCoordinate(
+            Design design,
+            DcpAnalysisCache analysisCache,
+            GroupMapping group,
+            String pinName
+        ) {
+            SitePinInst pin = resolveSeedPin(design, analysisCache, group, pinName);
+            if (pin != null) {
+                Coordinate coordinate = CandidateGroupMapper.coordinateFromSitePin(pin);
+                if (coordinate != null) {
+                    return coordinate;
+                }
+            }
+            String cellName = CandidateGroupMapper.cellNameFromPin(pinName);
+            if (cellName == null || cellName.isBlank()) {
+                return null;
+            }
+            Cell cell = group.resolvedCellsByName.get(cellName);
+            if (cell == null) {
+                cell = analysisCache.cellByName(design, cellName);
+            }
+            Tile tile = cell == null ? null : cell.getTile();
+            return tile == null ? null : CandidateGroupMapper.coordinateFromTile(tile);
+        }
+
+    private static SitePinInst resolveSeedPin(
+            Design design,
+            DcpAnalysisCache analysisCache,
+            GroupMapping group,
+            String pinName
+        ) {
+            if (pinName == null || pinName.isBlank()) {
+                return null;
+            }
+            SitePinInst mapped = group.resolvedPinsByName.get(pinName);
+            if (mapped != null) {
+                return mapped;
+            }
+            String cellName = CandidateGroupMapper.cellNameFromPin(pinName);
+            if (cellName == null) {
+                return null;
+            }
+            int slashIndex = pinName.lastIndexOf('/');
+            if (slashIndex <= 0 || slashIndex == pinName.length() - 1) {
+                return null;
+            }
+            String logicalPinName = pinName.substring(slashIndex + 1);
+            Cell cell = group.resolvedCellsByName.get(cellName);
+            if (cell == null) {
+                cell = analysisCache.cellByName(design, cellName);
+            }
+            if (cell == null || cell.getSiteInst() == null) {
+                return null;
+            }
+            SitePinInst pin = CandidateGroupMapper.safeSitePinFromLogicalPin(cell, logicalPinName);
+            if (pin != null) {
+                return pin;
+            }
+            return CandidateGroupMapper.sitePinFromPhysicalMapping(cell, logicalPinName);
+        }
     private static LogicBalance computeLogicBalance(
             Coordinate launch,
             Coordinate capture,

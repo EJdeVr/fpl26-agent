@@ -271,6 +271,7 @@ def _timing_truth_snapshot(clock_name: str) -> VivadoTimingTruthSnapshot:
                 net_delay_percent=63.4,
                 logic_delay_percent=36.6,
                 logic_levels=3,
+                setup_clock_skew_ns=0.02,
                 original_vivado_clock_group=clock_name,
                 timing_startpoint_pin="a/C",
                 timing_endpoint_pin="b/D",

@@ -6,6 +6,8 @@ from typing import Any
 
 from fpl26_agent.actions import ActionRegistry
 from fpl26_agent.features.core.provider import FeatureProvider
+from fpl26_agent.features.core.cache import FeatureStageCache
+from fpl26_agent.features.core.design_state import FeatureDesignState
 from fpl26_agent.planner_boundary import (
     ActionGateway,
     BoundaryPhysoptRequest,
@@ -208,8 +210,10 @@ def execute_feature_boundary_requests_from_result(
     benchmark_id: str,
     scenario_id: str,
     target_clock: str,
+    vivado_session: object | None = None,
     rw_worker: object | None = None,
     checkpoint_identity: Mapping[str, Any] | None = None,
+    timeline: object | None = None,
 ) -> tuple[dict[str, Any], ...]:
     measurement = getattr(result, "final_measurement", None)
     feature_result = getattr(measurement, "feature_extraction_result", None)
@@ -221,18 +225,42 @@ def execute_feature_boundary_requests_from_result(
                 "error": "runtime measurement did not expose feature evidence result",
             },
         )
+    effective_checkpoint_identity = (
+        checkpoint_identity
+        if checkpoint_identity is not None
+        else getattr(measurement, "checkpoint_identity", {})
+    )
+    feature_cache = None
+    design_state = None
+    if vivado_session is not None:
+        feature_cache = FeatureStageCache()
+        try:
+            from fpl26_agent.types import CheckpointIdentity
+
+            checkpoint = CheckpointIdentity(
+                path=effective_checkpoint_identity["path"],
+                byte_count=effective_checkpoint_identity["byte_count"],
+                sha256=effective_checkpoint_identity["sha256"],
+            )
+            design_state = FeatureDesignState(
+                generation_id=0,
+                checkpoint=checkpoint,
+                target_clock=target_clock,
+            )
+        except Exception:
+            feature_cache = None
+            design_state = None
     provider = FeatureProvider(
         benchmark_id=benchmark_id,
         iteration=0,
         target_clock=target_clock,
-        checkpoint_identity=(
-            checkpoint_identity
-            if checkpoint_identity is not None
-            else getattr(measurement, "checkpoint_identity", {})
-        ),
-        vivado_session=None,
+        checkpoint_identity=effective_checkpoint_identity,
+        vivado_session=vivado_session,
         rw_worker=rw_worker,
         extraction_fn=lambda **_: feature_result,
+        cache=feature_cache,
+        design_state=design_state,
+        timeline=timeline,
     )
     dispatcher = PlannerBoundaryDispatcher(
         FeatureGateway(provider),
@@ -322,6 +350,10 @@ def _response_trace(
                     record["group_id_source"] = "FeatureProvider"
     if response.kind == "route_pressure_features":
         record["payload"] = response.payload
+    if response.kind in {"most_critical_group_features", "path_group_features"}:
+        hold_slack = _hold_slack_from_group_payload(response.payload)
+        if hold_slack is not None:
+            record["hold_slack_min_ns"] = hold_slack
     return record
 
 
@@ -373,6 +405,21 @@ def _group_ids_from_response(response: PlannerBoundaryResponse) -> list[str]:
             if isinstance(value, str) and value:
                 return [value]
     return []
+
+
+def _hold_slack_from_group_payload(payload: object) -> float | None:
+    if not isinstance(payload, Mapping):
+        return None
+    group = payload.get("group")
+    if not isinstance(group, Mapping):
+        return None
+    timing = group.get("timing")
+    if not isinstance(timing, Mapping):
+        return None
+    value = timing.get("hold_slack_min_ns")
+    if isinstance(value, (int, float)) and not isinstance(value, bool):
+        return float(value)
+    return None
 
 
 def _response_error_summary(response: PlannerBoundaryResponse) -> str:

@@ -2,6 +2,8 @@ from __future__ import annotations
 
 from copy import deepcopy
 from pathlib import Path
+import re
+from types import SimpleNamespace
 from typing import Any
 
 import pytest
@@ -260,15 +262,83 @@ def test_provider_cache_reuses_view_outputs_and_misses_for_request_changes() -> 
     assert other_group is not first_group
     assert first_scope is second_scope
     assert reordered_scope is not first_scope
-    assert [access.hit for access in provider.get_cache_accesses()] == [
-        False,
-        False,
-        True,
-        False,
-        False,
-        True,
-        False,
+    assert [
+        (access.key.stage, access.hit) for access in provider.get_cache_accesses()
+    ] == [
+        ("full_production_result", False),
+        ("group_hold_risk", False),
+        ("group_features", False),
+        ("group_hold_risk", True),
+        ("group_features", True),
+        ("group_hold_risk", False),
+        ("group_features", False),
+        ("runtime_scope", False),
+        ("runtime_scope", True),
+        ("runtime_scope", False),
     ]
+
+
+def test_group_hold_risk_cache_survives_rejected_attempt_overlay() -> None:
+    from fpl26_agent.features.core.cache import FeatureStageCache
+
+    cache = FeatureStageCache()
+    vivado = FakeHoldRiskVivado()
+    result = _feature_result(feature_snapshot=_two_group_snapshot_object())
+    clean = _provider(
+        lambda **_: result,
+        cache=cache,
+        design_state=_design_state(),
+        previous_attempts=(),
+        vivado_session=vivado,
+    )
+    overlay = _provider(
+        lambda **_: result,
+        cache=cache,
+        design_state=_design_state(),
+        previous_attempts=(_previous_attempt(),),
+        vivado_session=vivado,
+    )
+
+    assert clean.get_group_features("PG_AUTO_0")["group"]["timing"]["hold_slack_min_ns"] == 0.08
+    assert overlay.get_group_features("PG_AUTO_0")["group"]["timing"]["hold_slack_min_ns"] == 0.08
+
+    assert len(vivado.calls) == 1
+    assert any(
+        access.key.stage == "group_hold_risk" and access.hit
+        for access in overlay.get_cache_accesses()
+    )
+
+
+def test_group_hold_risk_cache_misses_after_design_state_change() -> None:
+    from fpl26_agent.features.core.cache import FeatureStageCache
+
+    cache = FeatureStageCache()
+    vivado = FakeHoldRiskVivado()
+    result = _feature_result(feature_snapshot=_two_group_snapshot_object())
+
+    _provider(
+        lambda **_: result,
+        cache=cache,
+        design_state=_design_state(generation_id=1),
+        vivado_session=vivado,
+    ).get_group_features("PG_AUTO_0")
+    _provider(
+        lambda **_: result,
+        cache=cache,
+        design_state=_design_state(generation_id=2),
+        vivado_session=vivado,
+    ).get_group_features("PG_AUTO_0")
+
+    assert len(vivado.calls) == 2
+
+
+def test_most_critical_group_features_include_hold_slack() -> None:
+    provider = _provider(lambda **_: _feature_result())
+
+    view = provider.get_most_critical_group_features()
+
+    assert view is not None
+    assert view["group"]["timing"]["hold_slack_min_ns"] == 0.08
 
 
 def test_provider_cache_misses_when_config_or_design_state_changes() -> None:
@@ -491,6 +561,7 @@ def _provider(
     config: Any | None = None,
     previous_attempts: tuple[dict[str, Any], ...] | None = None,
     diagnostics_policy: Any | None = None,
+    vivado_session: Any | None = None,
 ):
     from fpl26_agent.features.core.provider import FeatureProvider
 
@@ -499,7 +570,7 @@ def _provider(
         iteration=3,
         target_clock="clk_fpl26contest",
         checkpoint_identity={"checkpoint_id": "fixture"},
-        vivado_session=object(),
+        vivado_session=vivado_session or FakeHoldRiskVivado(),
         rw_worker=object(),
         config=config,
         previous_attempts=(() if previous_attempts is None else previous_attempts),
@@ -614,6 +685,7 @@ def _generated_command_export(*group_names: str) -> dict[str, Any]:
                 "to_set": [f"{group_name}/to"],
                 "emit_through": {"object_kind": "net", "object_name": "top/net0"},
                 "no_through_fallback": False,
+                "group_width": 1,
             }
             for group_name in group_names
         ],
@@ -705,3 +777,22 @@ class FakeLifecycle:
         if self.error is not None:
             raise self.error
         return self.checkpoint
+
+
+class FakeHoldRiskVivado:
+    def __init__(self, *, hold_slack_ns: float = 0.08) -> None:
+        self.hold_slack_ns = hold_slack_ns
+        self.calls: list[dict[str, Any]] = []
+
+    def run_tcl(self, script: str, *, operation: str = "vivado_tcl") -> Any:
+        match = re.search(r"set fpl26_hold_candidate_group_id \{([^}]*)\}", script)
+        group_id = match.group(1) if match else "PG_AUTO_0"
+        self.calls.append({"script": script, "operation": operation, "group_id": group_id})
+        return SimpleNamespace(
+            stdout=(
+                "FPL26_GROUP_HOLD_RISK schema_version=1 status=ok "
+                "query_mode=finalized_generated_group_predicate "
+                f"candidate_group_id={group_id} "
+                f"hold_slack_min_ns={self.hold_slack_ns:.6f}"
+            )
+        )

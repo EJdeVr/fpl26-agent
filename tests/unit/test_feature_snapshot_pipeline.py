@@ -16,6 +16,7 @@ from fpl26_agent.features.extraction import (
     FeatureEvidenceExtractionConfig,
     FeatureEvidenceExtractionError,
     _attach_feature_extraction_limits,
+    _build_production_candidate_snapshot,
     _validate_evidence_bundle,
     extract_feature_evidence,
 )
@@ -137,6 +138,33 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
             "route_dominated_by_delay_split",
         ):
             _validate_evidence_bundle(_global_context_with_limits(), candidate_snapshot)
+
+    def test_bundle_validation_requires_worst_path_physical_evidence(self) -> None:
+        group = candidate_group()
+        del group["worst_path_routing"]
+        candidate_snapshot = candidate_path_group_snapshot(
+            current_most_critical_group_id=group["candidate_group_id"],
+            candidate_path_groups=[group],
+            cross_group_context={
+                "reference_group_id": group["candidate_group_id"],
+                "definition": "unit fixture",
+                "relationships": [],
+            },
+        )
+
+        with self.assertRaisesRegex(
+            FeatureEvidenceExtractionError,
+            "worst_path_routing",
+        ):
+            _validate_evidence_bundle(_global_context_with_limits(), candidate_snapshot)
+
+    def test_production_snapshot_copies_worst_path_rapidwright_blocks(self) -> None:
+        source = inspect.getsource(_build_production_candidate_snapshot)
+
+        self.assertIn('"worst_path_geometry"', source)
+        self.assertIn('"worst_path_routing"', source)
+        self.assertIn('enrichment_group.get("worst_path_geometry"', source)
+        self.assertIn('enrichment_group.get("worst_path_routing"', source)
 
     def test_evidence_snapshot_to_dict_is_json_shape_not_flat_vector(self) -> None:
         snapshot = EvidenceFeatureSnapshot(

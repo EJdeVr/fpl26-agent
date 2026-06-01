@@ -21,6 +21,7 @@ scenarios:
       - type: get_global_features
       - type: list_path_groups
       - type: get_most_critical_group
+      - type: get_most_critical_group
       - type: get_overlap_summary
     max_iterations: 0
   - id: physopt_runtime_most_critical

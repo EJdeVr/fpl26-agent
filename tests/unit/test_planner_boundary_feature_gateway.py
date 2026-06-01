@@ -166,6 +166,7 @@ class FakeFeatureProvider:
             "schema_version": "group_feature_view_v1",
             "group": {
                 "candidate_group_id": "PG_AUTO_0",
+                "timing": {"hold_slack_min_ns": 0.08},
                 "group_path_commands": ["should not escape"],
             },
         }
@@ -176,6 +177,7 @@ class FakeFeatureProvider:
             "schema_version": "group_feature_view_v1",
             "group": {
                 "candidate_group_id": group_id,
+                "timing": {"hold_slack_min_ns": 0.08},
                 "cleanup_group_path_commands": ["should not escape"],
             },
         }

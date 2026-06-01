@@ -186,6 +186,7 @@ def _seed_record(rank: int, slack: float, source_pin: str) -> VivadoPathGroupSee
         net_delay_percent=50.0,
         logic_delay_percent=50.0,
         logic_levels=3,
+        setup_clock_skew_ns=0.0,
         original_vivado_clock_group="clk_fpl26contest",
         timing_startpoint_pin=f"top/start{rank}/C",
         timing_endpoint_pin=f"top/end{rank}/D",

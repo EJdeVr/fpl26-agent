@@ -181,7 +181,7 @@ def build_critical_sample_distribution(
     logic_levels = _path_values(paths, "logic_levels")
     net_delay_percent = _path_values(paths, "net_delay_percent")
     logic_delay_percent = _path_values(paths, "logic_delay_percent")
-    clock_skews = _path_optional_values(paths, "setup_clock_skew_ns")
+    clock_skews = _path_values(paths, "setup_clock_skew_ns")
 
     distribution: dict[str, Any] = {
         "source": CRITICAL_SAMPLE_SOURCE,
@@ -225,19 +225,12 @@ def build_critical_sample_distribution(
             "p90": _rounded(_percentile(logic_delay_percent, 90.0)),
         },
     }
-    if clock_skews:
-        distribution["clock_skew_ns"] = {
-            "min": _rounded(min(clock_skews)),
-            "median": _rounded(_percentile(clock_skews, 50.0)),
-            "max": _rounded(max(clock_skews)),
-            "sample_path_count": len(clock_skews),
-            "missing_path_count": len(paths) - len(clock_skews),
-        }
-    else:
-        distribution["clock_skew_ns"] = {
-            "available": False,
-            "reason": "setup_clock_skew_ns_not_available_in_vivado_export",
-        }
+    distribution["clock_skew_ns"] = {
+        "min": _rounded(min(clock_skews)),
+        "median": _rounded(_percentile(clock_skews, 50.0)),
+        "max": _rounded(max(clock_skews)),
+        "sample_path_count": len(clock_skews),
+    }
     return distribution
 
 
@@ -479,16 +472,6 @@ def _path_values(paths: Sequence[Any], field: str) -> list[float]:
     return values
 
 
-def _path_optional_values(paths: Sequence[Any], field: str) -> list[float]:
-    values: list[float] = []
-    for path in paths:
-        value = _path_optional_field(path, field)
-        if value is None:
-            continue
-        values.append(_finite_float(value, field))
-    return values
-
-
 def _path_finite_float(path: Any, field: str) -> float:
     return _finite_float(_path_field(path, field), field)
 
@@ -501,12 +484,6 @@ def _path_field(path: Any, field: str) -> Any:
     if not hasattr(path, field):
         raise GlobalContextError(f"Vivado path record missing {field}")
     return getattr(path, field)
-
-
-def _path_optional_field(path: Any, field: str) -> Any:
-    if isinstance(path, Mapping):
-        return path.get(field)
-    return getattr(path, field, None)
 
 
 def _percentile(values: Sequence[float], percentile: float) -> float:
