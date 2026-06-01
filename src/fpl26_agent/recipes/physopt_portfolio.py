@@ -511,7 +511,7 @@ def _resolve_generated_predicate_group(
             raise ValueError(UNSUPPORTED_GENERATED_PATH_GROUP_KIND)
     else:
         raise ValueError(UNSUPPORTED_GENERATED_PATH_GROUP_KIND)
-    create_command = _generated_group_tcl(group)
+    create_command = _generated_group_path_command(group)
     _validate_generated_group_path_tcl(
         create_command,
         group_id=group_id,
@@ -520,10 +520,7 @@ def _resolve_generated_predicate_group(
         no_through_fallback=no_through_fallback,
         emit_through=emit_through,
     )
-    cleanup_command = _build_generated_cleanup_group_path_command(
-        generated_name=generated_name,
-        group_kind=str(group_kind),
-    )
+    cleanup_command = _generated_cleanup_group_path_command(group)
     _validate_generated_group_path_tcl(
         cleanup_command,
         group_id=group_id,
@@ -736,10 +733,17 @@ def _generated_path_group_name(group: Mapping[str, Any]) -> str:
     return result
 
 
-def _generated_group_tcl(group: Mapping[str, Any]) -> str:
-    value = group.get("group_path_command") or group.get("generated_group_path_tcl")
+def _generated_group_path_command(group: Mapping[str, Any]) -> str:
+    value = group.get("group_path_command")
     if not isinstance(value, str) or not value.strip():
         raise ValueError(MISSING_GENERATED_PATH_GROUP_TCL)
+    return value.strip()
+
+
+def _generated_cleanup_group_path_command(group: Mapping[str, Any]) -> str:
+    value = group.get("cleanup_group_path_command")
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(INVALID_GENERATED_PATH_GROUP_TCL)
     return value.strip()
 
 
@@ -922,26 +926,6 @@ def _reject_forbidden_generated_tcl(command: str) -> None:
     for command_subst in re.findall(r"\[([A-Za-z_][A-Za-z0-9_]*)", command):
         if command_subst not in {"get_pins", "get_nets", "get_cells", "list"}:
             raise ValueError(INVALID_GENERATED_PATH_GROUP_TCL)
-
-
-def _build_generated_cleanup_group_path_command(
-    *,
-    generated_name: str,
-    group_kind: str,
-) -> str:
-    _validate_safe_generated_group_name(generated_name)
-    from_var = f"{generated_name}_FROM"
-    to_var = f"{generated_name}_TO"
-    lines = [
-        "group_path -default \\",
-        f"  -from ${{{from_var}}} \\",
-    ]
-    if group_kind == GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER:
-        lines.append(f"  -through ${{{generated_name}_THROUGH}} \\")
-    elif group_kind != GROUP_KIND_EXACT_SEED_BOUNDARY:
-        raise ValueError(UNSUPPORTED_GENERATED_PATH_GROUP_KIND)
-    lines.append(f"  -to   ${{{to_var}}}")
-    return "\n".join(lines)
 
 
 def _report_dir(request: RecipeExecutionRequest) -> Path:

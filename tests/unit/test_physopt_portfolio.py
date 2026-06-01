@@ -186,6 +186,23 @@ class PhysoptPortfolioTests(unittest.TestCase):
             ),
             ("save", Path("scratch_1.dcp")),
         ])
+        expected_group = candidate_path_group_snapshot()["candidate_path_groups"][0]
+        self.assertEqual(
+            result.provenance.scope_data["group_path_commands"],
+            [expected_group["group_path_command"]],
+        )
+        self.assertEqual(
+            result.provenance.scope_data["cleanup_group_path_commands"],
+            [expected_group["cleanup_group_path_command"]],
+        )
+        self.assertNotIn(
+            "path_group_tcl_resolution_statuses",
+            result.provenance.scope_data,
+        )
+        self.assertNotIn(
+            "path_group_tcl_resolution_status",
+            result.provenance.scope_data["selected_group_validation"][0],
+        )
 
     def test_recipe_runs_global_physopt_without_path_groups(self) -> None:
         entry = preset_by_id(build_action_presets(), ActionId.PHYSOPT_ROUTING_OPT.value)
@@ -286,8 +303,12 @@ class PhysoptPortfolioTests(unittest.TestCase):
             )
 
     def test_resolves_clustered_generated_group_without_legacy_validation(self) -> None:
+        feature_snapshot = evidence_feature_snapshot_dict()
+        feature_snapshot["candidate_path_group_snapshot"]["candidate_path_groups"][0][
+            "generated_group_path_tcl"
+        ] = "phys_opt_design -routing_opt"
         source = SimpleNamespace(
-            feature_snapshot=evidence_feature_snapshot_dict(),
+            feature_snapshot=feature_snapshot,
             feature_extraction_result=SimpleNamespace(),
         )
 
@@ -302,6 +323,7 @@ class PhysoptPortfolioTests(unittest.TestCase):
         self.assertEqual(selected[0].group_kind, "critical_path_branch_cluster")
         self.assertIn("-through ${PG_AUTO_0_THROUGH}", selected[0].group_path_command)
         self.assertIn("group_path -default", selected[0].cleanup_group_path_command)
+        self.assertFalse(hasattr(selected[0], "tcl_resolution"))
 
     def test_resolves_exact_seed_boundary_fallback_without_through(self) -> None:
         group = candidate_path_group_snapshot()["candidate_path_groups"][0]
@@ -357,9 +379,8 @@ class PhysoptPortfolioTests(unittest.TestCase):
         self.assertNotIn("-through", selected[0].group_path_command)
         self.assertNotIn("-through", selected[0].cleanup_group_path_command)
 
-    def test_missing_generated_tcl_is_rejected(self) -> None:
+    def test_missing_group_path_command_is_rejected(self) -> None:
         snapshot = candidate_path_group_snapshot()
-        snapshot["candidate_path_groups"][0]["generated_group_path_tcl"] = ""
         snapshot["candidate_path_groups"][0]["group_path_command"] = ""
 
         with self.assertRaisesRegex(ValueError, "missing_generated_path_group_tcl"):
@@ -368,14 +389,21 @@ class PhysoptPortfolioTests(unittest.TestCase):
                 target_path_group_ids=_target_ids(),
             )
 
-    def test_unsafe_generated_tcl_is_rejected(self) -> None:
+    def test_missing_cleanup_group_path_command_is_rejected(self) -> None:
         snapshot = candidate_path_group_snapshot()
-        snapshot["candidate_path_groups"][0]["generated_group_path_tcl"] += (
+        snapshot["candidate_path_groups"][0]["cleanup_group_path_command"] = ""
+
+        with self.assertRaisesRegex(ValueError, "invalid_generated_path_group_tcl"):
+            resolve_selected_candidate_groups(
+                {"candidate_path_group_snapshot": snapshot},
+                target_path_group_ids=_target_ids(),
+            )
+
+    def test_unsafe_group_path_command_is_rejected(self) -> None:
+        snapshot = candidate_path_group_snapshot()
+        snapshot["candidate_path_groups"][0]["group_path_command"] += (
             "\nphys_opt_design -routing_opt"
         )
-        snapshot["candidate_path_groups"][0]["group_path_command"] = snapshot[
-            "candidate_path_groups"
-        ][0]["generated_group_path_tcl"]
 
         with self.assertRaisesRegex(ValueError, "invalid_generated_path_group_tcl"):
             resolve_selected_candidate_groups(
