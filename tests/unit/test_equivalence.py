@@ -975,7 +975,6 @@ class LogicalFingerprintTests(unittest.TestCase):
                         "covered_seed_count": 2,
                         "group_width": 2,
                         "emit_through": {"object_kind": "net", "object_name": "n0"},
-                        "path_group_tcl_resolution_status": "ok",
                     }
                 ],
                 "generated_group_kinds": ["critical_path_branch_cluster"],
@@ -985,7 +984,6 @@ class LogicalFingerprintTests(unittest.TestCase):
                 "emit_through_summaries": [
                     {"object_kind": "net", "object_name": "n0"}
                 ],
-                "path_group_tcl_resolution_statuses": ["ok"],
                 "group_path_commands": [
                     "set PG_AUTO_0_FROM [get_pins -quiet [list {top/src_reg/C}]]\n"
                     "set PG_AUTO_0_TO [get_pins -quiet [list {top/dst_reg/D}]]\n"

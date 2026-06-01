@@ -16,7 +16,7 @@ class DesignEvidenceBundle:
     path_group_anchor_resolution: Any
     path_group_clustering: Any
     path_group_generated_tcl: Any
-    path_group_tcl_resolution: Any
+    path_group_emit_through_resolution: Any
     path_group_seed_clustering_checkpoint: Mapping[str, Any]
     path_group_predicate_mapping_payload: Mapping[str, Any]
     rapidwright_mapping_report: Mapping[str, Any]
@@ -40,7 +40,9 @@ class DesignEvidenceBundle:
             path_group_anchor_resolution=result.path_group_anchor_resolution,
             path_group_clustering=result.path_group_clustering,
             path_group_generated_tcl=result.path_group_generated_tcl,
-            path_group_tcl_resolution=result.path_group_tcl_resolution,
+            path_group_emit_through_resolution=(
+                result.path_group_emit_through_resolution
+            ),
             path_group_seed_clustering_checkpoint=(
                 result.path_group_seed_clustering_checkpoint
             ),

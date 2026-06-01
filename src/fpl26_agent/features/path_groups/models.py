@@ -35,8 +35,7 @@ PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT = (
     "path_group_object_fallback_clusters.json"
 )
 PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SOURCE = (
-    "Prompt 2 seed pool + Prompt 4 resolved branch anchors + "
-    "low-ambiguity Vivado object fallback"
+    "timing truth seed pool + RapidWright branch anchors + Python overlap clustering"
 )
 N_GROUPS = 5
 PG_AUTO_NAME_PREFIX = "PG_AUTO_"
@@ -49,24 +48,16 @@ ANCHOR_KIND_PIP = "pip"
 ANCHOR_KIND_NODE = "node"
 ANCHOR_KIND_BRANCH_SIGNATURE = "branch_signature"
 ANCHOR_KIND_NET_SEGMENT = "net_segment"
-ANCHOR_KIND_LOW_AMBIGUITY_VIVADO_OBJECT = "low_ambiguity_vivado_object"
-
 ADMISSION_REASON_SEED_ANCHOR = "seed_anchor"
 ADMISSION_REASON_PROVEN_BRANCH_OVERLAP = "proven_branch_overlap"
 ADMISSION_REASON_PLAUSIBLE_SAME_THROUGH_UNKNOWN_BRANCH = (
     "plausible_same_through_unknown_branch"
-)
-ADMISSION_REASON_LOW_AMBIGUITY_VIVADO_OBJECT_OVERLAP = (
-    "low_ambiguity_vivado_object_overlap"
 )
 
 BRANCH_OVERLAP_STATUS_SEED = "seed"
 BRANCH_OVERLAP_STATUS_CONTAINS_ANCHOR = "contains_anchor"
 BRANCH_OVERLAP_STATUS_SAME_THROUGH_UNKNOWN_BRANCH = (
     "same_through_unknown_branch"
-)
-BRANCH_OVERLAP_STATUS_LOW_AMBIGUITY_VIVADO_OBJECT = (
-    "low_ambiguity_vivado_object"
 )
 
 BRANCH_RELATION_CONTAINS_ANCHOR = BRANCH_OVERLAP_STATUS_CONTAINS_ANCHOR
@@ -85,10 +76,6 @@ REJECTION_REASON_SAME_THROUGH_DEFINITE_DIFFERENT_BRANCH = (
 )
 REJECTION_REASON_WIDTH_LIMIT = "width_limit"
 REJECTION_REASON_UNSUPPORTED_RELATION = "unsupported_relation"
-REJECTION_REASON_CONTROL_LIKE_OBJECT = "control_like_object"
-REJECTION_REASON_HIGH_FANOUT_OBJECT = "high_fanout_object"
-REJECTION_REASON_INSUFFICIENT_OBJECT_COVERAGE = "insufficient_object_coverage"
-
 BRANCH_ATTEMPT_STATUS_BRANCH_CLUSTER_CREATED = "branch_cluster_created"
 BRANCH_ATTEMPT_STATUS_BRANCH_NO_COMPANION_DECISIVE = (
     "branch_no_companion_decisive"
@@ -103,16 +90,10 @@ BRANCH_ATTEMPT_STATUS_BRANCH_WIDTH_CAP_NO_COMPANION = (
 )
 
 UNUSABLE_ANCHOR_REASON_NO_EMIT_THROUGH_CANDIDATE = "no_emit_through_candidate"
-UNUSABLE_ANCHOR_REASON_EMIT_THROUGH_UNRESOLVED = "emit_through_unresolved"
-UNUSABLE_ANCHOR_REASON_EMIT_THROUGH_AMBIGUOUS = "emit_through_ambiguous"
 UNUSABLE_ANCHOR_REASON_MISSING_BRANCH_RESOURCES = "missing_branch_resources"
 UNUSABLE_ANCHOR_REASON_UNSUPPORTED_ANCHOR_KIND = "unsupported_anchor_kind"
 
 MAX_GROUP_WIDTH = 512
-LOW_AMBIGUITY_HIGH_FANOUT_THRESHOLD_DEFAULT = 512
-LOW_AMBIGUITY_VIVADO_OBJECT_FALLBACK_SOURCE = (
-    "low_ambiguity_vivado_object_fallback"
-)
 RAPIDWRIGHT_BRANCH_ANCHOR_SOURCE = "rapidwright_branch_anchor"
 EXACT_SEED_BOUNDARY_SOURCE = "exact_seed_boundary"
 
@@ -125,22 +106,15 @@ _EMIT_THROUGH_KINDS = {
     EMIT_THROUGH_KIND_PIN,
     EMIT_THROUGH_KIND_CELL,
 }
-_RESOLVER_BY_EMIT_KIND = {
-    EMIT_THROUGH_KIND_NET: "get_nets",
-    EMIT_THROUGH_KIND_PIN: "get_pins",
-    EMIT_THROUGH_KIND_CELL: "get_cells",
-}
 _ADMISSION_REASONS = {
     ADMISSION_REASON_SEED_ANCHOR,
     ADMISSION_REASON_PROVEN_BRANCH_OVERLAP,
     ADMISSION_REASON_PLAUSIBLE_SAME_THROUGH_UNKNOWN_BRANCH,
-    ADMISSION_REASON_LOW_AMBIGUITY_VIVADO_OBJECT_OVERLAP,
 }
 _BRANCH_OVERLAP_STATUSES = {
     BRANCH_OVERLAP_STATUS_SEED,
     BRANCH_OVERLAP_STATUS_CONTAINS_ANCHOR,
     BRANCH_OVERLAP_STATUS_SAME_THROUGH_UNKNOWN_BRANCH,
-    BRANCH_OVERLAP_STATUS_LOW_AMBIGUITY_VIVADO_OBJECT,
 }
 _BRANCH_RELATIONS = {
     BRANCH_RELATION_CONTAINS_ANCHOR,
@@ -154,9 +128,6 @@ _REJECTION_REASONS = {
     REJECTION_REASON_SAME_THROUGH_DEFINITE_DIFFERENT_BRANCH,
     REJECTION_REASON_WIDTH_LIMIT,
     REJECTION_REASON_UNSUPPORTED_RELATION,
-    REJECTION_REASON_CONTROL_LIKE_OBJECT,
-    REJECTION_REASON_HIGH_FANOUT_OBJECT,
-    REJECTION_REASON_INSUFFICIENT_OBJECT_COVERAGE,
 }
 _BRANCH_ATTEMPT_STATUSES = {
     BRANCH_ATTEMPT_STATUS_BRANCH_CLUSTER_CREATED,
@@ -437,8 +408,6 @@ class MatchAnchor:
 class EmitThroughObject:
     object_kind: str
     object_name: str
-    resolver_kind: str | None = None
-    resolver_status: str | None = None
 
     def __post_init__(self) -> None:
         object_kind = _one_of(
@@ -447,33 +416,14 @@ class EmitThroughObject:
             "object_kind",
         )
         object_name = _non_empty_string(self.object_name, "object_name")
-        resolver_kind = (
-            _RESOLVER_BY_EMIT_KIND[object_kind]
-            if self.resolver_kind is None
-            else _non_empty_string(self.resolver_kind, "resolver_kind")
-        )
-        if resolver_kind != _RESOLVER_BY_EMIT_KIND[object_kind]:
-            raise PathGroupCreationError(
-                f"resolver_kind for {object_kind!r} must be "
-                f"{_RESOLVER_BY_EMIT_KIND[object_kind]!r}"
-            )
         object.__setattr__(self, "object_kind", object_kind)
         object.__setattr__(self, "object_name", object_name)
-        object.__setattr__(self, "resolver_kind", resolver_kind)
-        object.__setattr__(
-            self,
-            "resolver_status",
-            _optional_non_empty_string(self.resolver_status, "resolver_status"),
-        )
 
     def to_dict(self) -> dict[str, Any]:
-        result: dict[str, Any] = {
+        return {
             "object_kind": self.object_kind,
             "object_name": self.object_name,
-            "resolver_kind": self.resolver_kind,
         }
-        _set_if_not_none(result, "resolver_status", self.resolver_status)
-        return result
 
 
 @dataclass(frozen=True)
@@ -606,7 +556,6 @@ class PathGroupPredicate:
     failing_seed_pool_path_ids: Sequence[str] | None = None
     rejection_samples: Sequence[RejectedSeedPath] = ()
     generated_tcl_text: str | None = None
-    resolver_status: str | None = None
     branch_extraction_source: str | None = None
     branch_resolution_status_counts: Mapping[str, int] = field(default_factory=dict)
     debug_notes: Sequence[str] = ()
@@ -714,11 +663,6 @@ class PathGroupPredicate:
         )
         object.__setattr__(
             self,
-            "resolver_status",
-            _optional_non_empty_string(self.resolver_status, "resolver_status"),
-        )
-        object.__setattr__(
-            self,
             "branch_extraction_source",
             _optional_non_empty_string(
                 self.branch_extraction_source,
@@ -795,7 +739,6 @@ class PathGroupPredicate:
                 sample.to_dict() for sample in self.rejection_samples
             ],
             "generated_tcl_text": self.generated_tcl_text,
-            "resolver_status": self.resolver_status,
             "branch_extraction_source": self.branch_extraction_source,
             "branch_resolution_status_counts": dict(
                 self.branch_resolution_status_counts
@@ -855,12 +798,10 @@ def _validate_covered_seed_matches_seed_path(
         raise PathGroupCreationError("covered seed endpoint does not match seed path")
 
 __all__ = [
-    "ADMISSION_REASON_LOW_AMBIGUITY_VIVADO_OBJECT_OVERLAP",
     "ADMISSION_REASON_PLAUSIBLE_SAME_THROUGH_UNKNOWN_BRANCH",
     "ADMISSION_REASON_PROVEN_BRANCH_OVERLAP",
     "ADMISSION_REASON_SEED_ANCHOR",
     "ANCHOR_KIND_BRANCH_SIGNATURE",
-    "ANCHOR_KIND_LOW_AMBIGUITY_VIVADO_OBJECT",
     "ANCHOR_KIND_NET_SEGMENT",
     "ANCHOR_KIND_NODE",
     "ANCHOR_KIND_PIP",
@@ -871,7 +812,6 @@ __all__ = [
     "BRANCH_ATTEMPT_STATUS_BRANCH_NO_USABLE_ANCHOR",
     "BRANCH_ATTEMPT_STATUS_BRANCH_WIDTH_CAP_NO_COMPANION",
     "BRANCH_OVERLAP_STATUS_CONTAINS_ANCHOR",
-    "BRANCH_OVERLAP_STATUS_LOW_AMBIGUITY_VIVADO_OBJECT",
     "BRANCH_OVERLAP_STATUS_SAME_THROUGH_UNKNOWN_BRANCH",
     "BRANCH_OVERLAP_STATUS_SEED",
     "BRANCH_RELATION_CONTAINS_ANCHOR",
@@ -885,8 +825,6 @@ __all__ = [
     "EXACT_SEED_BOUNDARY_SOURCE",
     "GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER",
     "GROUP_KIND_EXACT_SEED_BOUNDARY",
-    "LOW_AMBIGUITY_HIGH_FANOUT_THRESHOLD_DEFAULT",
-    "LOW_AMBIGUITY_VIVADO_OBJECT_FALLBACK_SOURCE",
     "MAX_GROUP_WIDTH",
     "N_GROUPS",
     "PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA",
@@ -895,15 +833,10 @@ __all__ = [
     "PREDICATE_GROUP_ID_PREFIX",
     "PREDICATE_HASH_HEX_CHARS",
     "RAPIDWRIGHT_BRANCH_ANCHOR_SOURCE",
-    "REJECTION_REASON_CONTROL_LIKE_OBJECT",
-    "REJECTION_REASON_HIGH_FANOUT_OBJECT",
-    "REJECTION_REASON_INSUFFICIENT_OBJECT_COVERAGE",
     "REJECTION_REASON_MISSING_THROUGH_OBJECT",
     "REJECTION_REASON_SAME_THROUGH_DEFINITE_DIFFERENT_BRANCH",
     "REJECTION_REASON_UNSUPPORTED_RELATION",
     "REJECTION_REASON_WIDTH_LIMIT",
-    "UNUSABLE_ANCHOR_REASON_EMIT_THROUGH_AMBIGUOUS",
-    "UNUSABLE_ANCHOR_REASON_EMIT_THROUGH_UNRESOLVED",
     "UNUSABLE_ANCHOR_REASON_MISSING_BRANCH_RESOURCES",
     "UNUSABLE_ANCHOR_REASON_NO_EMIT_THROUGH_CANDIDATE",
     "UNUSABLE_ANCHOR_REASON_UNSUPPORTED_ANCHOR_KIND",

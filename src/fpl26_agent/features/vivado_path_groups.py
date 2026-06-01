@@ -23,17 +23,6 @@ TCL_RECORD_SCHEMA_VERSION = 1
 GENERATED_PATH_GROUP_TCL_SCHEMA = "path_group_generated_tcl_v1"
 GENERATED_PATH_GROUP_TCL_ARTIFACT = "path_group_generated_tcl.json"
 GENERATED_PATH_GROUP_TCL_SOURCE = "Prompt 7 generated path-group Tcl renderer"
-GENERATED_PATH_GROUP_RESOLUTION_SCHEMA = "path_group_tcl_resolution_v1"
-GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT = "path_group_tcl_resolution.json"
-GENERATED_PATH_GROUP_RESOLUTION_SOURCE = (
-    "Vivado generated path-group Tcl cheap resolution"
-)
-GENERATED_PATH_GROUP_RESOLUTION_HEADER_PREFIX = (
-    "FPL26_FEATURE_GENERATED_PATH_GROUP_RESOLUTION"
-)
-GENERATED_PATH_GROUP_RESOLUTION_RECORD_PREFIX = (
-    "FPL26_FEATURE_GENERATED_PATH_GROUP_RECORD"
-)
 
 _CLUSTERED_GROUP_KINDS = {GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER}
 _GROUP_KINDS = {
@@ -53,7 +42,7 @@ _GETTER_BY_THROUGH_KIND = {
 _SAFE_TCL_VARIABLE_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 
 class GeneratedPathGroupTclError(RuntimeError):
-    """Raised when new path-group Tcl rendering or cheap resolution fails."""
+    """Raised when generated path-group Tcl rendering fails."""
 
 
 @dataclass(frozen=True)
@@ -61,6 +50,7 @@ class GeneratedPathGroupTcl:
     group_name: str
     group_kind: str
     generated_tcl_text: str
+    cleanup_tcl_text: str
     from_set: tuple[str, ...]
     to_set: tuple[str, ...]
     emit_through: dict[str, str] | None
@@ -76,6 +66,9 @@ class GeneratedPathGroupTcl:
             "group_name": self.group_name,
             "group_kind": self.group_kind,
             "generated_tcl_text": self.generated_tcl_text,
+            "cleanup_tcl_text": self.cleanup_tcl_text,
+            "group_path_command": self.generated_tcl_text,
+            "cleanup_group_path_command": self.cleanup_tcl_text,
             "from_set": list(self.from_set),
             "to_set": list(self.to_set),
             "emit_through": deepcopy(self.emit_through),
@@ -107,61 +100,6 @@ class GeneratedPathGroupTclExport:
             "target_clock": self.target_clock,
             "group_count": self.group_count,
             "groups": [group.to_dict() for group in self.groups],
-        }
-
-
-@dataclass(frozen=True)
-class GeneratedPathGroupResolutionRecord:
-    group_name: str
-    group_kind: str
-    status: str
-    no_through_fallback: bool
-    from_count: int
-    to_count: int
-    through_count: int
-    through_kind: str | None
-    through_name: str | None
-    group_width: int
-    max_group_width: int
-    duplicate_predicate: bool
-    reason: str | None = None
-    message: str | None = None
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "group_name": self.group_name,
-            "group_kind": self.group_kind,
-            "status": self.status,
-            "no_through_fallback": self.no_through_fallback,
-            "from_count": self.from_count,
-            "to_count": self.to_count,
-            "through_count": self.through_count,
-            "through_kind": self.through_kind,
-            "through_name": self.through_name,
-            "group_width": self.group_width,
-            "max_group_width": self.max_group_width,
-            "duplicate_predicate": self.duplicate_predicate,
-            "reason": self.reason,
-            "message": self.message,
-        }
-
-
-@dataclass(frozen=True)
-class GeneratedPathGroupResolutionExport:
-    generated_tcl_export: GeneratedPathGroupTclExport
-    records: tuple[GeneratedPathGroupResolutionRecord, ...]
-    max_group_width: int
-    status: str = "ok"
-
-    def to_dict(self) -> dict[str, Any]:
-        return {
-            "schema_version": GENERATED_PATH_GROUP_RESOLUTION_SCHEMA,
-            "status": self.status,
-            "source": GENERATED_PATH_GROUP_RESOLUTION_SOURCE,
-            "group_count": len(self.records),
-            "max_group_width": self.max_group_width,
-            "groups": [record.to_dict() for record in self.records],
-            "generated_tcl": self.generated_tcl_export.to_dict(),
         }
 
 
@@ -236,10 +174,15 @@ def render_generated_path_group_tcl(group: Mapping[str, Any]) -> GeneratedPathGr
         to_set=to_set,
         emit_through=emit_through,
     )
+    cleanup_tcl_text = _render_generated_path_group_cleanup_tcl_text(
+        group_name=group_name,
+        group_kind=group_kind,
+    )
     return GeneratedPathGroupTcl(
         group_name=group_name,
         group_kind=group_kind,
         generated_tcl_text=generated_tcl_text,
+        cleanup_tcl_text=cleanup_tcl_text,
         from_set=from_set,
         to_set=to_set,
         emit_through=emit_through,
@@ -303,120 +246,6 @@ def render_generated_path_groups_tcl(
     )
 
 
-def cheap_resolve_generated_path_groups(
-    vivado_session: VivadoSession,
-    generated_tcl_export: GeneratedPathGroupTclExport | Mapping[str, Any] | Any,
-) -> GeneratedPathGroupResolutionExport:
-    tcl_export = _generated_tcl_export_payload(generated_tcl_export)
-    if not tcl_export.groups:
-        return GeneratedPathGroupResolutionExport(
-            generated_tcl_export=tcl_export,
-            records=(),
-            max_group_width=MAX_GROUP_WIDTH,
-        )
-    max_group_width = max(group.max_group_width for group in tcl_export.groups)
-    tcl_path = Path(vivado_session.project_root) / "tcl" / "feature_extraction.tcl"
-    group_requests = " ".join(
-        _generated_resolution_tcl_request(group) for group in tcl_export.groups
-    )
-    calls = [
-        f"source {tcl_word(tcl_path)}",
-        (
-            "fpl26_resolve_generated_path_group_tcl "
-            f"{max_group_width} [list {group_requests}]"
-        ),
-    ]
-    output = vivado_session.run_tcl(
-        "\n".join(calls),
-        operation="resolve_generated_path_group_tcl",
-    ).stdout
-    result = parse_generated_path_group_resolution_output(
-        output,
-        generated_tcl_export=tcl_export,
-        max_group_width=max_group_width,
-    )
-    if result.status != "ok":
-        raise GeneratedPathGroupTclError(
-            "generated path-group Tcl cheap resolution failed"
-        )
-    return result
-
-
-def parse_generated_path_group_resolution_output(
-    output: str,
-    *,
-    generated_tcl_export: GeneratedPathGroupTclExport | Mapping[str, Any] | Any,
-    max_group_width: int | None = None,
-) -> GeneratedPathGroupResolutionExport:
-    tcl_export = _generated_tcl_export_payload(generated_tcl_export)
-    max_group_width = (
-        max((group.max_group_width for group in tcl_export.groups), default=MAX_GROUP_WIDTH)
-        if max_group_width is None
-        else _generated_group_positive_int(max_group_width, "max_group_width")
-    )
-    header: dict[str, str] | None = None
-    records_by_name: dict[str, dict[str, str]] = {}
-    for line in output.splitlines():
-        if line.startswith(GENERATED_PATH_GROUP_RESOLUTION_HEADER_PREFIX + " "):
-            if header is not None:
-                raise GeneratedPathGroupTclError(
-                    "Duplicate generated path-group resolution header"
-                )
-            header = _parse_generated_status_line(
-                line,
-                GENERATED_PATH_GROUP_RESOLUTION_HEADER_PREFIX,
-            )
-            continue
-        if line.startswith(GENERATED_PATH_GROUP_RESOLUTION_RECORD_PREFIX + " "):
-            fields = _parse_generated_status_line(
-                line,
-                GENERATED_PATH_GROUP_RESOLUTION_RECORD_PREFIX,
-            )
-            group_name = _generated_require_field(fields, "group_name")
-            if group_name in records_by_name:
-                raise GeneratedPathGroupTclError(
-                    f"Duplicate generated path-group resolution record for {group_name}"
-                )
-            records_by_name[group_name] = fields
-
-    if header is None:
-        raise GeneratedPathGroupTclError(
-            f"Missing {GENERATED_PATH_GROUP_RESOLUTION_HEADER_PREFIX} record"
-        )
-    _validate_generated_resolution_header(
-        header,
-        group_count=tcl_export.group_count,
-        max_group_width=max_group_width,
-    )
-    if len(records_by_name) != tcl_export.group_count:
-        raise GeneratedPathGroupTclError(
-            "generated path-group resolution record count mismatch"
-        )
-
-    records: list[GeneratedPathGroupResolutionRecord] = []
-    expected_by_name = {group.group_name: group for group in tcl_export.groups}
-    for group in tcl_export.groups:
-        fields = records_by_name.get(group.group_name)
-        if fields is None:
-            raise GeneratedPathGroupTclError(
-                f"Missing generated path-group resolution record for {group.group_name}"
-            )
-        records.append(_parse_generated_resolution_record(fields, expected_group=group))
-    status = "ok" if all(record.status == "ok" for record in records) else "failed"
-    if set(records_by_name) != set(expected_by_name):
-        unexpected = sorted(set(records_by_name) - set(expected_by_name))
-        raise GeneratedPathGroupTclError(
-            "unexpected generated path-group resolution records: "
-            + ", ".join(unexpected)
-        )
-    return GeneratedPathGroupResolutionExport(
-        generated_tcl_export=tcl_export,
-        records=tuple(records),
-        max_group_width=max_group_width,
-        status=status,
-    )
-
-
 def _render_generated_path_group_tcl_text(
     *,
     group_name: str,
@@ -460,24 +289,28 @@ def _render_generated_path_group_tcl_text(
     return "\n".join(lines)
 
 
-def _generated_resolution_tcl_request(group: GeneratedPathGroupTcl) -> str:
-    through_kind = "" if group.emit_through is None else group.emit_through["object_kind"]
-    through_name = "" if group.emit_through is None else group.emit_through["object_name"]
-    return (
-        "[list "
-        f"{tcl_word(group.group_name)} "
-        f"{tcl_word(group.group_kind)} "
-        f"{tcl_word('true' if group.no_through_fallback else 'false')} "
-        f"{tcl_list_word(group.from_set)} "
-        f"{tcl_list_word(group.to_set)} "
-        f"{tcl_word(through_kind)} "
-        f"{tcl_word(through_name)} "
-        f"{group.group_width} "
-        f"{group.max_group_width} "
-        f"{tcl_list_word(group.covered_seed_path_ids)}"
-        "]"
-    )
-
+def _render_generated_path_group_cleanup_tcl_text(
+    *,
+    group_name: str,
+    group_kind: str,
+) -> str:
+    from_var = f"{group_name}_FROM"
+    to_var = f"{group_name}_TO"
+    if group_kind in _CLUSTERED_GROUP_KINDS:
+        through_var = f"{group_name}_THROUGH"
+        lines = [
+            "group_path -default \\",
+            f"  -from ${{{from_var}}} \\",
+            f"  -through ${{{through_var}}} \\",
+            f"  -to   ${{{to_var}}}",
+        ]
+    else:
+        lines = [
+            "group_path -default \\",
+            f"  -from ${{{from_var}}} \\",
+            f"  -to   ${{{to_var}}}",
+        ]
+    return "\n".join(lines)
 
 def _generated_path_group_duplicate_key(
     *,
@@ -553,10 +386,16 @@ def _generated_tcl_group_from_payload(
         raise GeneratedPathGroupTclError(
             "generated_tcl_text does not match deterministic rendering"
         )
+    cleanup_tcl_text = group_payload.get("cleanup_tcl_text")
+    if cleanup_tcl_text is not None and cleanup_tcl_text != group.cleanup_tcl_text:
+        raise GeneratedPathGroupTclError(
+            "cleanup_tcl_text does not match deterministic rendering"
+        )
     return GeneratedPathGroupTcl(
         group_name=group.group_name,
         group_kind=group.group_kind,
         generated_tcl_text=generated_tcl_text,
+        cleanup_tcl_text=group.cleanup_tcl_text,
         from_set=group.from_set,
         to_set=group.to_set,
         emit_through=group.emit_through,
@@ -592,7 +431,6 @@ def _generated_group_emit_through(group: Mapping[str, Any]) -> dict[str, str] | 
     return {
         "object_kind": object_kind,
         "object_name": object_name,
-        "resolver_kind": _GETTER_BY_THROUGH_KIND[object_kind],
     }
 
 
@@ -637,109 +475,6 @@ def _covered_seed_paths_for_generated_group(
 def _validate_safe_tcl_variable_name(value: str, field: str) -> None:
     if _SAFE_TCL_VARIABLE_RE.fullmatch(value) is None:
         raise GeneratedPathGroupTclError(f"{field} is not a safe Tcl variable name")
-
-
-def _validate_generated_resolution_header(
-    fields: Mapping[str, str],
-    *,
-    group_count: int,
-    max_group_width: int,
-) -> None:
-    if _generated_require_int(fields, "schema_version") != TCL_RECORD_SCHEMA_VERSION:
-        raise GeneratedPathGroupTclError("generated resolution schema_version mismatch")
-    if _generated_require_field(fields, "status") != "ok":
-        raise GeneratedPathGroupTclError("generated resolution header status is not ok")
-    if _generated_require_field(fields, "source") != GENERATED_PATH_GROUP_RESOLUTION_SOURCE:
-        raise GeneratedPathGroupTclError("generated resolution source mismatch")
-    if _generated_require_int(fields, "group_count") != group_count:
-        raise GeneratedPathGroupTclError("generated resolution group_count mismatch")
-    if _generated_require_int(fields, "max_group_width") != max_group_width:
-        raise GeneratedPathGroupTclError(
-            "generated resolution max_group_width mismatch"
-        )
-
-
-def _parse_generated_resolution_record(
-    fields: Mapping[str, str],
-    *,
-    expected_group: GeneratedPathGroupTcl,
-) -> GeneratedPathGroupResolutionRecord:
-    if _generated_require_int(fields, "schema_version") != TCL_RECORD_SCHEMA_VERSION:
-        raise GeneratedPathGroupTclError("generated group record schema mismatch")
-    group_name = _generated_require_field(fields, "group_name")
-    if group_name != expected_group.group_name:
-        raise GeneratedPathGroupTclError("generated group record name mismatch")
-    group_kind = _generated_require_field(fields, "group_kind")
-    if group_kind != expected_group.group_kind:
-        raise GeneratedPathGroupTclError("generated group record kind mismatch")
-    status = _generated_require_field(fields, "status")
-    if status not in {"ok", "error"}:
-        raise GeneratedPathGroupTclError(f"unsupported resolution status: {status}")
-    no_through_fallback = _generated_require_bool(fields, "no_through_fallback")
-    if no_through_fallback != expected_group.no_through_fallback:
-        raise GeneratedPathGroupTclError(
-            "generated group record no_through_fallback mismatch"
-        )
-    through_kind = fields.get("through_kind") or None
-    through_name = fields.get("through_name") or None
-    if through_kind is not None and through_kind not in _EMIT_THROUGH_KINDS:
-        raise GeneratedPathGroupTclError(f"unsupported through_kind: {through_kind}")
-    expected_through = expected_group.emit_through
-    if expected_through is None:
-        if through_kind is not None or through_name is not None:
-            raise GeneratedPathGroupTclError(
-                "fallback generated group record must not have through metadata"
-            )
-    else:
-        if through_kind != expected_through["object_kind"]:
-            raise GeneratedPathGroupTclError(
-                "generated group record through_kind mismatch"
-            )
-        if through_name != expected_through["object_name"]:
-            raise GeneratedPathGroupTclError(
-                "generated group record through_name mismatch"
-            )
-    group_width = _generated_require_int(fields, "group_width")
-    if group_width != expected_group.group_width:
-        raise GeneratedPathGroupTclError("generated group record width mismatch")
-    record_max_width = _generated_require_int(fields, "max_group_width")
-    if record_max_width != expected_group.max_group_width:
-        raise GeneratedPathGroupTclError(
-            "generated group record max_group_width mismatch"
-        )
-    from_count = _generated_require_int(fields, "from_count")
-    to_count = _generated_require_int(fields, "to_count")
-    through_count = _generated_require_int(fields, "through_count")
-    if status == "ok":
-        if from_count != len(expected_group.from_set) or to_count != len(expected_group.to_set):
-            raise GeneratedPathGroupTclError(
-                "generated group record from/to resolution count mismatch"
-            )
-        if expected_group.emit_through is None:
-            if through_count != 0:
-                raise GeneratedPathGroupTclError(
-                    "exact fallback group resolved unexpected through objects"
-                )
-        elif through_count < 1:
-            raise GeneratedPathGroupTclError(
-                "clustered group resolved empty through object set"
-            )
-    return GeneratedPathGroupResolutionRecord(
-        group_name=group_name,
-        group_kind=group_kind,
-        status=status,
-        no_through_fallback=no_through_fallback,
-        from_count=from_count,
-        to_count=to_count,
-        through_count=through_count,
-        through_kind=through_kind,
-        through_name=through_name,
-        group_width=group_width,
-        max_group_width=record_max_width,
-        duplicate_predicate=_generated_require_bool(fields, "duplicate_predicate"),
-        reason=fields.get("reason") or None,
-        message=fields.get("message") or None,
-    )
 
 
 def _parse_generated_status_line(line: str, prefix: str) -> dict[str, str]:

@@ -60,10 +60,6 @@ class FeatureArtifactWriterTests(unittest.TestCase):
         )
 
         self.assertEqual(
-            artifacts[contracts.VIVADO_CRITICAL_PATHS_ARTIFACT],
-            sources["seed_pool_export"].to_dict(),
-        )
-        self.assertEqual(
             artifacts[contracts.PATH_GROUP_SEED_POOL_ARTIFACT],
             sources["seed_pool_export"].to_dict(),
         )
@@ -84,8 +80,8 @@ class FeatureArtifactWriterTests(unittest.TestCase):
             sources["generated_tcl"].to_dict(),
         )
         self.assertEqual(
-            artifacts[contracts.GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT],
-            sources["tcl_resolution"].to_dict(),
+            artifacts[contracts.PATH_GROUP_EMIT_THROUGH_RESOLUTION_ARTIFACT],
+            sources["emit_through_resolution"].to_dict(),
         )
         self.assertEqual(
             artifacts[contracts.FINAL_FEATURE_MATRIX_ARTIFACT],
@@ -189,12 +185,13 @@ def _build_artifacts() -> dict:
 def _artifact_sources(snapshot) -> dict:
     return {
         "feature_snapshot": snapshot,
+        "timing_truth_snapshot": _ToDict({"source": "timing_truth"}),
         "seed_pool_export": _ToDict({"source": "seed_pool", "paths": [{"rank": 1}]}),
         "branch_extraction_report": _ToDict({"source": "branch"}),
         "anchor_resolution": _ToDict({"source": "anchor"}),
         "path_group_clustering": _ToDict({"source": "clustering"}),
         "generated_tcl": _ToDict({"source": "generated_tcl"}),
-        "tcl_resolution": _ToDict({"source": "tcl_resolution"}),
+        "emit_through_resolution": _ToDict({"source": "emit_through_resolution"}),
         "seed_clustering_checkpoint": {
             "schema_version": "seed_checkpoint_v1",
             "groups": [{"id": "PG_AUTO_0"}],

@@ -120,7 +120,10 @@ def test_runtime_scope_is_explicit_ordered_and_contains_selected_tcl_only() -> N
         lambda **_: _feature_result(
             feature_snapshot=snapshot,
             generated_tcl=_generated_tcl_export("PG_AUTO_0", "PG_AUTO_1"),
-            tcl_resolution=_tcl_resolution_export("PG_AUTO_0", "PG_AUTO_1"),
+            emit_through_resolution=_emit_through_resolution_export(
+                "PG_AUTO_0",
+                "PG_AUTO_1",
+            ),
         )
     )
 
@@ -513,7 +516,7 @@ def _feature_result(
     *,
     feature_snapshot: Any | None = None,
     generated_tcl: Any | None = None,
-    tcl_resolution: Any | None = None,
+    emit_through_resolution: Any | None = None,
 ) -> FeatureEvidenceExtractionResult:
     snapshot = feature_snapshot or evidence_feature_snapshot_object()
     return FeatureEvidenceExtractionResult(
@@ -525,7 +528,10 @@ def _feature_result(
         path_group_anchor_resolution={"anchors": "fixture"},
         path_group_clustering={"path_groups": "fixture"},
         path_group_generated_tcl=generated_tcl or _generated_tcl_export("PG_AUTO_0"),
-        path_group_tcl_resolution=tcl_resolution or _tcl_resolution_export("PG_AUTO_0"),
+        path_group_emit_through_resolution=(
+            emit_through_resolution
+            or _emit_through_resolution_export("PG_AUTO_0")
+        ),
         path_group_seed_clustering_checkpoint={},
         path_group_predicate_mapping_payload={},
         rapidwright_mapping_report={},
@@ -613,24 +619,18 @@ def _generated_tcl_export(*group_names: str) -> dict[str, Any]:
     }
 
 
-def _tcl_resolution_export(*group_names: str) -> dict[str, Any]:
+def _emit_through_resolution_export(*group_names: str) -> dict[str, Any]:
     return {
-        "schema_version": "path_group_tcl_resolution_v1",
+        "schema_version": "path_group_emit_through_resolution_v1",
         "status": "ok",
-        "groups": [
+        "attempts": [
             {
                 "group_name": group_name,
-                "group_kind": "critical_path_branch_cluster",
+                "candidate_index": 0,
                 "status": "ok",
-                "no_through_fallback": False,
-                "from_count": 1,
-                "to_count": 1,
+                "emit_through": {"object_kind": "net", "object_name": "top/net0"},
                 "through_count": 1,
-                "through_kind": "net",
-                "through_name": "top/net0",
-                "group_width": 1,
-                "max_group_width": 512,
-                "duplicate_predicate": False,
+                "resolved_object_name": "top/net0",
             }
             for group_name in group_names
         ],

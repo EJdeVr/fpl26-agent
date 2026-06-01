@@ -32,8 +32,8 @@ from fpl26_agent.features.llm_matrix import build_llm_feature_matrix
 from fpl26_agent.features.path_group_anchor_resolution import (
     PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA,
     PathGroupBranchAnchorResolution,
-    build_branch_anchor_candidates,
     build_lazy_path_groups_with_anchor_resolution,
+    build_resource_overlap_index,
 )
 from fpl26_agent.features.path_group_branch_extraction import (
     PATH_GROUP_BRANCH_EXTRACTION_SCHEMA,
@@ -42,7 +42,6 @@ from fpl26_agent.features.path_group_branch_extraction import (
 from fpl26_agent.features.path_group_creation import (
     GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER,
     GROUP_KIND_EXACT_SEED_BOUNDARY,
-    LOW_AMBIGUITY_VIVADO_OBJECT_FALLBACK_SOURCE,
     MAX_GROUP_WIDTH,
     N_GROUPS,
     PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA,
@@ -52,8 +51,12 @@ from fpl26_agent.features.path_groups.branch_extraction import (
     extract_path_group_branches,
 )
 from fpl26_agent.features.path_groups.generated_tcl import (
-    cheap_resolve_generated_path_groups,
     render_generated_path_groups_tcl,
+)
+from fpl26_agent.features.path_group_emit_through_resolution import (
+    PATH_GROUP_EMIT_THROUGH_RESOLUTION_SCHEMA,
+    PathGroupEmitThroughResolutionExport,
+    finalize_path_group_emit_throughs,
 )
 from fpl26_agent.features.rapidwright_mapping import (
     PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_SCHEMA,
@@ -83,9 +86,7 @@ from fpl26_agent.features.rapidwright_mapping import (
     validate_path_group_predicate_enrichment_report,
 )
 from fpl26_agent.features.vivado_path_groups import (
-    GENERATED_PATH_GROUP_RESOLUTION_SCHEMA,
     GENERATED_PATH_GROUP_TCL_SCHEMA,
-    GeneratedPathGroupResolutionExport,
     GeneratedPathGroupTclExport,
 )
 from fpl26_agent.features.vivado_timing import (
@@ -586,7 +587,7 @@ class FeatureEvidenceExtractionResult:
     path_group_anchor_resolution: PathGroupBranchAnchorResolution
     path_group_clustering: PathGroupBranchClustering
     path_group_generated_tcl: GeneratedPathGroupTclExport
-    path_group_tcl_resolution: GeneratedPathGroupResolutionExport
+    path_group_emit_through_resolution: PathGroupEmitThroughResolutionExport
     path_group_seed_clustering_checkpoint: Mapping[str, Any]
     path_group_predicate_mapping_payload: Mapping[str, Any]
     rapidwright_mapping_report: Mapping[str, Any]
@@ -661,10 +662,10 @@ def extract_feature_evidence(
         )
 
     with timed_operation(
-        "resolve_path_group_anchors",
+        "build_resource_overlap_index",
         {"requested_segment_count": branch_extraction_report.requested_segment_count},
     ):
-        anchor_candidates = build_branch_anchor_candidates(
+        resource_overlap_index = build_resource_overlap_index(
             seed_pool_export=seed_pool_export,
             branch_extraction_report=branch_extraction_report,
         )
@@ -677,10 +678,9 @@ def extract_feature_evidence(
         },
     ):
         lazy_group_result = build_lazy_path_groups_with_anchor_resolution(
-            vivado_session,
             seed_pool_export=seed_pool_export,
             branch_extraction_report=branch_extraction_report,
-            anchors=anchor_candidates,
+            overlap_index=resource_overlap_index,
             requested_groups=N_GROUPS,
             max_group_width=MAX_GROUP_WIDTH,
         )
@@ -688,19 +688,21 @@ def extract_feature_evidence(
         path_group_clustering = lazy_group_result.path_group_clustering
 
     with timed_operation(
+        "finalize_path_group_emit_throughs",
+        {"candidate_group_count": path_group_clustering.generated_groups},
+    ):
+        finalized_groups = finalize_path_group_emit_throughs(
+            vivado_session=vivado_session,
+            path_group_clustering=path_group_clustering,
+        )
+        path_group_clustering = finalized_groups.path_group_clustering
+        emit_through_resolution = finalized_groups.emit_through_resolution
+
+    with timed_operation(
         "render_generated_path_group_tcl",
         {"candidate_group_count": path_group_clustering.generated_groups},
     ):
         generated_tcl = render_generated_path_groups_tcl(path_group_clustering)
-
-    with timed_operation(
-        "resolve_generated_path_group_tcl",
-        {"candidate_group_count": generated_tcl.group_count},
-    ):
-        tcl_resolution = cheap_resolve_generated_path_groups(
-            vivado_session,
-            generated_tcl,
-        )
 
     with timed_operation(
         "validate_seed_clustering_checkpoint",
@@ -715,7 +717,7 @@ def extract_feature_evidence(
             anchor_resolution=anchor_resolution,
             path_group_clustering=path_group_clustering,
             generated_tcl=generated_tcl,
-            tcl_resolution=tcl_resolution,
+            emit_through_resolution=emit_through_resolution,
             operations=operations,
         )
 
@@ -829,7 +831,6 @@ def extract_feature_evidence(
             anchor_resolution=anchor_resolution,
             path_group_clustering=path_group_clustering,
             generated_tcl=generated_tcl,
-            tcl_resolution=tcl_resolution,
             predicate_mapping_payload=predicate_mapping_payload,
             rapidwright_enrichment_report=rapidwright_enrichment_report,
         )
@@ -882,7 +883,7 @@ def extract_feature_evidence(
             anchor_resolution=anchor_resolution,
             path_group_clustering=path_group_clustering,
             generated_tcl=generated_tcl,
-            tcl_resolution=tcl_resolution,
+            emit_through_resolution=emit_through_resolution,
             seed_clustering_checkpoint=seed_clustering_checkpoint,
             candidate_snapshot=candidate_snapshot,
             global_context_payload=global_context_payload,
@@ -902,7 +903,7 @@ def extract_feature_evidence(
         path_group_anchor_resolution=anchor_resolution,
         path_group_clustering=path_group_clustering,
         path_group_generated_tcl=generated_tcl,
-        path_group_tcl_resolution=tcl_resolution,
+        path_group_emit_through_resolution=emit_through_resolution,
         path_group_seed_clustering_checkpoint=seed_clustering_checkpoint,
         path_group_predicate_mapping_payload=predicate_mapping_payload,
         rapidwright_mapping_report=rapidwright_mapping_report,
@@ -984,7 +985,6 @@ def _build_production_candidate_snapshot(
     anchor_resolution: PathGroupBranchAnchorResolution,
     path_group_clustering: PathGroupBranchClustering,
     generated_tcl: GeneratedPathGroupTclExport,
-    tcl_resolution: GeneratedPathGroupResolutionExport,
     predicate_mapping_payload: Mapping[str, Any],
     rapidwright_enrichment_report: Mapping[str, Any],
 ) -> dict[str, Any]:
@@ -993,7 +993,6 @@ def _build_production_candidate_snapshot(
     anchor_payload = anchor_resolution.to_dict()
     clustering_payload = path_group_clustering.to_dict()
     generated_payload = generated_tcl.to_dict()
-    resolution_payload = tcl_resolution.to_dict()
     mapping_groups = {
         str(group["candidate_group_id"]): group
         for group in predicate_mapping_payload.get("candidate_groups", [])
@@ -1007,11 +1006,6 @@ def _build_production_candidate_snapshot(
     tcl_by_name = {
         str(group["group_name"]): group
         for group in generated_payload.get("groups", [])
-        if isinstance(group, Mapping) and isinstance(group.get("group_name"), str)
-    }
-    resolution_by_name = {
-        str(group["group_name"]): group
-        for group in resolution_payload.get("groups", [])
         if isinstance(group, Mapping) and isinstance(group.get("group_name"), str)
     }
     branch_status_counts = _branch_status_counts(branch_payload)
@@ -1030,7 +1024,17 @@ def _build_production_candidate_snapshot(
             )
         enrichment_group = enrichment_groups.get(group_id, {})
         generated_group = tcl_by_name.get(group_id, {})
-        resolution_group = resolution_by_name.get(group_id, {})
+        group_path_command = generated_group.get(
+            "group_path_command",
+            generated_group.get(
+                "generated_tcl_text",
+                raw_group.get("generated_tcl_text", ""),
+            ),
+        )
+        cleanup_group_path_command = generated_group.get(
+            "cleanup_group_path_command",
+            generated_group.get("cleanup_tcl_text", ""),
+        )
         covered_paths = _copy_json_like(mapping_group.get("covered_seed_paths", []))
         timing = _covered_seed_timing_summary(covered_paths)
         group_payload: dict[str, Any] = {
@@ -1063,10 +1067,6 @@ def _build_production_candidate_snapshot(
             "no_through_fallback": raw_group.get("no_through_fallback"),
             "match_anchor": _copy_json_like(raw_group.get("match_anchor")),
             "emit_through": _copy_json_like(raw_group.get("emit_through")),
-            "emit_through_resolver_kind": _mapping_value(
-                raw_group.get("emit_through"),
-                "resolver_kind",
-            ),
             "branch_extraction_source": raw_group.get("branch_extraction_source"),
             "branch_resolution_status_counts": _copy_json_like(
                 raw_group.get("branch_resolution_status_counts", {})
@@ -1085,20 +1085,14 @@ def _build_production_candidate_snapshot(
                 or 0
             ),
             "evidence_source": raw_group.get("evidence_source"),
-            "object_fallback_evidence": (
-                raw_group.get("evidence_source")
-                == LOW_AMBIGUITY_VIVADO_OBJECT_FALLBACK_SOURCE
-            ),
             "classification_summary": _copy_json_like(
                 raw_group.get("classification_summary", {})
             ),
             "admission_reason_counts": _admission_reason_counts(covered_paths),
             "rejection_samples": _copy_json_like(raw_group.get("rejection_samples", [])),
-            "generated_group_path_tcl": generated_group.get(
-                "generated_tcl_text",
-                raw_group.get("generated_tcl_text", ""),
-            ),
-            "generated_tcl_resolution": _copy_json_like(resolution_group),
+            "generated_group_path_tcl": group_path_command,
+            "group_path_command": group_path_command,
+            "cleanup_group_path_command": cleanup_group_path_command,
             "timing": timing,
             "representative_paths": _copy_json_like(
                 mapping_group.get("representative_paths", [])
@@ -1172,7 +1166,9 @@ def _build_production_candidate_snapshot(
             "anchor_resolution_schema": PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA,
             "clustering_schema": PATH_GROUP_OBJECT_FALLBACK_CLUSTERING_SCHEMA,
             "generated_tcl_schema": GENERATED_PATH_GROUP_TCL_SCHEMA,
-            "tcl_resolution_schema": GENERATED_PATH_GROUP_RESOLUTION_SCHEMA,
+            "emit_through_resolution_schema": (
+                PATH_GROUP_EMIT_THROUGH_RESOLUTION_SCHEMA
+            ),
             "requested_group_count": N_GROUPS,
             "generated_group_count": len(groups),
             "max_group_width": MAX_GROUP_WIDTH,
@@ -1193,7 +1189,7 @@ def _build_seed_clustering_checkpoint(
     anchor_resolution: PathGroupBranchAnchorResolution,
     path_group_clustering: PathGroupBranchClustering,
     generated_tcl: GeneratedPathGroupTclExport,
-    tcl_resolution: GeneratedPathGroupResolutionExport,
+    emit_through_resolution: PathGroupEmitThroughResolutionExport,
     operations: Sequence[Mapping[str, Any]],
 ) -> dict[str, Any]:
     seed_paths = seed_pool_export.paths
@@ -1221,12 +1217,6 @@ def _build_seed_clustering_checkpoint(
         for group in groups
         if isinstance(group, Mapping)
         and group.get("group_kind") == GROUP_KIND_EXACT_SEED_BOUNDARY
-    )
-    object_fallback_count = sum(
-        1
-        for group in groups
-        if isinstance(group, Mapping)
-        and group.get("evidence_source") == LOW_AMBIGUITY_VIVADO_OBJECT_FALLBACK_SOURCE
     )
     absolute_worst_id = "seed_path_0001" if seed_paths else None
     pg0 = next(
@@ -1270,9 +1260,9 @@ def _build_seed_clustering_checkpoint(
             "generated Tcl exists for every generated group",
         ),
         _checkpoint_check(
-            "tcl_resolution_status",
-            tcl_resolution.status == "ok",
-            "cheap Tcl resolution reports ok",
+            "emit_through_resolution_status",
+            emit_through_resolution.status == "ok",
+            "emit-through resolution/finalization reports ok",
         ),
     ]
     status = "no_failing_seed_paths" if not seed_paths else "ok"
@@ -1298,19 +1288,21 @@ def _build_seed_clustering_checkpoint(
             branch_payload
         ),
         "anchor_candidate_count": anchor_payload.get("anchor_count", 0),
-        "resolved_emit_through_count": anchor_payload.get(
-            "resolved_emit_through_count",
+        "selected_emit_through_count": anchor_payload.get(
+            "selected_emit_through_count",
             0,
         ),
         "clustered_group_count": clustered_count,
         "exact_seed_boundary_group_count": exact_count,
-        "object_fallback_group_count": object_fallback_count,
         "covered_seed_path_count": len(covered_ids),
         "seed_pool_covered_by_generated_groups": len(covered_ids),
         "max_group_width": MAX_GROUP_WIDTH,
         "max_observed_group_width": max_observed_width,
         "generated_tcl_group_count": generated_tcl.group_count,
-        "tcl_resolution_status": tcl_resolution.status,
+        "emit_through_resolution_status": emit_through_resolution.status,
+        "emit_through_resolution_attempt_count": (
+            emit_through_resolution.attempt_count
+        ),
         "timeline_operation_names": [
             str(operation.get("operation"))
             for operation in operations
@@ -1325,8 +1317,8 @@ def _build_seed_clustering_checkpoint(
                 contracts.PATH_GROUP_OBJECT_FALLBACK_CLUSTERS_ARTIFACT
             ),
             "path_group_generated_tcl": contracts.GENERATED_PATH_GROUP_TCL_ARTIFACT,
-            "path_group_tcl_resolution": (
-                contracts.GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT
+            "path_group_emit_through_resolution": (
+                contracts.PATH_GROUP_EMIT_THROUGH_RESOLUTION_ARTIFACT
             ),
         },
     }
@@ -2586,27 +2578,21 @@ def _validate_final_candidate_group_shape(
     generated_tcl = group.get("generated_group_path_tcl")
     if not isinstance(generated_tcl, str) or "group_path" not in generated_tcl:
         raise FeatureEvidenceExtractionError(f"{prefix}.generated_group_path_tcl missing")
+    group_path_command = group.get("group_path_command")
+    if group_path_command != generated_tcl:
+        raise FeatureEvidenceExtractionError(f"{prefix}.group_path_command mismatch")
+    cleanup_command = group.get("cleanup_group_path_command")
+    if not isinstance(cleanup_command, str) or "group_path -default" not in cleanup_command:
+        raise FeatureEvidenceExtractionError(
+            f"{prefix}.cleanup_group_path_command missing"
+        )
     if group_kind == GROUP_KIND_EXACT_SEED_BOUNDARY and "-through" in generated_tcl:
         raise FeatureEvidenceExtractionError(
             f"{prefix}.exact_seed_boundary generated Tcl contains -through"
         )
-    generated_tcl_resolution = group.get("generated_tcl_resolution")
-    if not isinstance(generated_tcl_resolution, Mapping):
-        raise FeatureEvidenceExtractionError(f"{prefix}.generated_tcl_resolution missing")
-    if generated_tcl_resolution.get("status") != "ok":
+    if group_kind == GROUP_KIND_EXACT_SEED_BOUNDARY and "-through" in cleanup_command:
         raise FeatureEvidenceExtractionError(
-            f"{prefix}.generated_tcl_resolution status is not ok"
-        )
-    for field_name in ("from_count", "to_count"):
-        if _int_for_sort(generated_tcl_resolution.get(field_name)) <= 0:
-            raise FeatureEvidenceExtractionError(
-                f"{prefix}.generated_tcl_resolution.{field_name} empty"
-            )
-    if group_kind == GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER and _int_for_sort(
-        generated_tcl_resolution.get("through_count")
-    ) <= 0:
-        raise FeatureEvidenceExtractionError(
-            f"{prefix}.generated_tcl_resolution.through_count empty"
+            f"{prefix}.exact_seed_boundary cleanup Tcl contains -through"
         )
     evidence_limits = group.get("evidence_limits")
     if not isinstance(evidence_limits, Mapping):

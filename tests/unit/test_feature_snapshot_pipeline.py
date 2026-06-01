@@ -35,7 +35,8 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
         self.assertIn("export_timing_truth_snapshot", source)
         self.assertIn("extract_path_group_branches", source)
         self.assertIn("create_path_group_clusters", source)
-        self.assertIn("resolve_generated_path_group_tcl", source)
+        self.assertIn("finalize_path_group_emit_throughs", source)
+        self.assertNotIn("resolve_generated_path_group_tcl", source)
         self.assertNotIn("build_candidate_path_group_snapshot", source)
         self.assertNotIn("validate_candidate_selectors", source)
         self.assertNotIn("validate_vivado_path_groups", source)
@@ -387,7 +388,7 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
             contracts.FEATURE_EXTRACTION_ARTIFACT_FILENAMES,
         )
         self.assertIn(
-            contracts.GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT,
+            contracts.PATH_GROUP_EMIT_THROUGH_RESOLUTION_ARTIFACT,
             contracts.FEATURE_EXTRACTION_ARTIFACT_FILENAMES,
         )
         self.assertNotIn(

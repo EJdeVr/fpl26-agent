@@ -153,7 +153,6 @@ INVALID_PHYSOPT_SNAPSHOT = "invalid_physopt_candidate_snapshot"
 INVALID_PHYSOPT_GROUP_SELECTION = "invalid_physopt_candidate_group_selection"
 MISSING_GENERATED_PATH_GROUP_TCL = "missing_generated_path_group_tcl"
 MISSING_GENERATED_VIVADO_PATH_GROUP_NAME = "missing_generated_vivado_path_group_name"
-PATH_GROUP_TCL_RESOLUTION_FAILED = "path_group_tcl_resolution_failed"
 UNSUPPORTED_GENERATED_PATH_GROUP_KIND = "unsupported_generated_path_group_kind"
 INVALID_GENERATED_PATH_GROUP_TCL = "invalid_generated_path_group_tcl"
 PHYSOPT_TOOL_FAILED = "physopt_tool_failed"
@@ -223,9 +222,6 @@ class PhysoptNormalizedParams:
         emit_through_summaries = [
             _json_ready_mapping(group.emit_through) for group in selected_groups
         ]
-        resolution_statuses = [
-            group.tcl_resolution.get("status") for group in selected_groups
-        ]
         return {
             "preset_ref": preset_ref,
             "physopt_mode": self.physopt_mode,
@@ -244,7 +240,6 @@ class PhysoptNormalizedParams:
             "covered_seed_counts": covered_seed_counts,
             "group_widths": group_widths,
             "emit_through_summaries": emit_through_summaries,
-            "path_group_tcl_resolution_statuses": resolution_statuses,
             "group_path_commands": group_path_commands,
             "cleanup_group_path_commands": cleanup_commands,
             "reports": {} if physopt_run is None else dict(physopt_run.reports),
@@ -266,7 +261,6 @@ class SelectedCandidatePathGroup:
     covered_seed_count: int
     group_width: int
     emit_through: Mapping[str, Any] | None
-    tcl_resolution: Mapping[str, Any]
     group_path_command: str
     cleanup_group_path_command: str
 
@@ -279,7 +273,6 @@ class SelectedCandidatePathGroup:
             "covered_seed_count": self.covered_seed_count,
             "group_width": self.group_width,
             "emit_through": _json_ready_mapping(self.emit_through),
-            "path_group_tcl_resolution_status": self.tcl_resolution.get("status"),
         }
 
 
@@ -518,13 +511,6 @@ def _resolve_generated_predicate_group(
             raise ValueError(UNSUPPORTED_GENERATED_PATH_GROUP_KIND)
     else:
         raise ValueError(UNSUPPORTED_GENERATED_PATH_GROUP_KIND)
-    resolution = _generated_tcl_resolution(group)
-    _validate_generated_tcl_resolution(
-        resolution,
-        group_id=group_id,
-        generated_name=generated_name,
-        group_kind=str(group_kind),
-    )
     create_command = _generated_group_tcl(group)
     _validate_generated_group_path_tcl(
         create_command,
@@ -555,7 +541,6 @@ def _resolve_generated_predicate_group(
         covered_seed_count=covered_seed_count,
         group_width=group_width,
         emit_through=emit_through,
-        tcl_resolution=dict(resolution),
         group_path_command=create_command,
         cleanup_group_path_command=cleanup_command,
     )
@@ -752,60 +737,10 @@ def _generated_path_group_name(group: Mapping[str, Any]) -> str:
 
 
 def _generated_group_tcl(group: Mapping[str, Any]) -> str:
-    value = group.get("generated_group_path_tcl")
+    value = group.get("group_path_command") or group.get("generated_group_path_tcl")
     if not isinstance(value, str) or not value.strip():
         raise ValueError(MISSING_GENERATED_PATH_GROUP_TCL)
     return value.strip()
-
-
-def _generated_tcl_resolution(group: Mapping[str, Any]) -> Mapping[str, Any]:
-    value = group.get("generated_tcl_resolution")
-    if not isinstance(value, Mapping):
-        raise ValueError(PATH_GROUP_TCL_RESOLUTION_FAILED)
-    return value
-
-
-def _validate_generated_tcl_resolution(
-    resolution: Mapping[str, Any],
-    *,
-    group_id: str,
-    generated_name: str,
-    group_kind: str,
-) -> None:
-    if resolution.get("group_name") not in {None, generated_name}:
-        raise ValueError(PATH_GROUP_TCL_RESOLUTION_FAILED)
-    if resolution.get("group_kind") not in {None, group_kind}:
-        raise ValueError(PATH_GROUP_TCL_RESOLUTION_FAILED)
-    if resolution.get("status") != "ok":
-        raise ValueError(PATH_GROUP_TCL_RESOLUTION_FAILED)
-    if _required_nonnegative_int(
-        resolution.get("from_count"),
-        PATH_GROUP_TCL_RESOLUTION_FAILED,
-    ) < 1:
-        raise ValueError(PATH_GROUP_TCL_RESOLUTION_FAILED)
-    if _required_nonnegative_int(
-        resolution.get("to_count"),
-        PATH_GROUP_TCL_RESOLUTION_FAILED,
-    ) < 1:
-        raise ValueError(PATH_GROUP_TCL_RESOLUTION_FAILED)
-    through_count = _required_nonnegative_int(
-        resolution.get("through_count", 0),
-        PATH_GROUP_TCL_RESOLUTION_FAILED,
-    )
-    if group_kind == GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER and through_count < 1:
-        raise ValueError(PATH_GROUP_TCL_RESOLUTION_FAILED)
-    if group_kind == GROUP_KIND_EXACT_SEED_BOUNDARY and through_count != 0:
-        raise ValueError(PATH_GROUP_TCL_RESOLUTION_FAILED)
-    if resolution.get("duplicate_predicate") is True:
-        raise ValueError(PATH_GROUP_TCL_RESOLUTION_FAILED)
-    resolution_width = resolution.get("group_width")
-    if resolution_width is not None and _required_nonnegative_int(
-        resolution_width,
-        PATH_GROUP_TCL_RESOLUTION_FAILED,
-    ) > MAX_GROUP_WIDTH:
-        raise ValueError(PATH_GROUP_TCL_RESOLUTION_FAILED)
-    if group_id == generated_name and resolution.get("group_name") not in {None, group_id}:
-        raise ValueError(PATH_GROUP_TCL_RESOLUTION_FAILED)
 
 
 def _required_bool(value: Any) -> bool:
@@ -1148,7 +1083,6 @@ def _provenance(
             "covered_seed_counts": [],
             "group_widths": [],
             "emit_through_summaries": [],
-            "path_group_tcl_resolution_statuses": [],
             "group_path_commands": [],
             "cleanup_group_path_commands": [],
             "reports": {},

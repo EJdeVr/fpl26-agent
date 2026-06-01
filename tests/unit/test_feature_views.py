@@ -96,20 +96,6 @@ class FeatureViewModuleTests(unittest.TestCase):
         self.assertEqual(group["emit_through_object_kind"], "net")
         self.assertFalse(group["no_through_fallback"])
         self.assertFalse(group["object_fallback_evidence"])
-        self.assertEqual(
-            group["generated_tcl_resolution"],
-            {
-                "status": "ok",
-                "no_through_fallback": False,
-                "from_count": 1,
-                "to_count": 1,
-                "through_count": 1,
-                "through_kind": "net",
-                "group_width": 1,
-                "max_group_width": 512,
-                "duplicate_predicate": False,
-            },
-        )
 
         forbidden_fields = {
             "generated_group_path_tcl",
@@ -127,7 +113,6 @@ class FeatureViewModuleTests(unittest.TestCase):
             "rapidwright_enrichment_report",
         }
         self.assertFalse(forbidden_fields & set(group))
-        self.assertFalse(forbidden_fields & set(group["generated_tcl_resolution"]))
 
     def test_path_group_index_accepts_full_snapshot_object(self) -> None:
         from fpl26_agent.features.views.path_group_index_view import (

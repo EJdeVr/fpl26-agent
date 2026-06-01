@@ -473,42 +473,6 @@ proc fpl26_export_timing_truth_snapshot {
     }
 }
 
-proc fpl26_feature_resolve_pin {role pin_name} {
-    if {$pin_name eq ""} {
-        error "$role must be non-empty"
-    }
-    set exact_filter [fpl26_feature_exact_name_filter $pin_name]
-    set matches [get_pins -quiet -hierarchical -filter $exact_filter]
-    set exact_matches [list]
-    foreach pin $matches {
-        set resolved_name [get_property NAME $pin]
-        if {$resolved_name eq $pin_name} {
-            lappend exact_matches $pin
-        }
-    }
-    set count [llength $exact_matches]
-    if {$count != 1} {
-        error "$role exact pin resolution count was $count for pin '$pin_name'"
-    }
-    return [lindex $exact_matches 0]
-}
-
-proc fpl26_feature_resolve_pin_list {role pin_names require_non_empty} {
-    if {$require_non_empty && [llength $pin_names] < 1} {
-        error "$role must contain at least one pin"
-    }
-    set resolved {}
-    set seen_names {}
-    foreach pin_name $pin_names {
-        if {[lsearch -exact $seen_names $pin_name] >= 0} {
-            error "$role contains duplicate pin '$pin_name'"
-        }
-        lappend seen_names $pin_name
-        lappend resolved [fpl26_feature_resolve_pin $role $pin_name]
-    }
-    return $resolved
-}
-
 proc fpl26_feature_emit_through_getter {object_kind} {
     if {$object_kind eq "pin"} {
         return get_pins
@@ -556,339 +520,54 @@ proc fpl26_feature_resolve_exact_emit_through_object {object_kind object_name} {
     return $exact_matches
 }
 
-proc fpl26_feature_resolve_generated_path_group_pin_cached {cache_var role pin_name} {
-    upvar 1 $cache_var cache
-    if {[info exists cache($pin_name)]} {
-        return [lindex $cache($pin_name) 0]
-    }
-    set resolved [fpl26_feature_resolve_pin $role $pin_name]
-    set cache($pin_name) [list $resolved]
-    return $resolved
-}
+proc fpl26_resolve_path_group_emit_through_candidate {group_name candidate_index object_kind object_name} {
+    set status error
+    set reason {}
+    set message {}
+    set through_count 0
+    set resolved_object_name {}
 
-proc fpl26_feature_prewarm_generated_path_group_pin_cache {cache_var role pin_names} {
-    upvar 1 $cache_var cache
-    set missing_names {}
-    set lookup_names {}
-    foreach pin_name $pin_names {
-        if {[info exists cache($pin_name)]} {
-            continue
-        }
-        lappend missing_names $pin_name
-        lappend lookup_names [fpl26_feature_glob_escape $pin_name]
-    }
-    if {[llength $missing_names] < 1} {
-        return
-    }
-    array set batch_matches {}
-    foreach pin_name $missing_names {
-        set batch_matches($pin_name) {}
-    }
-    foreach pin [get_pins -quiet $lookup_names] {
-        set resolved_name [get_property NAME $pin]
-        if {[info exists batch_matches($resolved_name)]} {
-            lappend batch_matches($resolved_name) $pin
-        }
-    }
-    foreach pin_name $missing_names {
-        set matches $batch_matches($pin_name)
-        if {[llength $matches] == 1} {
-            set cache($pin_name) [list [lindex $matches 0]]
-        } else {
-            set cache($pin_name) [list [fpl26_feature_resolve_pin $role $pin_name]]
-        }
-    }
-}
-
-proc fpl26_feature_resolve_generated_path_group_pin_list_cached {cache_var role pin_names require_non_empty} {
-    upvar 1 $cache_var cache
-    if {$require_non_empty && [llength $pin_names] < 1} {
-        error "$role must contain at least one pin"
-    }
-    set resolved {}
-    set seen_names {}
-    foreach pin_name $pin_names {
-        if {[lsearch -exact $seen_names $pin_name] >= 0} {
-            error "$role contains duplicate pin '$pin_name'"
-        }
-        lappend seen_names $pin_name
-    }
-    fpl26_feature_prewarm_generated_path_group_pin_cache cache $role $seen_names
-    foreach pin_name $pin_names {
-        lappend resolved [fpl26_feature_resolve_generated_path_group_pin_cached cache $role $pin_name]
-    }
-    return $resolved
-}
-
-proc fpl26_feature_resolve_generated_path_group_through_cached {cache_var object_kind object_name} {
-    upvar 1 $cache_var cache
-    set cache_key [list $object_kind $object_name]
-    if {[info exists cache($cache_key)]} {
-        return [lindex $cache($cache_key) 0]
-    }
-    set exact_objects [fpl26_feature_resolve_exact_emit_through_object $object_kind $object_name]
-    set cache($cache_key) [list $exact_objects]
-    return $exact_objects
-}
-
-proc fpl26_resolve_path_group_emit_through_objects {requests} {
-    set step validate_inputs
     if {[catch {
-        set record_fields {}
-        set seen_records {}
-        array set lookup_cache {}
-        set resolved_count 0
-        set unresolved_count 0
-        set ambiguous_count 0
-
-        foreach request $requests {
-            if {[llength $request] != 3} {
-                error "emit-through resolution request must contain anchor_instance_id object_kind object_name"
-            }
-            lassign $request anchor_instance_id object_kind object_name
-            if {$anchor_instance_id eq ""} {
-                error "anchor_instance_id must be non-empty"
-            }
-            if {$object_name eq ""} {
-                error "object_name must be non-empty"
-            }
-            set getter [fpl26_feature_emit_through_getter $object_kind]
-            set record_key [list $anchor_instance_id $object_kind $object_name]
-            if {[lsearch -exact $seen_records $record_key] >= 0} {
-                continue
-            }
-            lappend seen_records $record_key
-            set lookup_key [list $object_kind $object_name]
-            if {[info exists lookup_cache($lookup_key)]} {
-                lassign $lookup_cache($lookup_key) resolved_names
-            } else {
-                set exact_objects [fpl26_feature_resolve_exact_emit_through_object $object_kind $object_name]
-                set resolved_names {}
-                foreach object $exact_objects {
-                    set resolved_name [get_property NAME $object]
-                    if {$resolved_name ne ""} {
-                        lappend resolved_names $resolved_name
-                    }
-                }
-                set lookup_cache($lookup_key) [list $resolved_names]
-            }
-            set resolved_object_count [llength $resolved_names]
-            set status unresolved
-            set resolved_name {}
-            if {$resolved_object_count == 1} {
-                set status resolved
-                set resolved_name [lindex $resolved_names 0]
-                incr resolved_count
-            } elseif {$resolved_object_count > 1} {
-                set status ambiguous
-                incr ambiguous_count
-            } else {
-                incr unresolved_count
-            }
-            lappend record_fields [list \
-                schema_version 1 \
-                anchor_instance_id $anchor_instance_id \
-                object_kind $object_kind \
-                object_name $object_name \
-                getter $getter \
-                status $status \
-                resolved_name $resolved_name \
-                resolved_names [fpl26_feature_join_names $resolved_names] \
-                resolved_count $resolved_object_count]
+        if {$group_name eq ""} {
+            error "group_name must be non-empty"
         }
-
-        fpl26_feature_put_record FPL26_FEATURE_EMIT_THROUGH_RESOLUTION_EXPORT [list \
-            schema_version 1 \
-            status ok \
-            source {Vivado get_pins/get_nets/get_cells} \
-            requested_object_count [llength $record_fields] \
-            unique_lookup_count [array size lookup_cache] \
-            resolved_object_count $resolved_count \
-            unresolved_object_count $unresolved_count \
-            ambiguous_object_count $ambiguous_count]
-        foreach fields $record_fields {
-            fpl26_feature_put_record FPL26_FEATURE_EMIT_THROUGH_RESOLUTION $fields
+        if {![string is integer -strict $candidate_index] || $candidate_index < 0} {
+            error "candidate_index must be a non-negative integer"
         }
-    } message]} {
-        fpl26_feature_error $step emit_through_resolution_failed $message
-        error $message
-    }
-}
-
-proc fpl26_resolve_generated_path_group_tcl {max_group_width groups} {
-    set step validate_inputs
-    if {[catch {
-        if {![string is integer -strict $max_group_width] || $max_group_width < 1} {
-            error "max_group_width must be a positive integer"
+        fpl26_feature_emit_through_getter $object_kind
+        if {$object_name eq ""} {
+            error "emit-through object name must be non-empty"
         }
-        set record_fields {}
-        set ok_count 0
-        set failed_count 0
-        set seen_predicates {}
-        array set generated_path_group_pin_cache {}
-        array set generated_path_group_through_cache {}
-
-        foreach group $groups {
+        set through_objects [fpl26_feature_resolve_exact_emit_through_object $object_kind $object_name]
+        set through_count [llength $through_objects]
+        if {$through_count == 1} {
             set status ok
-            set reason {}
-            set message {}
-            set group_name {}
-            set group_kind {}
-            set no_through_fallback false
-            set from_names {}
-            set to_names {}
-            set through_kind {}
-            set through_name {}
-            set group_width 0
-            set group_max_width $max_group_width
-            set covered_seed_path_ids {}
-            set from_count 0
-            set to_count 0
-            set through_count 0
-            set duplicate_predicate false
-
-            if {[catch {
-                if {[llength $group] != 10} {
-                    error "generated path-group record must contain 10 fields"
-                }
-                lassign $group \
-                    group_name group_kind no_through_fallback from_names to_names \
-                    through_kind through_name group_width group_max_width \
-                    covered_seed_path_ids
-                if {$group_name eq ""} {
-                    error "group_name must be non-empty"
-                }
-                if {$group_kind ne "critical_path_branch_cluster" && $group_kind ne "exact_seed_boundary"} {
-                    error "unsupported group_kind '$group_kind'"
-                }
-                if {$no_through_fallback ne "true" && $no_through_fallback ne "false"} {
-                    error "no_through_fallback must be true or false"
-                }
-                if {[llength $from_names] < 1} {
-                    error "from_set must contain at least one pin"
-                }
-                if {[llength $to_names] < 1} {
-                    error "to_set must contain at least one pin"
-                }
-                if {[llength $covered_seed_path_ids] < 1} {
-                    error "covered_seed_path_ids must not be empty"
-                }
-                if {![string is integer -strict $group_width] || $group_width < 0} {
-                    error "group_width must be a non-negative integer"
-                }
-                if {![string is integer -strict $group_max_width] || $group_max_width < 1} {
-                    error "group max width must be a positive integer"
-                }
-                if {$group_max_width > $max_group_width} {
-                    error "group max width exceeds request max_group_width"
-                }
-
-                set unique_from [lsort -unique $from_names]
-                set unique_to [lsort -unique $to_names]
-                if {[llength $unique_from] != [llength $from_names]} {
-                    error "from_set contains duplicate pins"
-                }
-                if {[llength $unique_to] != [llength $to_names]} {
-                    error "to_set contains duplicate pins"
-                }
-                set computed_width [expr {[llength $unique_from] * [llength $unique_to]}]
-                if {$computed_width != $group_width} {
-                    error "group_width does not match from/to set sizes"
-                }
-                if {$group_width > $group_max_width} {
-                    error "group_width exceeds max_group_width"
-                }
-
-                if {$group_kind eq "exact_seed_boundary"} {
-                    if {$no_through_fallback ne "true"} {
-                        error "exact_seed_boundary requires no_through_fallback"
-                    }
-                    if {$through_kind ne "" || $through_name ne ""} {
-                        error "exact_seed_boundary must not include through object"
-                    }
-                    if {[llength $covered_seed_path_ids] != 1} {
-                        error "exact_seed_boundary must cover exactly one seed path"
-                    }
-                } else {
-                    if {$no_through_fallback ne "false"} {
-                        error "clustered group cannot be no_through_fallback"
-                    }
-                    fpl26_feature_emit_through_getter $through_kind
-                    if {$through_name eq ""} {
-                        error "clustered group through_name must be non-empty"
-                    }
-                }
-
-                set predicate_key [list \
-                    $group_kind \
-                    [lsort $covered_seed_path_ids] \
-                    $unique_from \
-                    $unique_to \
-                    $through_kind \
-                    $through_name \
-                    $no_through_fallback]
-                if {[lsearch -exact $seen_predicates $predicate_key] >= 0} {
-                    set duplicate_predicate true
-                    error "duplicate generated path-group predicate"
-                }
-                lappend seen_predicates $predicate_key
-
-                set from_objects [fpl26_feature_resolve_generated_path_group_pin_list_cached generated_path_group_pin_cache generated_path_group_from $from_names 1]
-                set to_objects [fpl26_feature_resolve_generated_path_group_pin_list_cached generated_path_group_pin_cache generated_path_group_to $to_names 1]
-                set from_count [llength $from_objects]
-                set to_count [llength $to_objects]
-
-                if {$group_kind ne "exact_seed_boundary"} {
-                    set through_objects [fpl26_feature_resolve_generated_path_group_through_cached generated_path_group_through_cache $through_kind $through_name]
-                    set through_count [llength $through_objects]
-                    if {$through_count != 1} {
-                        error [format "through object exact resolution count was %d for '%s'" $through_count $through_name]
-                    }
-                }
-            } group_message]} {
-                set status error
-                set reason generated_path_group_resolution_failed
-                set message $group_message
-            }
-
-            if {$status eq "ok"} {
-                incr ok_count
-            } else {
-                incr failed_count
-            }
-            lappend record_fields [list \
-                schema_version 1 \
-                status $status \
-                group_name $group_name \
-                group_kind $group_kind \
-                no_through_fallback $no_through_fallback \
-                from_count $from_count \
-                to_count $to_count \
-                through_count $through_count \
-                through_kind $through_kind \
-                through_name $through_name \
-                group_width $group_width \
-                max_group_width $group_max_width \
-                duplicate_predicate $duplicate_predicate \
-                reason $reason \
-                message $message]
+            set resolved_object_name [get_property NAME [lindex $through_objects 0]]
+        } elseif {$through_count == 0} {
+            set status unresolved
+            set reason emit_through_unresolved
+        } else {
+            set status ambiguous
+            set reason emit_through_ambiguous
         }
-
-        fpl26_feature_put_record FPL26_FEATURE_GENERATED_PATH_GROUP_RESOLUTION [list \
-            schema_version 1 \
-            status ok \
-            source {Vivado generated path-group Tcl cheap resolution} \
-            group_count [llength $groups] \
-            ok_group_count $ok_count \
-            failed_group_count $failed_count \
-            max_group_width $max_group_width]
-        foreach fields $record_fields {
-            fpl26_feature_put_record FPL26_FEATURE_GENERATED_PATH_GROUP_RECORD $fields
-        }
-    } message]} {
-        fpl26_feature_error $step generated_path_group_resolution_failed $message
-        error $message
+    } caught_message]} {
+        set status error
+        set reason emit_through_resolution_failed
+        set message $caught_message
     }
+
+    fpl26_feature_put_record FPL26_FEATURE_EMIT_THROUGH_RESOLUTION [list \
+        schema_version 1 \
+        status $status \
+        source {Vivado single emit-through exact resolution} \
+        group_name $group_name \
+        candidate_index $candidate_index \
+        object_kind $object_kind \
+        object_name $object_name \
+        through_count $through_count \
+        resolved_object_name $resolved_object_name \
+        reason $reason \
+        message $message]
 }
 
 proc fpl26_feature_unique_list {values} {

@@ -1,0 +1,3 @@
+## Prompt 7
+
+- Sequential `emit_through` finalization currently falls back to an exact seed-boundary group when all candidates for the selected indexed resource fail exact Vivado resolution. It does not try the next ranked resource because the Prompt 6 clustering artifact retains only the selected resource and its ordered emit-through handles, not alternate ranked resources. The fallback keeps planner-visible groups finalized and avoids reintroducing broad Vivado resolution; adding alternate-resource retry should be done with a compact retained ranked-resource contract rather than reviving eager anchor materialization.

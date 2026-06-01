@@ -247,7 +247,7 @@ class TclContractTests(unittest.TestCase):
         self.assertIn("proc fpl26_feature_limited_list", helper)
         self.assertIn("timing_path_max_ordered_pins $max_ordered_pins", helper)
         self.assertIn("ordered_pins [fpl26_feature_join_object_names $emitted_pins]", helper)
-        self.assertIn("proc fpl26_feature_emit_minimal_timing_path", helper)
+        self.assertIn("proc fpl26_feature_emit_timing_truth_path", helper)
         self.assertNotIn("ordered_cells [fpl26_feature_join_object_names", helper)
         self.assertNotIn("ordered_nets [fpl26_feature_branch_net_names", helper)
         self.assertNotIn("evidence_limit_" + "branch_records", helper)
@@ -260,99 +260,50 @@ class TclContractTests(unittest.TestCase):
         self.assertNotIn("proc fpl26_feature_" + "branch_net_for_pair", helper)
         self.assertNotIn("get_nets " + "-segments -quiet -of_objects $pin", helper)
 
-    def test_emit_through_resolver_is_exact_and_read_only(self) -> None:
+    def test_feature_extraction_does_not_define_clustering_emit_through_resolver(self) -> None:
         helper = self._feature_extraction_helper()
-        start = helper.index("proc fpl26_resolve_path_group_emit_through_objects")
+
+        self.assertNotIn("proc fpl26_resolve_path_group_emit_through_objects", helper)
+        self.assertNotIn("FPL26_FEATURE_EMIT_THROUGH_RESOLUTION_EXPORT", helper)
+
+    def test_emit_through_resolution_is_single_candidate_only(self) -> None:
+        helper = self._feature_extraction_helper()
+        start = helper.index("proc fpl26_resolve_path_group_emit_through_candidate")
         end = helper.index("\nproc ", start + 1)
         body = helper[start:end]
 
-        self.assertIn("get_pins", body)
-        self.assertIn("get_nets", body)
-        self.assertIn("get_cells", body)
-        self.assertIn("FPL26_FEATURE_EMIT_THROUGH_RESOLUTION_EXPORT", body)
+        self.assertIn("fpl26_feature_resolve_exact_emit_through_object", body)
         self.assertIn("FPL26_FEATURE_EMIT_THROUGH_RESOLUTION", body)
         self.assertNotIn("group_path", body)
         self.assertNotIn("report_timing -group", body)
         self.assertNotIn("get_timing_paths", body)
+        self.assertNotIn("from_set", body)
+        self.assertNotIn("to_set", body)
+        self.assertNotIn("group_width", body)
         self.assertNotIn("set_false_path", body)
 
-    def test_generated_path_group_resolution_uses_read_only_object_resolution(self) -> None:
-        helper = self._feature_extraction_helper()
-        start = helper.index("proc fpl26_resolve_generated_path_group_tcl")
-        end = helper.index("\nproc ", start + 1)
-        body = helper[start:end]
-
-        self.assertIn("array set generated_path_group_pin_cache {}", body)
-        self.assertIn("array set generated_path_group_through_cache {}", body)
-        self.assertIn(
-            "fpl26_feature_resolve_generated_path_group_pin_list_cached "
-            "generated_path_group_pin_cache generated_path_group_from",
-            body,
-        )
-        self.assertIn(
-            "fpl26_feature_resolve_generated_path_group_pin_list_cached "
-            "generated_path_group_pin_cache generated_path_group_to",
-            body,
-        )
-        self.assertIn(
-            "fpl26_feature_resolve_generated_path_group_through_cached "
-            "generated_path_group_through_cache",
-            body,
-        )
-        self.assertIn("FPL26_FEATURE_GENERATED_PATH_GROUP_RESOLUTION", body)
-        self.assertIn("FPL26_FEATURE_GENERATED_PATH_GROUP_RECORD", body)
-        self.assertNotIn("group_path", body)
-        self.assertNotIn("report_timing -group", body)
-        self.assertNotIn("get_timing_paths", body)
-        self.assertNotIn("set_false_path", body)
-        self.assertNotIn("fpl26_validate_candidate_selector", helper)
-        self.assertNotIn("fpl26_validate_generated_path_group", helper)
-
-    def test_generated_path_group_resolution_cache_helpers_remain_strict(self) -> None:
+    def test_old_generated_path_group_resolution_helpers_are_deleted(self) -> None:
         helper = self._feature_extraction_helper()
 
-        pin_start = helper.index(
-            "proc fpl26_feature_resolve_generated_path_group_pin_cached"
+        self.assertNotIn("proc fpl26_resolve_generated_path_group_tcl", helper)
+        self.assertNotIn(
+            "proc fpl26_feature_resolve_generated_path_group_pin_cached",
+            helper,
         )
-        pin_end = helper.index("\nproc ", pin_start + 1)
-        pin_body = helper[pin_start:pin_end]
-        self.assertIn("upvar 1 $cache_var cache", pin_body)
-        self.assertIn("fpl26_feature_resolve_pin $role $pin_name", pin_body)
-
-        prewarm_start = helper.index(
-            "proc fpl26_feature_prewarm_generated_path_group_pin_cache"
+        self.assertNotIn(
+            "proc fpl26_feature_prewarm_generated_path_group_pin_cache",
+            helper,
         )
-        prewarm_end = helper.index("\nproc ", prewarm_start + 1)
-        prewarm_body = helper[prewarm_start:prewarm_end]
-        self.assertIn("get_pins -quiet $lookup_names", prewarm_body)
-        self.assertIn("fpl26_feature_glob_escape $pin_name", prewarm_body)
-        self.assertIn("fpl26_feature_resolve_pin $role $pin_name", prewarm_body)
-
-        list_start = helper.index(
-            "proc fpl26_feature_resolve_generated_path_group_pin_list_cached"
+        self.assertNotIn(
+            "proc fpl26_feature_resolve_generated_path_group_pin_list_cached",
+            helper,
         )
-        list_end = helper.index("\nproc ", list_start + 1)
-        list_body = helper[list_start:list_end]
-        self.assertIn("contains duplicate pin", list_body)
-        self.assertIn(
-            "fpl26_feature_prewarm_generated_path_group_pin_cache",
-            list_body,
+        self.assertNotIn(
+            "proc fpl26_feature_resolve_generated_path_group_through_cached",
+            helper,
         )
-        self.assertIn(
-            "fpl26_feature_resolve_generated_path_group_pin_cached",
-            list_body,
-        )
-
-        through_start = helper.index(
-            "proc fpl26_feature_resolve_generated_path_group_through_cached"
-        )
-        through_end = helper.index("\nproc ", through_start + 1)
-        through_body = helper[through_start:through_end]
-        self.assertIn("upvar 1 $cache_var cache", through_body)
-        self.assertIn(
-            "fpl26_feature_resolve_exact_emit_through_object",
-            through_body,
-        )
+        self.assertNotIn("FPL26_FEATURE_GENERATED_PATH_GROUP_RESOLUTION", helper)
+        self.assertNotIn("FPL26_FEATURE_GENERATED_PATH_GROUP_RECORD", helper)
 
 
 if __name__ == "__main__":

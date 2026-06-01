@@ -8,7 +8,6 @@ from fpl26_agent.features.views.common import (
     candidate_path_group_snapshot_payload,
     copy_json_like,
     mapping,
-    mapping_or_empty,
     non_negative_int,
     positive_int_or_fallback,
     project_mapping_fields,
@@ -46,19 +45,6 @@ _GROUP_INDEX_FIELDS = (
     "no_through_fallback",
     "object_fallback_evidence",
 )
-
-_TCL_RESOLUTION_FIELDS = (
-    "status",
-    "no_through_fallback",
-    "from_count",
-    "to_count",
-    "through_count",
-    "through_kind",
-    "group_width",
-    "max_group_width",
-    "duplicate_predicate",
-)
-
 
 def build_path_group_index_view(
     snapshot_or_candidate_path_group_snapshot: Mapping[str, Any] | Any,
@@ -145,16 +131,8 @@ def _project_group_index_entry(
         group.get("current_rank"),
         fallback=fallback_rank,
     )
-    resolution = _project_tcl_resolution(group.get("generated_tcl_resolution"))
-    if resolution:
-        projected["generated_tcl_resolution"] = resolution
     return projected
 
 
 def _project_path_group_creation(value: Any) -> dict[str, Any]:
     return project_mapping_fields(value, _PATH_GROUP_CREATION_FIELDS)
-
-
-def _project_tcl_resolution(value: Any) -> dict[str, Any]:
-    resolution = mapping_or_empty(value)
-    return project_mapping_fields(resolution, _TCL_RESOLUTION_FIELDS)

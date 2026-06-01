@@ -314,12 +314,10 @@ class FeatureProvider:
             dependency_values=(
                 result.feature_snapshot.candidate_path_group_snapshot,
                 result.path_group_generated_tcl,
-                result.path_group_tcl_resolution,
             ),
             compute=lambda: build_runtime_scope_view(
                 result.feature_snapshot,
                 result.path_group_generated_tcl,
-                result.path_group_tcl_resolution,
                 group_id_tuple,
             ),
         )

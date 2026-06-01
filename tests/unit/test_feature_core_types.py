@@ -171,7 +171,7 @@ _RESULT_FIELDS = (
     "path_group_anchor_resolution",
     "path_group_clustering",
     "path_group_generated_tcl",
-    "path_group_tcl_resolution",
+    "path_group_emit_through_resolution",
     "path_group_seed_clustering_checkpoint",
     "path_group_predicate_mapping_payload",
     "rapidwright_mapping_report",

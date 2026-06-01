@@ -6,7 +6,6 @@ from typing import Any
 
 
 __all__ = [
-    "cheap_resolve_generated_path_groups",
     "export_failing_seed_pool",
     "extract_path_group_branches",
     "render_generated_path_group_tcl",
@@ -25,11 +24,7 @@ def __getattr__(name: str) -> Any:
         )
 
         return extract_path_group_branches
-    if name in {
-        "cheap_resolve_generated_path_groups",
-        "render_generated_path_group_tcl",
-        "render_generated_path_groups_tcl",
-    }:
+    if name in {"render_generated_path_group_tcl", "render_generated_path_groups_tcl"}:
         from fpl26_agent.features.path_groups import generated_tcl
 
         return getattr(generated_tcl, name)

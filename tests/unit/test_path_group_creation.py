@@ -105,7 +105,8 @@ def test_clustered_group_invariants_and_derived_sets() -> None:
     assert group.group_width == 4
     assert group.match_anchor is not None
     assert group.emit_through is not None
-    assert group.emit_through.resolver_kind == "get_nets"
+    assert group.emit_through.object_kind == "net"
+    assert group.emit_through.object_name == "top/shared_net"
     assert group.to_dict()["branch_resolution_status_counts"] == {
         "resolved": 2,
         "unresolved": 0,

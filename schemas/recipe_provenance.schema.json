@@ -239,10 +239,6 @@
                 "type": "array",
                 "items": { "type": ["object", "null"] }
               },
-              "path_group_tcl_resolution_statuses": {
-                "type": "array",
-                "items": { "type": ["string", "null"] }
-              },
               "group_path_commands": {
                 "type": "array",
                 "items": { "type": "string", "minLength": 1 }

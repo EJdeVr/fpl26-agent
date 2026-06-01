@@ -19,7 +19,7 @@ def build_production_feature_artifacts(
     anchor_resolution: Any,
     path_group_clustering: Any,
     generated_tcl: Any,
-    tcl_resolution: Any,
+    emit_through_resolution: Any,
     seed_clustering_checkpoint: Mapping[str, Any],
     candidate_snapshot: Mapping[str, Any],
     global_context_payload: Mapping[str, Any],
@@ -47,7 +47,9 @@ def build_production_feature_artifacts(
             path_group_clustering.to_dict()
         ),
         contracts.GENERATED_PATH_GROUP_TCL_ARTIFACT: generated_tcl.to_dict(),
-        contracts.GENERATED_PATH_GROUP_RESOLUTION_ARTIFACT: tcl_resolution.to_dict(),
+        contracts.PATH_GROUP_EMIT_THROUGH_RESOLUTION_ARTIFACT: (
+            emit_through_resolution.to_dict()
+        ),
         contracts.PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT: _copy_json_like(
             seed_clustering_checkpoint
         ),

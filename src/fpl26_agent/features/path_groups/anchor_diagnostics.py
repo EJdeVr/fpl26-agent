@@ -9,7 +9,6 @@ from fpl26_agent.features.path_groups.models import (
     PathGroupPredicate,
 )
 from fpl26_agent.features.path_groups.anchor_candidates import (
-    EmitThroughCandidate,
     _json_copy,
     _mapping,
     _sequence,
@@ -44,24 +43,17 @@ def _lazy_path_group_artifact_entry(
             "chosen_anchor_tie_break_fields"
         )
         payload["classification_summary"] = details.get("classification_summary")
-        payload["lazy_candidate_rank"] = details.get("lazy_candidate_rank")
-        payload["lazy_candidate_pairs_attempted"] = details.get(
-            "lazy_candidate_pairs_attempted"
-        )
+        payload["selected_resource_key"] = details.get("selected_resource_key")
+        payload["selected_resource_kind"] = details.get("selected_resource_kind")
+        payload["selected_resource_name"] = details.get("selected_resource_name")
+        payload["resources_considered"] = details.get("resources_considered")
     else:
         payload["chosen_anchor_tie_break_fields"] = None
         payload["classification_summary"] = None
-        payload["lazy_candidate_rank"] = None
-        payload["lazy_candidate_pairs_attempted"] = None
-    return payload
-
-
-def _resolution_record_payload_for_candidate(
-    record: Any,
-    candidate: EmitThroughCandidate,
-) -> dict[str, Any]:
-    payload = record.to_dict()
-    payload["anchor_instance_id"] = candidate.anchor_instance_id
+        payload["selected_resource_key"] = None
+        payload["selected_resource_kind"] = None
+        payload["selected_resource_name"] = None
+        payload["resources_considered"] = None
     return payload
 
 
@@ -90,46 +82,24 @@ def _branch_extraction_metadata(branch_payload: Mapping[str, Any]) -> dict[str, 
 
 
 
-def build_lazy_resolution_diagnostics(
+def build_overlap_index_diagnostics(
     *,
-    raw_anchor_count: int,
-    raw_candidate_emit_through_count: int,
+    index: Mapping[str, Any],
     selected_anchor_count: int,
-    candidate_pairs_scored: int,
-    candidate_pairs_before_semantic_dedup: int,
-    candidate_pairs_after_semantic_dedup: int,
-    candidate_pairs_resolution_failed: int,
-    resolver_batch_count: int,
-    resolved_object_count: int,
-    unresolved_object_count: int,
-    ambiguous_object_count: int,
-    batch_size: int,
+    materialized_emit_through_candidate_count: int,
     groups: list[dict[str, Any]],
 ) -> dict[str, Any]:
     return {
         "enabled": True,
-        "raw_anchor_count": raw_anchor_count,
-        "raw_candidate_emit_through_count": raw_candidate_emit_through_count,
+        "source": "python_resource_overlap_index",
+        "index": _json_copy(index),
         "selected_anchor_count": selected_anchor_count,
-        "candidate_pairs_scored": candidate_pairs_scored,
-        "candidate_pairs_before_semantic_dedup": (
-            candidate_pairs_before_semantic_dedup
+        "materialized_emit_through_candidate_count": (
+            materialized_emit_through_candidate_count
         ),
-        "candidate_pairs_after_semantic_dedup": (
-            candidate_pairs_after_semantic_dedup
-        ),
-        "candidate_pairs_deduped_count": (
-            candidate_pairs_before_semantic_dedup
-            - candidate_pairs_after_semantic_dedup
-        ),
-        "candidate_pairs_resolution_failed": candidate_pairs_resolution_failed,
-        "resolver_batch_count": resolver_batch_count,
-        "resolved_object_count": resolved_object_count,
-        "unresolved_object_count": unresolved_object_count,
-        "ambiguous_object_count": ambiguous_object_count,
-        "batch_size": batch_size,
+        "materialized_group_count": len(groups),
         "groups": groups,
     }
 
 
-__all__ = ["build_lazy_resolution_diagnostics"]
+__all__ = ["build_overlap_index_diagnostics"]

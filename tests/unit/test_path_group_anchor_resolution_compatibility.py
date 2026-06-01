@@ -26,14 +26,6 @@ def test_anchor_resolution_owner_modules_export_public_surface() -> None:
     )
 
     assert (
-        anchor_resolution.EmitThroughResolutionRecord
-        is legacy.EmitThroughResolutionRecord
-    )
-    assert (
-        anchor_resolution.EmitThroughResolutionExport
-        is legacy.EmitThroughResolutionExport
-    )
-    assert (
         anchor_resolution.LazyPathGroupResolutionResult
         is legacy.LazyPathGroupResolutionResult
     )
@@ -49,12 +41,9 @@ def test_anchor_resolution_owner_modules_export_public_surface() -> None:
         anchor_resolution.build_path_group_anchor_resolution
         is legacy.build_path_group_anchor_resolution
     )
-    assert (
-        anchor_resolution.parse_emit_through_resolution_output
-        is legacy.parse_emit_through_resolution_output
-    )
+    assert anchor_resolution.build_resource_overlap_index is legacy.build_resource_overlap_index
 
-    assert callable(anchor_diagnostics.build_lazy_resolution_diagnostics)
+    assert callable(anchor_diagnostics.build_overlap_index_diagnostics)
 
 
 def test_anchor_resolution_stable_constants_remain_compatible() -> None:
@@ -65,23 +54,9 @@ def test_anchor_resolution_stable_constants_remain_compatible() -> None:
         == legacy.PATH_GROUP_ANCHOR_RESOLUTION_SCHEMA
     )
     assert (
-        anchor_resolution.EMIT_THROUGH_RESOLUTION_RECORD_PREFIX
-        == "FPL26_FEATURE_EMIT_THROUGH_RESOLUTION"
-    )
-    assert (
-        anchor_resolution.EMIT_THROUGH_RESOLUTION_EXPORT_RECORD_PREFIX
-        == "FPL26_FEATURE_EMIT_THROUGH_RESOLUTION_EXPORT"
-    )
-    assert anchor_resolution.EMIT_THROUGH_RESOLUTION_SCHEMA == "vivado_emit_through_resolution_v1"
-    assert anchor_resolution.TCL_RECORD_SCHEMA_VERSION == 1
-    assert anchor_resolution.EMIT_THROUGH_STATUS_RESOLVED == "resolved"
-    assert anchor_resolution.EMIT_THROUGH_STATUS_UNRESOLVED == "unresolved"
-    assert anchor_resolution.EMIT_THROUGH_STATUS_AMBIGUOUS == "ambiguous"
-    assert (
         anchor_candidates.EMIT_THROUGH_CANDIDATE_POLICY
         == "same_segment_sink_pin_then_source_pin_then_net_then_sink_cell_then_source_cell"
     )
-    assert anchor_resolution.LAZY_EMIT_THROUGH_BATCH_SIZE == 16
     assert anchor_candidates.ANCHOR_KIND_ORDER == (
         models.ANCHOR_KIND_PIP,
         models.ANCHOR_KIND_NODE,
@@ -90,38 +65,24 @@ def test_anchor_resolution_stable_constants_remain_compatible() -> None:
     )
 
 
-def test_lazy_resolution_diagnostics_helper_stays_compact() -> None:
-    diagnostics = anchor_diagnostics.build_lazy_resolution_diagnostics(
-        raw_anchor_count=10,
-        raw_candidate_emit_through_count=50,
+def test_overlap_index_diagnostics_helper_stays_compact() -> None:
+    diagnostics = anchor_diagnostics.build_overlap_index_diagnostics(
+        index={
+            "total_resources_indexed": 10,
+            "total_resource_path_memberships": 20,
+        },
         selected_anchor_count=2,
-        candidate_pairs_scored=8,
-        candidate_pairs_before_semantic_dedup=12,
-        candidate_pairs_after_semantic_dedup=8,
-        candidate_pairs_resolution_failed=1,
-        resolver_batch_count=1,
-        resolved_object_count=2,
-        unresolved_object_count=1,
-        ambiguous_object_count=0,
-        batch_size=16,
+        materialized_emit_through_candidate_count=8,
         groups=[{"group_index": 0, "selected": True}],
     )
 
     assert set(diagnostics) == {
         "enabled",
-        "raw_anchor_count",
-        "raw_candidate_emit_through_count",
+        "source",
+        "index",
         "selected_anchor_count",
-        "candidate_pairs_scored",
-        "candidate_pairs_before_semantic_dedup",
-        "candidate_pairs_after_semantic_dedup",
-        "candidate_pairs_deduped_count",
-        "candidate_pairs_resolution_failed",
-        "resolver_batch_count",
-        "resolved_object_count",
-        "unresolved_object_count",
-        "ambiguous_object_count",
-        "batch_size",
+        "materialized_emit_through_candidate_count",
+        "materialized_group_count",
         "groups",
     }
-    assert diagnostics["candidate_pairs_deduped_count"] == 4
+    assert diagnostics["materialized_emit_through_candidate_count"] == 8

@@ -299,11 +299,6 @@ def _cluster_group(
         "emit_through": {
             "object_kind": emit_kind,
             "object_name": emit_name,
-            "resolver_kind": {
-                "net": "get_nets",
-                "pin": "get_pins",
-                "cell": "get_cells",
-            }.get(emit_kind, "get_unknown"),
         },
     }
 

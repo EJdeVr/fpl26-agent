@@ -316,7 +316,6 @@ class PhysoptPortfolioTests(unittest.TestCase):
             "emit_through": None,
             "emit_through_object_kind": None,
             "emit_through_object_name": None,
-            "emit_through_resolver_kind": None,
             "match_anchor": None,
             "covered_seed_path_ids": ["seed_path_0001"],
             "from_set": ["top/src_reg/C"],
@@ -329,20 +328,18 @@ class PhysoptPortfolioTests(unittest.TestCase):
                 "  -from ${PG_AUTO_1_FROM} \\\n"
                 "  -to   ${PG_AUTO_1_TO}"
             ),
-            "generated_tcl_resolution": {
-                "group_name": "PG_AUTO_1",
-                "group_kind": "exact_seed_boundary",
-                "status": "ok",
-                "no_through_fallback": True,
-                "from_count": 1,
-                "to_count": 1,
-                "through_count": 0,
-                "through_kind": None,
-                "through_name": None,
-                "group_width": 1,
-                "max_group_width": 512,
-                "duplicate_predicate": False,
-            },
+            "group_path_command": (
+                "set PG_AUTO_1_FROM [get_pins -quiet [list {top/src_reg/C}]]\n"
+                "set PG_AUTO_1_TO [get_pins -quiet [list {top/dst_reg/D}]]\n"
+                "group_path -name {PG_AUTO_1} \\\n"
+                "  -from ${PG_AUTO_1_FROM} \\\n"
+                "  -to   ${PG_AUTO_1_TO}"
+            ),
+            "cleanup_group_path_command": (
+                "group_path -default \\\n"
+                "  -from ${PG_AUTO_1_FROM} \\\n"
+                "  -to   ${PG_AUTO_1_TO}"
+            ),
         }
         source = {
             "candidate_path_group_snapshot": candidate_path_group_snapshot(
@@ -363,18 +360,9 @@ class PhysoptPortfolioTests(unittest.TestCase):
     def test_missing_generated_tcl_is_rejected(self) -> None:
         snapshot = candidate_path_group_snapshot()
         snapshot["candidate_path_groups"][0]["generated_group_path_tcl"] = ""
+        snapshot["candidate_path_groups"][0]["group_path_command"] = ""
 
         with self.assertRaisesRegex(ValueError, "missing_generated_path_group_tcl"):
-            resolve_selected_candidate_groups(
-                {"candidate_path_group_snapshot": snapshot},
-                target_path_group_ids=_target_ids(),
-            )
-
-    def test_failed_cheap_resolution_is_rejected(self) -> None:
-        snapshot = candidate_path_group_snapshot()
-        snapshot["candidate_path_groups"][0]["generated_tcl_resolution"]["status"] = "failed"
-
-        with self.assertRaisesRegex(ValueError, "path_group_tcl_resolution_failed"):
             resolve_selected_candidate_groups(
                 {"candidate_path_group_snapshot": snapshot},
                 target_path_group_ids=_target_ids(),
@@ -385,6 +373,9 @@ class PhysoptPortfolioTests(unittest.TestCase):
         snapshot["candidate_path_groups"][0]["generated_group_path_tcl"] += (
             "\nphys_opt_design -routing_opt"
         )
+        snapshot["candidate_path_groups"][0]["group_path_command"] = snapshot[
+            "candidate_path_groups"
+        ][0]["generated_group_path_tcl"]
 
         with self.assertRaisesRegex(ValueError, "invalid_generated_path_group_tcl"):
             resolve_selected_candidate_groups(

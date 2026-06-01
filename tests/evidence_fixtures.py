@@ -26,6 +26,12 @@ def candidate_group(**overrides: Any) -> dict[str, Any]:
         "  -through ${PG_AUTO_0_THROUGH} \\\n"
         "  -to      ${PG_AUTO_0_TO}"
     )
+    cleanup_tcl = (
+        "group_path -default \\\n"
+        "  -from ${PG_AUTO_0_FROM} \\\n"
+        "  -through ${PG_AUTO_0_THROUGH} \\\n"
+        "  -to   ${PG_AUTO_0_TO}"
+    )
     covered_path = {
         "path_id": "seed_path_0001",
         "rank": 1,
@@ -85,12 +91,9 @@ def candidate_group(**overrides: Any) -> dict[str, Any]:
         "emit_through": {
             "object_kind": "net",
             "object_name": "top/net0",
-            "resolver_kind": "get_nets",
-            "resolver_status": "resolved",
         },
         "emit_through_object_kind": "net",
         "emit_through_object_name": "top/net0",
-        "emit_through_resolver_kind": "get_nets",
         "branch_extraction_source": "rapidwright_branch_anchor",
         "branch_resolution_status_counts": {"same_branch": 1},
         "branch_status_counts": {"resolved": 1},
@@ -103,20 +106,8 @@ def candidate_group(**overrides: Any) -> dict[str, Any]:
         "admission_reason_counts": {"seed_path": 1},
         "rejection_samples": [],
         "generated_group_path_tcl": generated_tcl,
-        "generated_tcl_resolution": {
-            "group_name": group_id,
-            "group_kind": "critical_path_branch_cluster",
-            "status": "ok",
-            "no_through_fallback": False,
-            "from_count": 1,
-            "to_count": 1,
-            "through_count": 1,
-            "through_kind": "net",
-            "through_name": "top/net0",
-            "group_width": 1,
-            "max_group_width": 512,
-            "duplicate_predicate": False,
-        },
+        "group_path_command": generated_tcl,
+        "cleanup_group_path_command": cleanup_tcl,
         "representative_paths": [deepcopy(covered_path)],
         "representative_path_count": 1,
         "matching_path_count": 1,
@@ -420,6 +411,8 @@ def candidate_group(**overrides: Any) -> dict[str, Any]:
         "derived_evidence_flags": {name: False for name in FLAG_NAMES},
     }
     group.update(overrides)
+    if "generated_group_path_tcl" in overrides and "group_path_command" not in overrides:
+        group["group_path_command"] = group["generated_group_path_tcl"]
     return group
 
 

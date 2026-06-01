@@ -97,7 +97,6 @@ def test_generated_tcl_wrappers_delegate_with_arguments_unchanged(
 ) -> None:
     rendered_single = object()
     rendered_export = object()
-    resolution_export = object()
     calls: list[tuple[str, tuple[object, ...]]] = []
 
     def fake_render_one(group):
@@ -107,10 +106,6 @@ def test_generated_tcl_wrappers_delegate_with_arguments_unchanged(
     def fake_render_all(path_group_artifact):
         calls.append(("render_all", (path_group_artifact,)))
         return rendered_export
-
-    def fake_resolve(vivado_session, generated_tcl_export):
-        calls.append(("resolve", (vivado_session, generated_tcl_export)))
-        return resolution_export
 
     monkeypatch.setattr(
         vivado_path_groups,
@@ -122,25 +117,14 @@ def test_generated_tcl_wrappers_delegate_with_arguments_unchanged(
         "render_generated_path_groups_tcl",
         fake_render_all,
     )
-    monkeypatch.setattr(
-        vivado_path_groups,
-        "cheap_resolve_generated_path_groups",
-        fake_resolve,
-    )
     group = {"candidate_group_id": "PG_AUTO_0"}
     artifact = {"groups": [group]}
-    session = object()
 
     assert generated_tcl.render_generated_path_group_tcl(group) is rendered_single
     assert generated_tcl.render_generated_path_groups_tcl(artifact) is rendered_export
-    assert (
-        generated_tcl.cheap_resolve_generated_path_groups(session, rendered_export)
-        is resolution_export
-    )
     assert calls == [
         ("render_one", (group,)),
         ("render_all", (artifact,)),
-        ("resolve", (session, rendered_export)),
     ]
 
 
@@ -154,17 +138,14 @@ def test_extraction_routes_wrapped_stages_through_path_groups_package() -> None:
         extraction.render_generated_path_groups_tcl
         is generated_tcl.render_generated_path_groups_tcl
     )
-    assert (
-        extraction.cheap_resolve_generated_path_groups
-        is generated_tcl.cheap_resolve_generated_path_groups
-    )
 
     source = inspect.getsource(extraction.extract_feature_evidence)
     assert "export_timing_truth_snapshot(" in source
     assert "extract_path_group_branches(" in source
     assert "build_lazy_path_groups_with_anchor_resolution(" in source
+    assert "finalize_path_group_emit_throughs(" in source
     assert "render_generated_path_groups_tcl(" in source
-    assert "cheap_resolve_generated_path_groups(" in source
+    assert "cheap_resolve_generated_path_groups(" not in source
     assert "export_path_group_seed_pool(" not in source
     assert "export_failing_seed_pool(" not in source
     assert "extract_path_group_seed_branches(" not in source
@@ -191,7 +172,7 @@ def test_existing_public_stage_imports_still_work() -> None:
     assert path_group_branch_extraction.extract_path_group_seed_branches is not None
     assert vivado_path_groups.render_generated_path_group_tcl is not None
     assert vivado_path_groups.render_generated_path_groups_tcl is not None
-    assert vivado_path_groups.cheap_resolve_generated_path_groups is not None
+    assert not hasattr(vivado_path_groups, "cheap_resolve_generated_path_groups")
 
 
 def test_service_facade_exports_current_stage_wrappers() -> None:
@@ -208,7 +189,4 @@ def test_service_facade_exports_current_stage_wrappers() -> None:
         service.render_generated_path_groups_tcl
         is generated_tcl.render_generated_path_groups_tcl
     )
-    assert (
-        service.cheap_resolve_generated_path_groups
-        is generated_tcl.cheap_resolve_generated_path_groups
-    )
+    assert not hasattr(service, "cheap_resolve_generated_path_groups")

@@ -6,228 +6,124 @@ from urllib.parse import quote
 import pytest
 
 from fpl26_agent.config import repo_root
-from fpl26_agent.features.path_group_creation import (
-    GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER,
-    GROUP_KIND_EXACT_SEED_BOUNDARY,
-)
-from fpl26_agent.features.vivado_path_groups import (
-    GENERATED_PATH_GROUP_RESOLUTION_HEADER_PREFIX,
-    GENERATED_PATH_GROUP_RESOLUTION_RECORD_PREFIX,
-    GENERATED_PATH_GROUP_RESOLUTION_SOURCE,
-    GeneratedPathGroupTclError,
-    parse_generated_path_group_resolution_output,
-    render_generated_path_groups_tcl,
+from fpl26_agent.features.path_group_emit_through_resolution import (
+    PATH_GROUP_EMIT_THROUGH_RESOLUTION_RECORD_PREFIX,
+    PATH_GROUP_EMIT_THROUGH_RESOLUTION_SCHEMA,
+    PathGroupEmitThroughResolutionError,
+    finalize_path_group_emit_throughs,
+    parse_emit_through_candidate_resolution_output,
 )
 
 
-def test_parser_accepts_valid_cheap_resolution_output() -> None:
-    export = render_generated_path_groups_tcl(
-        _artifact(
-            [
-                _cluster_group(name="PG_AUTO_0", emit_kind="net", emit_name="top/n"),
-                _cluster_group(name="PG_AUTO_1", rank=2, emit_kind="pin", emit_name="top/u/D"),
-                _cluster_group(name="PG_AUTO_2", rank=3, emit_kind="cell", emit_name="top/u"),
-                _exact_group(name="PG_AUTO_3", rank=4),
-            ]
-        )
-    )
-    output = "\n".join(
-        [
-            _line(
-                GENERATED_PATH_GROUP_RESOLUTION_HEADER_PREFIX,
-                schema_version=1,
-                status="ok",
-                source=GENERATED_PATH_GROUP_RESOLUTION_SOURCE,
-                group_count=4,
-                ok_group_count=4,
-                failed_group_count=0,
-                max_group_width=512,
-            ),
-            _record("PG_AUTO_0", kind=GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER, through_kind="net", through_name="top/n"),
-            _record("PG_AUTO_1", kind=GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER, through_kind="pin", through_name="top/u/D"),
-            _record("PG_AUTO_2", kind=GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER, through_kind="cell", through_name="top/u"),
-            _record("PG_AUTO_3", kind=GROUP_KIND_EXACT_SEED_BOUNDARY, no_through=True, through_kind="", through_name="", through_count=0),
-        ]
+def test_parser_accepts_single_ok_candidate() -> None:
+    output = _record(
+        status="ok",
+        through_count=1,
+        resolved_object_name="top/u/O",
     )
 
-    parsed = parse_generated_path_group_resolution_output(
+    parsed = parse_emit_through_candidate_resolution_output(
         output,
-        generated_tcl_export=export,
+        expected_group_name="PG_AUTO_0",
+        expected_candidate_index=0,
+        expected_emit_through={"object_kind": "pin", "object_name": "top/u/O"},
     )
 
     assert parsed.status == "ok"
-    assert [record.through_kind for record in parsed.records] == [
-        "net",
-        "pin",
-        "cell",
-        None,
+    assert parsed.resolved_object_name == "top/u/O"
+    assert parsed.to_dict()["schema_version"] == PATH_GROUP_EMIT_THROUGH_RESOLUTION_SCHEMA
+
+
+@pytest.mark.parametrize("status,through_count", [("unresolved", 0), ("ambiguous", 2)])
+def test_parser_accepts_non_error_fallback_statuses(
+    status: str,
+    through_count: int,
+) -> None:
+    parsed = parse_emit_through_candidate_resolution_output(
+        _record(status=status, through_count=through_count)
+    )
+
+    assert parsed.status == status
+    assert parsed.resolved_object_name is None
+
+
+def test_parser_rejects_multiple_records() -> None:
+    output = "\n".join([_record(), _record()])
+
+    with pytest.raises(PathGroupEmitThroughResolutionError, match="exactly one"):
+        parse_emit_through_candidate_resolution_output(output)
+
+
+def test_finalization_attempts_candidates_sequentially_and_stops_after_ok() -> None:
+    session = _FakeVivadoSession(["unresolved", "ok", "ok"])
+
+    result = finalize_path_group_emit_throughs(
+        vivado_session=session,
+        path_group_clustering=_clustering_payload(),
+    )
+
+    attempts = result.emit_through_resolution.attempts
+    groups = result.path_group_clustering.to_dict()["groups"]
+    assert [attempt.status for attempt in attempts] == ["unresolved", "ok"]
+    assert len(session.calls) == 2
+    assert groups[0]["emit_through"]["object_name"] == "top/good/O"
+    assert groups[0]["group_kind"] == "critical_path_branch_cluster"
+
+
+def test_finalization_falls_back_to_seed_boundary_when_candidates_fail() -> None:
+    session = _FakeVivadoSession(["unresolved", "ambiguous"])
+
+    result = finalize_path_group_emit_throughs(
+        vivado_session=session,
+        path_group_clustering=_clustering_payload(),
+    )
+
+    group = result.path_group_clustering.to_dict()["groups"][0]
+    assert [attempt.status for attempt in result.emit_through_resolution.attempts] == [
+        "unresolved",
+        "ambiguous",
     ]
-    assert parsed.to_dict()["generated_tcl"]["group_count"] == 4
+    assert group["group_kind"] == "exact_seed_boundary"
+    assert group["emit_through"] is None
+    assert group["from_set"] == ["top/src/Q"]
+    assert group["to_set"] == ["top/dst/D"]
 
 
-def test_parser_rejects_missing_header() -> None:
-    export = render_generated_path_groups_tcl(_artifact([_cluster_group()]))
-
-    with pytest.raises(GeneratedPathGroupTclError, match="Missing"):
-        parse_generated_path_group_resolution_output(
-            _record(
-                "PG_AUTO_0",
-                kind=GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER,
-                through_kind="net",
-                through_name="top/shared_net",
-            ),
-            generated_tcl_export=export,
-        )
-
-
-def test_parser_rejects_duplicate_header() -> None:
-    export = render_generated_path_groups_tcl(_artifact([_cluster_group()]))
-    header = _header(group_count=1)
-    output = "\n".join(
-        [
-            header,
-            header,
-            _record(
-                "PG_AUTO_0",
-                kind=GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER,
-                through_kind="net",
-                through_name="top/shared_net",
-            ),
-        ]
-    )
-
-    with pytest.raises(GeneratedPathGroupTclError, match="Duplicate"):
-        parse_generated_path_group_resolution_output(output, generated_tcl_export=export)
-
-
-def test_parser_rejects_duplicate_group_record() -> None:
-    export = render_generated_path_groups_tcl(_artifact([_cluster_group()]))
-    record = _record(
-        "PG_AUTO_0",
-        kind=GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER,
-        through_kind="net",
-        through_name="top/shared_net",
-    )
-    output = "\n".join([_header(group_count=1), record, record])
-
-    with pytest.raises(GeneratedPathGroupTclError, match="Duplicate"):
-        parse_generated_path_group_resolution_output(output, generated_tcl_export=export)
-
-
-def test_parser_rejects_group_count_mismatch() -> None:
-    export = render_generated_path_groups_tcl(_artifact([_cluster_group()]))
-    output = "\n".join(
-        [
-            _header(group_count=2),
-            _record(
-                "PG_AUTO_0",
-                kind=GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER,
-                through_kind="net",
-                through_name="top/shared_net",
-            ),
-        ]
-    )
-
-    with pytest.raises(GeneratedPathGroupTclError, match="group_count"):
-        parse_generated_path_group_resolution_output(output, generated_tcl_export=export)
-
-
-def test_parser_rejects_unsupported_through_kind() -> None:
-    export = render_generated_path_groups_tcl(_artifact([_cluster_group()]))
-    output = "\n".join(
-        [
-            _header(group_count=1),
-            _record(
-                "PG_AUTO_0",
-                kind=GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER,
-                through_kind="wire",
-                through_name="top/shared_net",
-            ),
-        ]
-    )
-
-    with pytest.raises(GeneratedPathGroupTclError, match="unsupported through_kind"):
-        parse_generated_path_group_resolution_output(output, generated_tcl_export=export)
-
-
-def test_parser_rejects_mismatched_width_metadata() -> None:
-    export = render_generated_path_groups_tcl(_artifact([_cluster_group()]))
-    output = "\n".join(
-        [
-            _header(group_count=1),
-            _record(
-                "PG_AUTO_0",
-                kind=GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER,
-                through_kind="net",
-                through_name="top/shared_net",
-                group_width=2,
-            ),
-        ]
-    )
-
-    with pytest.raises(GeneratedPathGroupTclError, match="width mismatch"):
-        parse_generated_path_group_resolution_output(output, generated_tcl_export=export)
-
-
-def test_generated_tcl_resolution_proc_uses_only_cheap_object_resolution() -> None:
+def test_single_candidate_tcl_proc_has_no_from_to_or_width_validation() -> None:
     body = _tcl_proc_body(
         repo_root() / "tcl" / "feature_extraction.tcl",
-        "fpl26_resolve_generated_path_group_tcl",
+        "fpl26_resolve_path_group_emit_through_candidate",
     )
 
-    assert "fpl26_feature_resolve_generated_path_group_pin_list_cached" in body
-    assert "fpl26_feature_resolve_generated_path_group_through_cached" in body
+    assert "fpl26_feature_resolve_exact_emit_through_object" in body
     assert "group_path" not in body
-    assert "set_false_path" not in body
-    assert "report_timing -group" not in body
-
-    helper = (repo_root() / "tcl" / "feature_extraction.tcl").read_text(
-        encoding="utf-8"
-    )
-    assert "get_pins" in helper
-    assert "get_nets" in helper
-    assert "get_cells" in helper
-
-
-def _header(*, group_count: int, max_group_width: int = 512) -> str:
-    return _line(
-        GENERATED_PATH_GROUP_RESOLUTION_HEADER_PREFIX,
-        schema_version=1,
-        status="ok",
-        source=GENERATED_PATH_GROUP_RESOLUTION_SOURCE,
-        group_count=group_count,
-        ok_group_count=group_count,
-        failed_group_count=0,
-        max_group_width=max_group_width,
-    )
+    assert "report_timing" not in body
+    assert "from_set" not in body
+    assert "to_set" not in body
+    assert "group_width" not in body
 
 
 def _record(
-    group_name: str,
     *,
-    kind: str,
-    no_through: bool = False,
-    through_kind: str,
-    through_name: str,
+    status: str = "ok",
+    group_name: str = "PG_AUTO_0",
+    candidate_index: int = 0,
+    object_kind: str = "pin",
+    object_name: str = "top/u/O",
     through_count: int = 1,
-    group_width: int = 1,
-    max_group_width: int = 512,
+    resolved_object_name: str = "top/u/O",
 ) -> str:
     return _line(
-        GENERATED_PATH_GROUP_RESOLUTION_RECORD_PREFIX,
+        PATH_GROUP_EMIT_THROUGH_RESOLUTION_RECORD_PREFIX,
         schema_version=1,
-        status="ok",
+        status=status,
+        source="Vivado single emit-through exact resolution",
         group_name=group_name,
-        group_kind=kind,
-        no_through_fallback="true" if no_through else "false",
-        from_count=1,
-        to_count=1,
+        candidate_index=candidate_index,
+        object_kind=object_kind,
+        object_name=object_name,
         through_count=through_count,
-        through_kind=through_kind,
-        through_name=through_name,
-        group_width=group_width,
-        max_group_width=max_group_width,
-        duplicate_predicate="false",
+        resolved_object_name=resolved_object_name if status == "ok" else "",
         reason="",
         message="",
     )
@@ -239,75 +135,91 @@ def _line(prefix: str, **fields: object) -> str:
     )
 
 
-def _artifact(groups: list[dict[str, object]]) -> dict[str, object]:
-    return {
-        "schema_version": "path_group_object_fallback_clustering_v1",
-        "target_clock": "clk_fpl26contest",
-        "groups": groups,
-    }
-
-
-def _cluster_group(
-    *,
-    name: str = "PG_AUTO_0",
-    rank: int = 1,
-    emit_kind: str = "net",
-    emit_name: str = "top/shared_net",
-) -> dict[str, object]:
-    covered = _covered_path(rank)
-    return {
-        "group_name": name,
-        "group_kind": GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER,
-        "covered_seed_path_ids": [covered["path_id"]],
-        "covered_seed_paths": [covered],
-        "from_set": [covered["startpoint"]],
-        "to_set": [covered["endpoint"]],
-        "group_width": 1,
-        "max_group_width": 512,
-        "no_through_fallback": False,
-        "emit_through": {
-            "object_kind": emit_kind,
-            "object_name": emit_name,
-            "resolver_kind": {
-                "net": "get_nets",
-                "pin": "get_pins",
-                "cell": "get_cells",
-            }.get(emit_kind, "get_unknown"),
-        },
-    }
-
-
-def _exact_group(
-    *,
-    name: str = "PG_AUTO_0",
-    rank: int = 1,
-) -> dict[str, object]:
-    covered = _covered_path(rank)
-    return {
-        "group_name": name,
-        "group_kind": GROUP_KIND_EXACT_SEED_BOUNDARY,
-        "covered_seed_path_ids": [covered["path_id"]],
-        "covered_seed_paths": [covered],
-        "from_set": [covered["startpoint"]],
-        "to_set": [covered["endpoint"]],
-        "group_width": 1,
-        "max_group_width": 512,
-        "no_through_fallback": True,
-        "emit_through": None,
-    }
-
-
-def _covered_path(rank: int) -> dict[str, object]:
-    return {
-        "path_id": f"seed_path_{rank:04d}",
-        "rank": rank,
-        "slack": -0.1 * rank,
-        "startpoint": f"top/src{rank}/Q",
-        "endpoint": f"top/dst{rank}/D",
+def _clustering_payload() -> dict[str, object]:
+    covered = {
+        "path_id": "seed_path_0001",
+        "rank": 1,
+        "slack": -0.1,
+        "startpoint": "top/src/Q",
+        "endpoint": "top/dst/D",
         "admission_reason": "seed_anchor",
         "branch_overlap_status": "seed",
         "emit_through_present": True,
     }
+    return {
+        "schema_version": "path_group_object_fallback_clusters_v1",
+        "status": "ok",
+        "source": "timing truth seed pool + RapidWright branch anchors + Python overlap clustering",
+        "target_clock": "clk_fpl26contest",
+        "generated_groups": 1,
+        "clustered_group_count": 1,
+        "exact_seed_boundary_group_count": 0,
+        "covered_seed_path_ids": ["seed_path_0001"],
+        "covered_seed_path_count": 1,
+        "groups": [
+            {
+                "group_name": "PG_AUTO_0",
+                "generated_group_name": "PG_AUTO_0",
+                "group_index": 0,
+                "group_kind": "critical_path_branch_cluster",
+                "seed_path_id": "seed_path_0001",
+                "seed_rank": 1,
+                "seed_slack": -0.1,
+                "seed_startpoint": "top/src/Q",
+                "seed_endpoint": "top/dst/D",
+                "covered_seed_path_ids": ["seed_path_0001"],
+                "covered_seed_count": 1,
+                "covered_seed_paths": [covered],
+                "from_set": ["top/src/Q"],
+                "to_set": ["top/dst/D"],
+                "group_width": 1,
+                "max_group_width": 512,
+                "no_through_fallback": False,
+                "match_anchor": {"anchor_kind": "pip", "resource_names": ["PIP_A"]},
+                "emit_through": {"object_kind": "pin", "object_name": "top/bad/O"},
+                "debug_notes": [],
+            }
+        ],
+        "resource_overlap_index_diagnostics": {
+            "groups": [
+                {
+                    "group_index": 0,
+                    "selected_emit_through_candidates": [
+                        {"object_kind": "pin", "object_name": "top/bad/O"},
+                        {"object_kind": "pin", "object_name": "top/good/O"},
+                    ],
+                }
+            ]
+        },
+    }
+
+
+class _FakeVivadoResult:
+    def __init__(self, stdout: str) -> None:
+        self.stdout = stdout
+
+
+class _FakeVivadoSession:
+    project_root = repo_root()
+
+    def __init__(self, statuses: list[str]) -> None:
+        self.statuses = statuses
+        self.calls: list[str] = []
+
+    def run_tcl(self, script: str, *, operation: str) -> _FakeVivadoResult:
+        self.calls.append(script)
+        index = len(self.calls) - 1
+        status = self.statuses[index]
+        object_name = "top/bad/O" if index == 0 else "top/good/O"
+        return _FakeVivadoResult(
+            _record(
+                status=status,
+                candidate_index=index,
+                object_name=object_name,
+                through_count=1 if status == "ok" else (2 if status == "ambiguous" else 0),
+                resolved_object_name=object_name,
+            )
+        )
 
 
 def _tcl_proc_body(path: Path, proc_name: str) -> str:

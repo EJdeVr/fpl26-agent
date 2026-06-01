@@ -12,7 +12,6 @@ from fpl26_agent.features.rapidwright_mapping import (
     build_path_group_predicate_mapping_payload,
 )
 from fpl26_agent.features.vivado_timing import PATH_GROUP_SEED_POOL_EXPORT_SCHEMA
-from tools.feature_extraction.feature_extraction_benchmark import build_arg_parser
 
 
 def test_clustered_group_representative_paths_are_covered_seed_paths_only() -> None:
@@ -84,12 +83,6 @@ def test_representative_cap_preserves_full_covered_seed_metadata() -> None:
     ]
     assert group["mapping_payload_limits"]["representative_paths_omitted_count"] == 2
     assert group["mapping_payload_limits"]["payload_limited"] is True
-
-
-def test_benchmark_cli_predicate_enrichment_flag_is_parsed() -> None:
-    args = build_arg_parser().parse_args(["--exercise-path-group-predicate-enrichment"])
-
-    assert args.exercise_path_group_predicate_enrichment is True
 
 
 def _checkpoint() -> dict[str, object]:
