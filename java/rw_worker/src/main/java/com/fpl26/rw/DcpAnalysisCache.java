@@ -7,11 +7,13 @@ import com.xilinx.rapidwright.design.Net;
 import java.util.HashMap;
 import java.util.Map;
 import java.util.Optional;
+import java.util.function.Supplier;
 
 public final class DcpAnalysisCache {
     private final Map<String, Optional<Net>> netLookupByName = new HashMap<>();
     private final Map<String, Optional<Cell>> cellLookupByName = new HashMap<>();
     private final Map<String, RoutedNetGraph> routedNetGraphsByNetName = new HashMap<>();
+    private final Map<BranchGeometryKey, BranchGeometry> branchGeometryByKey = new HashMap<>();
     private final MutableCacheMetrics metrics = new MutableCacheMetrics();
 
     public Net netByName(Design design, String netName) {
@@ -61,6 +63,21 @@ public final class DcpAnalysisCache {
         return graph;
     }
 
+    public BranchGeometry cachedBranchGeometry(
+        BranchGeometryKey key,
+        Supplier<BranchGeometry> supplier
+    ) {
+        BranchGeometry cached = branchGeometryByKey.get(key);
+        if (cached != null) {
+            metrics.branchGeometryHits++;
+            return cached;
+        }
+        BranchGeometry geometry = supplier.get();
+        metrics.branchGeometryMisses++;
+        branchGeometryByKey.put(key, geometry);
+        return geometry;
+    }
+
     public CacheMetrics snapshotMetrics() {
         return new CacheMetrics(metrics);
     }
@@ -73,6 +90,8 @@ public final class DcpAnalysisCache {
         private long routedNetGraphHits;
         private long routedNetGraphMisses;
         private long routedNetGraphPipsInspected;
+        private long branchGeometryHits;
+        private long branchGeometryMisses;
     }
 
     public static final class CacheMetrics {
@@ -83,6 +102,8 @@ public final class DcpAnalysisCache {
         public final long routedNetGraphHits;
         public final long routedNetGraphMisses;
         public final long routedNetGraphPipsInspected;
+        public final long branchGeometryHits;
+        public final long branchGeometryMisses;
 
         private CacheMetrics(MutableCacheMetrics metrics) {
             this.cellLookupHits = metrics.cellLookupHits;
@@ -92,6 +113,8 @@ public final class DcpAnalysisCache {
             this.routedNetGraphHits = metrics.routedNetGraphHits;
             this.routedNetGraphMisses = metrics.routedNetGraphMisses;
             this.routedNetGraphPipsInspected = metrics.routedNetGraphPipsInspected;
+            this.branchGeometryHits = metrics.branchGeometryHits;
+            this.branchGeometryMisses = metrics.branchGeometryMisses;
         }
     }
 }

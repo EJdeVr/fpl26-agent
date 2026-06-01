@@ -414,6 +414,8 @@ final class CandidateGroupJsonWriter {
             "routed_net_graph_pips_inspected",
             metrics.routedNetGraphPipsInspected
         );
+        appendLongField(builder, "branch_geometry_hits", metrics.branchGeometryHits);
+        appendLongField(builder, "branch_geometry_misses", metrics.branchGeometryMisses);
         builder.append("}");
     }
 

@@ -694,6 +694,8 @@ def _branch_report() -> dict[str, object]:
             "analysis_cache_net_lookup_misses": 1,
             "analysis_cache_routed_net_graph_hits": 0,
             "analysis_cache_routed_net_graph_misses": 1,
+            "analysis_cache_branch_geometry_hits": 0,
+            "analysis_cache_branch_geometry_misses": 1,
         },
         "limits": {
             "max_net_pips_for_branch_extraction": 4096,

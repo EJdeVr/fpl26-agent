@@ -21,6 +21,9 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 final class RouteBranchFeatureService {
+    private static final BranchGeometryService BRANCH_GEOMETRY_SERVICE =
+        new BranchGeometryService();
+
     RouteBranchResult compute(
             Design design,
             DcpAnalysisCache analysisCache,
@@ -251,13 +254,17 @@ final class RouteBranchFeatureService {
             }
             int fanout = Math.max(0, net.getFanOut());
             boolean clockLike = net.isClockNet();
-            List<PIP> pips = net.getPIPs();
-            int netPipCount = pips == null ? 0 : pips.size();
-            if (pips == null || pips.isEmpty()) {
-                Set<String> routeTileKeys = new LinkedHashSet<>();
-                routeTileKeys.add(CandidateGroupMapper.tileKey(sourceTile));
-                routeTileKeys.add(CandidateGroupMapper.tileKey(sinkTile));
-                int directDistance = sourceTile.getManhattanDistance(sinkTile);
+            BranchGeometry geometry = BRANCH_GEOMETRY_SERVICE.compute(
+                design,
+                analysisCache,
+                key.netName,
+                key.sourcePinName,
+                key.sinkPinName,
+                maxNetPipsForBranchGeometry,
+                maxBranchWalkPips
+            );
+            int netPipCount = geometry.netPipCount;
+            if (BranchGeometry.STATUS_RESOLVED.equals(geometry.status)) {
                 return RouteBranchComputation.evidence(
                     new RouteBranchEvidence(
                         key.netName,
@@ -267,12 +274,12 @@ final class RouteBranchFeatureService {
                         branch.appearsInPathCount,
                         branch.representativePathRank,
                         normalizedRepresentativeNetIndex(branch),
-                        0,
-                        directDistance,
-                        1.0,
-                        CandidateGroupMapper.sortedList(routeTileKeys),
-                        Collections.emptyList(),
-                        Collections.emptyMap(),
+                        geometry.routedLengthTiles,
+                        geometry.directDistanceTiles,
+                        geometry.detourRatio,
+                        geometry.routeTileKeys,
+                        geometry.routePipKeys,
+                        geometry.routePipCoordinatesByKey,
                         clockLike,
                         sourcePin.mode,
                         sinkPin.mode,
@@ -284,7 +291,8 @@ final class RouteBranchFeatureService {
                     )
                 );
             }
-            if (netPipCount > maxNetPipsForBranchGeometry) {
+            if (BranchGeometry.STATUS_PARTIAL.equals(geometry.status)) {
+                String routeGeometryStatus = routeGeometryStatus(geometry.reason);
                 RouteBranchGeometryFallback fallback = routeGeometryFallback(
                     key,
                     branch,
@@ -297,129 +305,62 @@ final class RouteBranchFeatureService {
                     netPipCount,
                     maxNetPipsForBranchGeometry,
                     maxBranchWalkPips,
-                    0,
-                    "net_pip_limited",
-                    "net_pip_limit_exceeded"
+                    geometry.walk == null ? 0 : geometry.walk.pips.size(),
+                    routeGeometryStatus,
+                    geometry.reason
                 );
                 RouteBranchDiagnostic diagnostic = routeDiagnostic(
                     group,
                     branch,
-                    "net_pip_limit_exceeded",
+                    routeBranchDiagnosticReason(geometry.reason),
                     netPipCount,
                     maxNetPipsForBranchGeometry,
                     maxBranchWalkPips,
-                    0
+                    geometry.walk == null ? 0 : geometry.walk.pips.size()
                 );
                 return RouteBranchComputation.fallback(fallback, diagnostic);
             }
-            RoutedNetGraph graph = analysisCache.routedNetGraph(net);
-            if (graph == null) {
-                return RouteBranchComputation.diagnostic(
-                    routeDiagnostic(group, branch, "routed_graph_unavailable")
-                );
-            }
-            if (graph.ambiguous) {
-                return RouteBranchComputation.diagnostic(
-                    routeDiagnostic(group, branch, "ambiguous_routed_graph")
-                );
-            }
-            Node sourceNode = sourcePin.sitePin.getConnectedNode();
-            if (sourceNode == null) {
-                return RouteBranchComputation.diagnostic(
-                    routeDiagnostic(group, branch, "source_connected_node_unavailable")
-                );
-            }
-            Node sinkNode = sinkPin.sitePin.getConnectedNode();
-            if (sinkNode == null) {
-                return RouteBranchComputation.diagnostic(
-                    routeDiagnostic(group, branch, "sink_connected_node_unavailable")
-                );
-            }
-            BranchWalk walk = routedBranchWalk(graph, sourceNode, sinkNode, maxBranchWalkPips);
-            if (walk == null) {
-                return RouteBranchComputation.diagnostic(
-                    routeDiagnostic(group, branch, "branch_walk_unavailable")
-                );
-            }
-            if (walk.limited) {
-                RouteBranchGeometryFallback fallback = routeGeometryFallback(
-                    key,
-                    branch,
-                    fanout,
-                    clockLike,
-                    sourcePin.mode,
-                    sinkPin.mode,
-                    sourceTile,
-                    sinkTile,
-                    netPipCount,
-                    maxNetPipsForBranchGeometry,
-                    maxBranchWalkPips,
-                    walk.pips.size(),
-                    "branch_walk_limited",
-                    walk.reason
-                );
-                RouteBranchDiagnostic diagnostic = routeDiagnostic(
-                    group,
-                    branch,
-                    "branch_walk_pip_limit_exceeded",
-                    netPipCount,
-                    maxNetPipsForBranchGeometry,
-                    maxBranchWalkPips,
-                    walk.pips.size()
-                );
-                return RouteBranchComputation.fallback(fallback, diagnostic);
-            }
-            Set<String> routeTileKeys = new LinkedHashSet<>();
-            routeTileKeys.add(CandidateGroupMapper.tileKey(sourceTile));
-            routeTileKeys.add(CandidateGroupMapper.tileKey(sinkTile));
-            Set<String> routePipKeys = new LinkedHashSet<>();
-            Map<String, Coordinate> routePipCoordinatesByKey = new LinkedHashMap<>();
-            for (Node node : walk.nodes) {
-                Tile tile = node == null ? null : node.getTile();
-                if (tile != null) {
-                    routeTileKeys.add(CandidateGroupMapper.tileKey(tile));
-                }
-            }
-            for (PIP pip : walk.pips) {
-                String pipKey = CandidateGroupMapper.pipKey(pip);
-                routePipKeys.add(pipKey);
-                Tile tile = pip.getTile();
-                if (tile != null) {
-                    routeTileKeys.add(CandidateGroupMapper.tileKey(tile));
-                    routePipCoordinatesByKey.put(pipKey, CandidateGroupMapper.coordinateFromTile(tile));
-                }
-            }
-            int directDistance = sourceTile.getManhattanDistance(sinkTile);
-            int routedLength = walk.routedPathLength;
-            double detourRatio =
-                routedLength == 0
-                    ? 1.0
-                    : Math.max(1.0, (double) routedLength / (double) Math.max(1, directDistance));
-            return RouteBranchComputation.evidence(
-                new RouteBranchEvidence(
-                    key.netName,
-                    key.sourcePinName,
-                    key.sinkPinName,
-                    fanout,
-                    branch.appearsInPathCount,
-                    branch.representativePathRank,
-                    normalizedRepresentativeNetIndex(branch),
-                    routedLength,
-                    directDistance,
-                    detourRatio,
-                    CandidateGroupMapper.sortedList(routeTileKeys),
-                    CandidateGroupMapper.sortedList(routePipKeys),
-                    CandidateGroupMapper.sortedCoordinateMap(routePipCoordinatesByKey),
-                    clockLike,
-                    sourcePin.mode,
-                    sinkPin.mode,
-                    "full",
-                    "full",
-                    netPipCount,
-                    maxNetPipsForBranchGeometry,
-                    maxBranchWalkPips
-                )
+            return RouteBranchComputation.diagnostic(
+                routeDiagnostic(group, branch, routeBranchDiagnosticReason(geometry.reason))
             );
+        }
+
+    private static String routeGeometryStatus(String reason) {
+            if ("net_pip_limit_exceeded".equals(reason)) {
+                return "net_pip_limited";
+            }
+            if ("branch_walk_pip_limit_exceeded".equals(reason)) {
+                return "branch_walk_limited";
+            }
+            return "route_geometry_unavailable";
+        }
+
+    private static String routeBranchDiagnosticReason(String reason) {
+            if ("source_pin_unresolved".equals(reason)) {
+                return "source_pin_not_resolved";
+            }
+            if ("sink_pin_unresolved".equals(reason)) {
+                return "sink_pin_not_resolved";
+            }
+            if ("source_unresolved".equals(reason)) {
+                return "source_connected_node_unavailable";
+            }
+            if ("sink_unresolved".equals(reason)) {
+                return "sink_connected_node_unavailable";
+            }
+            if ("ambiguous_routed_graph".equals(reason)) {
+                return "ambiguous_routed_graph";
+            }
+            if ("branch_walk_pip_limit_exceeded".equals(reason)) {
+                return "branch_walk_pip_limit_exceeded";
+            }
+            if ("net_pip_limit_exceeded".equals(reason)) {
+                return "net_pip_limit_exceeded";
+            }
+            if ("branch_walk_unavailable".equals(reason)) {
+                return "branch_walk_unavailable";
+            }
+            return reason == null || reason.isBlank() ? "route_geometry_unavailable" : reason;
         }
     private static RouteBranchDiagnostic routeDiagnostic(
             GroupMapping group,
@@ -631,56 +572,5 @@ final class RouteBranchFeatureService {
                 return null;
             }
             return pinName.substring(slashIndex + 1);
-        }
-    private static BranchWalk routedBranchWalk(
-            RoutedNetGraph graph,
-            Node sourceNode,
-            Node sinkNode,
-            int maxBranchWalkPips
-        ) {
-            if (sourceNode == null || sinkNode == null || graph.ambiguous) {
-                return null;
-            }
-            if (sourceNode.equals(sinkNode)) {
-                List<Node> nodes = new ArrayList<>();
-                nodes.add(sourceNode);
-                return BranchWalk.full(Collections.emptyList(), nodes, 0);
-            }
-            int routedPathLength = 0;
-            Node currentNode = sinkNode;
-            Set<Node> visited = new HashSet<>();
-            List<PIP> pips = new ArrayList<>();
-            List<Node> nodes = new ArrayList<>();
-            nodes.add(currentNode);
-            while (!currentNode.equals(sourceNode)) {
-                if (pips.size() >= maxBranchWalkPips) {
-                    return BranchWalk.limited(
-                        pips,
-                        nodes,
-                        routedPathLength,
-                        "branch_walk_pip_limit_exceeded"
-                    );
-                }
-                if (!visited.add(currentNode)) {
-                    return null;
-                }
-                BranchStep step = graph.upstreamByDownstream.get(currentNode);
-                if (step == null) {
-                    return null;
-                }
-                Node upstreamNode = step.upstreamNode;
-                if (
-                    upstreamNode == null
-                        || currentNode.getTile() == null
-                        || upstreamNode.getTile() == null
-                ) {
-                    return null;
-                }
-                routedPathLength += currentNode.getTile().getManhattanDistance(upstreamNode.getTile());
-                pips.add(step.pip);
-                currentNode = upstreamNode;
-                nodes.add(currentNode);
-            }
-            return BranchWalk.full(pips, nodes, routedPathLength);
         }
 }

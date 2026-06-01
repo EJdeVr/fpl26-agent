@@ -61,6 +61,8 @@ REQUIRED_CACHE_METRIC_FIELDS = (
     "analysis_cache_net_lookup_misses",
     "analysis_cache_routed_net_graph_hits",
     "analysis_cache_routed_net_graph_misses",
+    "analysis_cache_branch_geometry_hits",
+    "analysis_cache_branch_geometry_misses",
 )
 
 

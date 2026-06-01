@@ -9,11 +9,15 @@ from typing import Sequence
 
 from fpl26_agent.actions import build_default_action_registry
 from fpl26_agent.config import load_config, resolve_path
-from fpl26_agent.controller import SessionFactory, build_rw_worker_client, build_vivado_session
 from fpl26_agent.planning import NullPlanner, PlannedAction, ScriptedPlanner
 from fpl26_agent.resources import resolve_resource_plan
 from fpl26_agent.runtime.context import RunContext, RunIdentity
 from fpl26_agent.runtime.loop import run_optimizer_loop
+from fpl26_agent.sessions.factories import (
+    SessionFactory,
+    build_rw_worker_client,
+    build_vivado_session,
+)
 from fpl26_agent.types import ActionId
 from fpl26_agent.utils.logging import configure_logging
 

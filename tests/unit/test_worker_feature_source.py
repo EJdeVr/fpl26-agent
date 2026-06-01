@@ -70,6 +70,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         overlap_source = java_source("CongestionOverlapService.java")
         writer_source = java_source("CandidateGroupJsonWriter.java")
         branch_extraction_source = java_source("PathGroupBranchExtractionService.java")
+        branch_geometry_source = java_source("BranchGeometryService.java")
 
         self.assertIn("public String enrichCandidatePathGroups(", facade_source)
         for moved_name in (
@@ -102,7 +103,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("computeHotNetEvidence", fanout_source)
         self.assertIn("sinkClusterScore", fanout_source)
         self.assertIn("computeRouteBranchEvidence", route_branch_source)
-        self.assertIn("routedBranchWalk", route_branch_source)
+        self.assertIn("BranchGeometryService", route_branch_source)
+        self.assertIn("routedBranchWalk", branch_geometry_source)
         self.assertIn("RoutePressureCacheKey", route_pressure_source)
         self.assertIn("copyForCacheHit", route_pressure_source)
         self.assertIn("computeRoutePressure", route_pressure_source)
@@ -130,20 +132,23 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         server_source = java_source("RwWorkerServer.java")
         service_source = java_source("PathGroupBranchExtractionService.java")
         routed_graph_source = java_source("RoutedNetGraph.java")
+        branch_geometry_source = java_source("BranchGeometryService.java")
 
         self.assertIn("new PathGroupBranchExtractionService(dcpStore)", server_source)
         self.assertIn('case "extract_path_group_seed_branches"', server_source)
         self.assertIn("store.requireCurrentContextForIdentity", service_source)
         self.assertIn("SeedPathBranchResolver.resolve(design, paramsJson)", service_source)
         self.assertNotIn("JsonSupport.requiredArrayField(seedJson, \"segments\")", service_source)
-        self.assertIn("net.getPIPs()", service_source)
-        self.assertIn("analysisCache.routedNetGraph(net)", service_source)
+        self.assertIn("net.getPIPs()", branch_geometry_source)
+        self.assertIn("BRANCH_GEOMETRY_SERVICE.compute", service_source)
+        self.assertIn("cache.routedNetGraph(net)", branch_geometry_source)
         self.assertIn("branchCache", service_source)
         self.assertIn("route_map_cache_hits", service_source)
         self.assertIn("branch_cache_hits", service_source)
         self.assertIn("pips_inspected", service_source)
         self.assertIn("final class RoutedNetGraph", routed_graph_source)
         self.assertNotIn("private static final class RoutedNetGraph", service_source)
+        branch_reporting_source = service_source + "\n" + branch_geometry_source
         for reason in (
             "net_unresolved",
             "sink_pin_unresolved",
@@ -154,7 +159,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
             "unsupported_route_shape",
         ):
             with self.subTest(reason=reason):
-                self.assertIn(reason, service_source)
+                self.assertIn(reason, branch_reporting_source)
         self.assertNotIn("no_pips", service_source)
         self.assertNotIn("getAllNodes()", service_source)
         self.assertNotIn("getAllPIPs()", service_source)
@@ -170,10 +175,12 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         models_source = java_source("CandidateGroupModels.java")
         branch_extraction_source = java_source("PathGroupBranchExtractionService.java")
         routed_graph_source = java_source("RoutedNetGraph.java")
+        branch_geometry_source = java_source("BranchGeometryService.java")
         cache_source_for_count = "\n".join(
             (
                 routed_graph_source,
                 java_source("DcpAnalysisCache.java"),
+                branch_geometry_source,
                 branch_extraction_source,
                 route_branch_source,
                 engine_source,
@@ -203,15 +210,17 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("RoutedNetGraph routedNetGraph(Net net)", cache_source)
         self.assertIn("Optional<Net>", cache_source)
         self.assertIn("Optional<Cell>", cache_source)
+        self.assertIn("cachedBranchGeometry", cache_source)
 
         self.assertIn("store.requireCurrentContextForIdentity", feature_service_source)
         self.assertIn("engine.enrich(\n            context.design(),", feature_service_source)
         self.assertIn("mapper.mapGroups(design, analysisCache", engine_source)
         self.assertNotIn("new HashMap<Net, RoutedNetGraph>()", engine_source)
-        self.assertIn("analysisCache.routedNetGraph(net)", route_branch_source)
+        self.assertIn("BRANCH_GEOMETRY_SERVICE.compute", route_branch_source)
+        self.assertIn("cache.routedNetGraph(net)", branch_geometry_source)
         self.assertIn("analysisCache.cellByName(design", mapper_source)
         self.assertIn("analysisCache.netByName(design", mapper_source)
-        self.assertIn("analysisCache.routedNetGraph(net)", branch_extraction_source)
+        self.assertIn("BRANCH_GEOMETRY_SERVICE.compute", branch_extraction_source)
         self.assertNotIn("final class RoutedNetGraph", models_source)
         self.assertEqual(cache_source_for_count.count("final class RoutedNetGraph"), 1)
 

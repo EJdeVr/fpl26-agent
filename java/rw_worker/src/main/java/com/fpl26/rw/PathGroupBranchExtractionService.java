@@ -28,6 +28,8 @@ public final class PathGroupBranchExtractionService {
     private static final String SOURCE = "RapidWright routed DCP";
     private static final int DEFAULT_MAX_NET_PIPS_FOR_BRANCH_EXTRACTION = 65536;
     private static final int DEFAULT_MAX_BRANCH_WALK_PIPS = 32768;
+    private static final BranchGeometryService BRANCH_GEOMETRY_SERVICE =
+        new BranchGeometryService();
 
     private final DcpStore store;
 
@@ -157,103 +159,111 @@ public final class PathGroupBranchExtractionService {
         SegmentRequest request,
         BranchExtractionContext context
     ) {
-        Net net = context.analysisCache.netByName(design, request.netName);
-        if (net == null) {
-            return BranchTemplate.unresolved("net_unresolved", -1);
-        }
-        int netPipCount = net.getPIPs() == null ? 0 : net.getPIPs().size();
-        if (netPipCount == 0) {
-            return BranchTemplate.unresolved("site_internal_only", 0);
-        }
-        if (netPipCount > context.maxNetPipsForBranchExtraction) {
-            return BranchTemplate.unresolved("budget_limited", netPipCount);
-        }
-        SitePinInst sourcePin = sitePinFromVivadoPinOnNet(
+        BranchGeometry geometry = BRANCH_GEOMETRY_SERVICE.compute(
             design,
             context.analysisCache,
-            net,
+            request.netName,
             request.sourcePin,
-            true
-        );
-        if (sourcePin == null) {
-            return BranchTemplate.unresolved("source_pin_unresolved", netPipCount);
-        }
-        SitePinInst sinkPin = sitePinFromVivadoPinOnNet(
-            design,
-            context.analysisCache,
-            net,
             request.sinkPin,
-            false
-        );
-        if (sinkPin == null) {
-            return BranchTemplate.unresolved("sink_pin_unresolved", netPipCount);
-        }
-        Node sourceNode = connectedNode(sourcePin);
-        if (sourceNode == null) {
-            return BranchTemplate.unresolved("source_unresolved", netPipCount);
-        }
-        Node sinkNode = connectedNode(sinkPin);
-        if (sinkNode == null) {
-            return BranchTemplate.unresolved("sink_unresolved", netPipCount);
-        }
-        RoutedNetGraph graph = context.analysisCache.routedNetGraph(net);
-        if (graph == null) {
-            return BranchTemplate.unresolved("unsupported_route_shape", netPipCount);
-        }
-        if (graph.ambiguous) {
-            return BranchTemplate.unresolved("unsupported_route_shape", netPipCount);
-        }
-        BranchDiagnostics diagnostics = null;
-        BranchWalk walk = routedBranchWalk(
-            graph,
-            sourceNode,
-            sinkNode,
+            context.maxNetPipsForBranchExtraction,
             context.maxBranchWalkPips
         );
-        if (walk == null) {
+        if (BranchGeometry.STATUS_RESOLVED.equals(geometry.status)) {
+            if (geometry.pipNames.isEmpty()) {
+                return BranchTemplate.unresolved("site_internal_only", geometry.netPipCount);
+            }
+            context.maxBranchLength = Math.max(
+                context.maxBranchLength,
+                geometry.pipNames.size()
+            );
+            return BranchTemplate.resolved(
+                geometry.pipNames,
+                geometry.nodeNames,
+                geometry.netPipCount,
+                geometry.diagnostics
+            );
+        }
+        if (
+            BranchGeometry.STATUS_UNRESOLVED.equals(geometry.status)
+                && "branch_walk_unavailable".equals(geometry.reason)
+        ) {
+            Net net = context.analysisCache.netByName(design, request.netName);
+            RoutedNetGraph graph = context.analysisCache.routedNetGraph(net);
             AlternateBranchWalk alternate = alternateRoutedBranchWalk(
                 design,
                 context.analysisCache,
                 net,
                 request,
                 graph,
-                sourcePin,
-                sinkPin,
+                geometry.sourceSitePin,
+                geometry.sinkSitePin,
                 context.maxBranchWalkPips
             );
             if (alternate.walk != null) {
-                walk = alternate.walk;
-                diagnostics = branchDiagnostics(
-                    sourcePin,
-                    sinkPin,
-                    sourceNode,
-                    sinkNode,
-                    alternate
+                context.maxBranchLength = Math.max(
+                    context.maxBranchLength,
+                    alternate.walk.pips.size()
                 );
-            } else {
-                return BranchTemplate.unresolved(
-                    "disconnected",
-                    netPipCount,
-                    branchDiagnostics(sourcePin, sinkPin, sourceNode, sinkNode, alternate)
+                return BranchTemplate.resolved(
+                    pipNames(alternate.walk.pips),
+                    nodeNames(alternate.walk.nodes),
+                    geometry.netPipCount,
+                    branchDiagnostics(
+                        geometry.sourceSitePin,
+                        geometry.sinkSitePin,
+                        geometry.sourceNode,
+                        geometry.sinkNode,
+                        alternate
+                    )
                 );
             }
+            return BranchTemplate.unresolved(
+                "disconnected",
+                geometry.netPipCount,
+                branchDiagnostics(
+                    geometry.sourceSitePin,
+                    geometry.sinkSitePin,
+                    geometry.sourceNode,
+                    geometry.sinkNode,
+                    alternate
+                )
+            );
         }
-        if (walk.limited) {
-            return BranchTemplate.unresolved("budget_limited", netPipCount);
+        return BranchTemplate.unresolved(
+            branchExtractionReason(geometry.reason),
+            geometry.netPipCount
+        );
+    }
+
+    private static String branchExtractionReason(String reason) {
+        if ("net_pip_limit_exceeded".equals(reason)
+            || "branch_walk_pip_limit_exceeded".equals(reason)) {
+            return "budget_limited";
         }
-        if (walk.pips.isEmpty()) {
-            return BranchTemplate.unresolved("site_internal_only", netPipCount);
+        if ("ambiguous_routed_graph".equals(reason)
+            || "routed_graph_unavailable".equals(reason)) {
+            return "unsupported_route_shape";
         }
-        context.maxBranchLength = Math.max(context.maxBranchLength, walk.pips.size());
+        if ("branch_walk_unavailable".equals(reason)) {
+            return "disconnected";
+        }
+        return reason == null || reason.isBlank() ? "disconnected" : reason;
+    }
+
+    private static List<String> pipNames(List<PIP> pips) {
         List<String> pipNames = new ArrayList<>();
-        for (PIP pip : walk.pips) {
+        for (PIP pip : pips) {
             pipNames.add(pipKey(pip));
         }
+        return pipNames;
+    }
+
+    private static List<String> nodeNames(List<Node> nodes) {
         List<String> nodeNames = new ArrayList<>();
-        for (Node node : walk.nodes) {
+        for (Node node : nodes) {
             nodeNames.add(nodeKey(node));
         }
-        return BranchTemplate.resolved(pipNames, nodeNames, netPipCount, diagnostics);
+        return nodeNames;
     }
 
     private static AlternateBranchWalk alternateRoutedBranchWalk(
@@ -287,10 +297,10 @@ public final class PathGroupBranchExtractionService {
         int limitedCount = 0;
         int siteInternalCount = 0;
         for (SitePinInst sourceCandidate : sourceCandidates) {
-            Node sourceNode = connectedNode(sourceCandidate);
+            Node sourceNode = BranchGeometryService.connectedNode(sourceCandidate);
             for (SitePinInst sinkCandidate : sinkCandidates) {
                 pairCount++;
-                Node sinkNode = connectedNode(sinkCandidate);
+                Node sinkNode = BranchGeometryService.connectedNode(sinkCandidate);
                 if (sourceNode == null || sinkNode == null) {
                     nullNodeCount++;
                     continue;
@@ -396,43 +406,12 @@ public final class PathGroupBranchExtractionService {
         Node sinkNode,
         int maxBranchWalkPips
     ) {
-        if (sourceNode == null || sinkNode == null || graph.ambiguous) {
-            return null;
-        }
-        if (sourceNode.equals(sinkNode)) {
-            List<Node> nodes = new ArrayList<>();
-            nodes.add(sourceNode);
-            return BranchWalk.full(Collections.emptyList(), nodes);
-        }
-        Node currentNode = sinkNode;
-        Set<Node> visited = new HashSet<>();
-        List<PIP> pips = new ArrayList<>();
-        List<Node> nodes = new ArrayList<>();
-        nodes.add(currentNode);
-        while (!currentNode.equals(sourceNode)) {
-            if (pips.size() >= maxBranchWalkPips) {
-                return BranchWalk.limited(pips, nodes);
-            }
-            if (!visited.add(currentNode)) {
-                return null;
-            }
-            BranchStep step = graph.upstreamByDownstream.get(currentNode);
-            if (step == null || step.upstreamNode == null) {
-                return null;
-            }
-            pips.add(step.pip);
-            currentNode = step.upstreamNode;
-            nodes.add(currentNode);
-        }
-        return BranchWalk.full(pips, nodes);
-    }
-
-    private static Node connectedNode(SitePinInst pin) {
-        try {
-            return pin.getConnectedNode();
-        } catch (RuntimeException ignored) {
-            return null;
-        }
+        return BranchGeometryService.routedBranchWalk(
+            graph,
+            sourceNode,
+            sinkNode,
+            maxBranchWalkPips
+        );
     }
 
     private static SitePinInst sitePinFromVivadoPinOnNet(
@@ -891,6 +870,16 @@ public final class PathGroupBranchExtractionService {
             "analysis_cache_routed_net_graph_misses",
             metrics.routedNetGraphMisses - initial.routedNetGraphMisses
         );
+        appendLongField(
+            builder,
+            "analysis_cache_branch_geometry_hits",
+            metrics.branchGeometryHits - initial.branchGeometryHits
+        );
+        appendLongField(
+            builder,
+            "analysis_cache_branch_geometry_misses",
+            metrics.branchGeometryMisses - initial.branchGeometryMisses
+        );
         builder.append("}");
     }
 
@@ -1197,64 +1186,6 @@ public final class PathGroupBranchExtractionService {
         }
     }
 
-    private static final class BranchDiagnostics {
-        private final String selectedSourceSitePin;
-        private final String selectedSinkSitePin;
-        private final String sourceNode;
-        private final String sinkNode;
-        private final List<String> sourceCandidateSitePins;
-        private final List<String> sinkCandidateSitePins;
-        private final String resolvedSourceSitePin;
-        private final String resolvedSinkSitePin;
-        private final String resolvedSourceNode;
-        private final String resolvedSinkNode;
-        private final boolean resolvedWithAlternateSitePin;
-        private final int pairCount;
-        private final int nullNodeCount;
-        private final int limitedCount;
-        private final int siteInternalCount;
-
-        private BranchDiagnostics(
-            String selectedSourceSitePin,
-            String selectedSinkSitePin,
-            String sourceNode,
-            String sinkNode,
-            List<String> sourceCandidateSitePins,
-            List<String> sinkCandidateSitePins,
-            String resolvedSourceSitePin,
-            String resolvedSinkSitePin,
-            String resolvedSourceNode,
-            String resolvedSinkNode,
-            int pairCount,
-            int nullNodeCount,
-            int limitedCount,
-            int siteInternalCount
-        ) {
-            this.selectedSourceSitePin = selectedSourceSitePin;
-            this.selectedSinkSitePin = selectedSinkSitePin;
-            this.sourceNode = sourceNode;
-            this.sinkNode = sinkNode;
-            this.sourceCandidateSitePins = sourceCandidateSitePins;
-            this.sinkCandidateSitePins = sinkCandidateSitePins;
-            this.resolvedSourceSitePin = resolvedSourceSitePin;
-            this.resolvedSinkSitePin = resolvedSinkSitePin;
-            this.resolvedSourceNode = resolvedSourceNode;
-            this.resolvedSinkNode = resolvedSinkNode;
-            this.resolvedWithAlternateSitePin = (
-                !resolvedSourceSitePin.isEmpty()
-                    && !resolvedSourceSitePin.equals(selectedSourceSitePin)
-            )
-                || (
-                    !resolvedSinkSitePin.isEmpty()
-                        && !resolvedSinkSitePin.equals(selectedSinkSitePin)
-                );
-            this.pairCount = pairCount;
-            this.nullNodeCount = nullNodeCount;
-            this.limitedCount = limitedCount;
-            this.siteInternalCount = siteInternalCount;
-        }
-    }
-
     private static final class AlternateBranchWalk {
         private final BranchWalk walk;
         private final SitePinInst resolvedSourcePin;
@@ -1346,23 +1277,4 @@ public final class PathGroupBranchExtractionService {
         }
     }
 
-    private static final class BranchWalk {
-        private final List<PIP> pips;
-        private final List<Node> nodes;
-        private final boolean limited;
-
-        private BranchWalk(List<PIP> pips, List<Node> nodes, boolean limited) {
-            this.pips = pips;
-            this.nodes = nodes;
-            this.limited = limited;
-        }
-
-        private static BranchWalk full(List<PIP> pips, List<Node> nodes) {
-            return new BranchWalk(pips, nodes, false);
-        }
-
-        private static BranchWalk limited(List<PIP> pips, List<Node> nodes) {
-            return new BranchWalk(pips, nodes, true);
-        }
-    }
 }

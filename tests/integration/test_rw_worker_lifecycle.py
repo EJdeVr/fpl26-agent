@@ -11,8 +11,8 @@ from pathlib import Path
 
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient, RwWorkerClientError
 from fpl26_agent.config import load_config
-from fpl26_agent.controller import build_rw_worker_client
 from fpl26_agent.recipes.detour_local_move import detour_move_plan_payload_digest
+from fpl26_agent.sessions.factories import build_rw_worker_client
 
 
 REPO_ROOT = Path(__file__).resolve().parents[2]
@@ -351,10 +351,7 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
                                 "sha256": "a" * 64,
                             },
                             "contest_critical_paths": [contest_path()],
-                            "feature_snapshot": {
-                                **detour_feature_snapshot(),
-                                "lut_count": 10.5,
-                            },
+                            "feature_snapshot": detour_feature_snapshot_with_bad_detour_ratio(),
                         },
                     }
                 )
@@ -399,10 +396,7 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
                                 "sha256": "a" * 64,
                             },
                             "contest_critical_paths": [contest_path()],
-                            "feature_snapshot": {
-                                **detour_feature_snapshot(),
-                                "contest": {"clock_name": "clk_fpl26contest"},
-                            },
+                            "feature_snapshot": detour_feature_snapshot_with_bad_global_context(),
                         },
                     }
                 )
@@ -423,10 +417,7 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
                                 "sha256": "a" * 64,
                             },
                             "contest_critical_paths": [contest_path()],
-                            "feature_snapshot": {
-                                **detour_feature_snapshot(),
-                                "block_endpoint_mix": {"lut": 1.1},
-                            },
+                            "feature_snapshot": detour_feature_snapshot_with_bad_flag(),
                         },
                     }
                 )
@@ -617,19 +608,19 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
             self.assertEqual(empty_feature_response["result"]["status"], "error")
             self.assertEqual(
                 empty_feature_response["result"]["rejection_reason"],
-                "detour_move_feature_snapshot_required",
+                "detour_move_evidence_snapshot_required",
             )
             self.assertTrue(stale_feature_response["ok"])
             self.assertEqual(stale_feature_response["result"]["status"], "error")
             self.assertEqual(
                 stale_feature_response["result"]["rejection_reason"],
-                "detour_move_feature_snapshot_stale",
+                "detour_move_evidence_snapshot_stale",
             )
             self.assertTrue(partial_feature_response["ok"])
             self.assertEqual(partial_feature_response["result"]["status"], "error")
             self.assertEqual(
                 partial_feature_response["result"]["rejection_reason"],
-                "detour_move_feature_snapshot_invalid",
+                "detour_move_evidence_snapshot_invalid",
             )
             for response in (
                 fractional_integer_response,
@@ -642,7 +633,7 @@ class RwWorkerLifecycleIntegrationTests(unittest.TestCase):
                     self.assertEqual(response["result"]["status"], "error")
                     self.assertEqual(
                         response["result"]["rejection_reason"],
-                        "detour_move_feature_snapshot_invalid",
+                        "detour_move_evidence_snapshot_invalid",
                     )
             self.assertTrue(valid_feature_response["ok"])
             self.assertEqual(valid_feature_response["result"]["status"], "error")
@@ -774,45 +765,66 @@ def minimal_detour_apply_plan_with_source_identity(*, byte_count: object) -> dic
 
 def detour_feature_snapshot() -> dict[str, object]:
     return {
-        "schema_version": 1,
+        "schema_version": "llm_physopt_feature_snapshot_v2",
         "benchmark_id": "integration",
-        "design_scale": "small",
-        "lut_count": 10,
-        "ff_count": 20,
-        "dsp_count": 1,
-        "bram_count": 2,
-        "uram_count": 0,
-        "contest": {
-            "clock_name": "clk_fpl26contest",
-            "period_ns": 4.0,
-            "wns_ns": -0.1,
-            "fmax_mhz": 243.902439,
-            "path_group": "clk_fpl26contest",
+        "checkpoint_sha256": "a" * 64,
+        "global_context": {
+            "schema_version": "llm_physopt_global_context_v2",
         },
-        "net_delay_fraction_top20_mean": 0.6,
-        "logic_delay_fraction_top20_mean": 0.4,
-        "shared_net_count_top20": 3,
-        "shared_cell_count_top20": 1,
-        "max_shared_net_path_count": 2,
-        "max_shared_cell_path_count": 1,
-        "max_detour_ratio": 3.2,
-        "mean_detour_ratio_top10": 1.2,
-        "path_spread_tiles_mean": 10.0,
-        "path_spread_tiles_max": 20.0,
-        "critical_region_clb_site_headroom": 0.45,
-        "fanout_hot_net_count": 1,
-        "max_hot_net_fanout": 128,
-        "fanout_cluster_score": 0.7,
-        "fanout_cluster_score_max": 0.9,
-        "congestion_score": 0.2,
-        "clock_region_span_mean": 1.0,
-        "hard_block_crossing_score": 0.0,
-        "block_endpoint_mix": {"clb": 1.0},
-        "hold_margin_min_ns": None,
-        "route_fragility_score": 0.3,
-        "pathology_guess": "detour_dominated",
-        "pathology_confidence": 0.8,
+        "candidate_path_group_snapshot": {
+            "schema_version": "llm_physopt_candidate_path_group_snapshot_v3",
+            "current_most_critical_group_id": "PG_AUTO_0",
+            "candidate_path_groups": [
+                {
+                    "candidate_group_id": "PG_AUTO_0",
+                    "derived_evidence_flags": {
+                        "detour_supported_by_branch_geometry": True,
+                        "congestion_overlap_present": False,
+                    },
+                    "route_branches": [
+                        {
+                            "detour_ratio": 3.2,
+                        },
+                    ],
+                },
+            ],
+            "cross_group_context": {
+                "reference_group_id": "PG_AUTO_0",
+            },
+        },
     }
+
+
+def detour_feature_snapshot_with_bad_detour_ratio() -> dict[str, object]:
+    snapshot = detour_feature_snapshot()
+    group_snapshot = snapshot["candidate_path_group_snapshot"]
+    assert isinstance(group_snapshot, dict)
+    groups = group_snapshot["candidate_path_groups"]
+    assert isinstance(groups, list)
+    first_group = groups[0]
+    assert isinstance(first_group, dict)
+    first_group["route_branches"] = [{"detour_ratio": -1.0}]
+    return snapshot
+
+
+def detour_feature_snapshot_with_bad_global_context() -> dict[str, object]:
+    snapshot = detour_feature_snapshot()
+    snapshot["global_context"] = {"schema_version": "bad"}
+    return snapshot
+
+
+def detour_feature_snapshot_with_bad_flag() -> dict[str, object]:
+    snapshot = detour_feature_snapshot()
+    group_snapshot = snapshot["candidate_path_group_snapshot"]
+    assert isinstance(group_snapshot, dict)
+    groups = group_snapshot["candidate_path_groups"]
+    assert isinstance(groups, list)
+    first_group = groups[0]
+    assert isinstance(first_group, dict)
+    flags = first_group["derived_evidence_flags"]
+    assert isinstance(flags, dict)
+    flags["detour_supported_by_branch_geometry"] = "yes"
+    return snapshot
 
 
 def contest_path() -> dict[str, object]:
