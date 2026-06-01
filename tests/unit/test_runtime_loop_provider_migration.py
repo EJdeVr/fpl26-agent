@@ -232,7 +232,8 @@ class RecordingFeatureProvider:
                     "group": {"candidate_group_id": "PG_AUTO_0"},
                 },
                 "overlap_summary": {
-                    "schema_version": "overlap_summary_view_v1",
+                    "reference_group_id": "PG_AUTO_0",
+                    "relationships": [],
                 },
             }
         )

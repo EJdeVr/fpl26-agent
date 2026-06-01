@@ -8,14 +8,13 @@ from fpl26_agent.features.views.common import (
     candidate_path_group_snapshot_payload,
     copy_json_like,
     mapping,
-    positive_int_or_fallback,
     sequence,
     string,
 )
 
 
-OVERLAP_SUMMARY_VIEW_SCHEMA_VERSION = "overlap_summary_view_v1"
-PAIR_OVERLAP_VIEW_SCHEMA_VERSION = "pair_overlap_view_v1"
+OVERLAP_SUMMARY_VIEW_SCHEMA_VERSION = "overlap_summary_view_v2"
+PAIR_OVERLAP_VIEW_SCHEMA_VERSION = "pair_overlap_view_v2"
 
 
 def build_overlap_summary_view(
@@ -26,16 +25,13 @@ def build_overlap_summary_view(
     candidate_snapshot = candidate_path_group_snapshot_payload(
         snapshot_or_candidate_path_group_snapshot
     )
-    projected_groups, rank_by_group_id = _group_index(candidate_snapshot)
+    projected_groups = _group_index(candidate_snapshot)
     context = _context_or_empty(candidate_snapshot.get("cross_group_context"))
     return {
-        "schema_version": OVERLAP_SUMMARY_VIEW_SCHEMA_VERSION,
-        "iteration": _non_negative_int(candidate_snapshot.get("iteration", 0), "iteration"),
         "reference_group_id": context.get("reference_group_id"),
         **project_overlap_context_for_matrix(
             context,
             projected_groups=projected_groups,
-            rank_by_group_id=rank_by_group_id,
         ),
     }
 
@@ -55,7 +51,7 @@ def build_pair_overlap_view(
     candidate_snapshot = candidate_path_group_snapshot_payload(
         snapshot_or_candidate_path_group_snapshot
     )
-    projected_groups, rank_by_group_id = _group_index(candidate_snapshot)
+    projected_groups = _group_index(candidate_snapshot)
     known_group_ids = {str(group["candidate_group_id"]) for group in projected_groups}
     unknown = [group_id for group_id in (left, right) if group_id not in known_group_ids]
     if unknown:
@@ -82,18 +78,11 @@ def build_pair_overlap_view(
         )
 
     return {
-        "schema_version": PAIR_OVERLAP_VIEW_SCHEMA_VERSION,
-        "requested_left_group_id": left,
-        "requested_right_group_id": right,
-        "evidence_reference_group_id": reference_group_id,
-        "evidence_other_candidate_group_id": represented_other_id,
-        "relationship_direction": (
-            "reference_to_other" if left == reference_group_id else "other_to_reference"
-        ),
-        "other_criticality_rank": rank_by_group_id.get(represented_other_id, 0),
-        "relationship": project_relationship_for_matrix(
+        "left_group_id": left,
+        "right_group_id": right,
+        "reference_group_id": reference_group_id,
+        **project_relationship_for_matrix(
             represented_other_id,
-            rank_by_group_id.get(represented_other_id, 0),
             relationship,
         ),
     }
@@ -103,9 +92,9 @@ def project_overlap_context_for_matrix(
     value: Any,
     *,
     projected_groups: Sequence[Mapping[str, Any]],
-    rank_by_group_id: Mapping[str, int],
 ) -> dict[str, Any]:
     context = _context_or_empty(value)
+    reference_group_id = context.get("reference_group_id")
     relationship_by_group_id = _relationship_by_other_id(context)
 
     projected_relationships: list[dict[str, Any]] = []
@@ -113,88 +102,47 @@ def project_overlap_context_for_matrix(
         candidate_group_id = group.get("candidate_group_id")
         if not isinstance(candidate_group_id, str):
             continue
-        rank = rank_by_group_id.get(candidate_group_id)
-        if rank == 1:
+        if candidate_group_id == reference_group_id:
             continue
         relationship = relationship_by_group_id.get(candidate_group_id, {})
-        projected_relationships.append(
-            project_relationship_for_matrix(
-                candidate_group_id,
-                rank if rank is not None else 0,
-                relationship,
-            )
+        projected = project_relationship_for_matrix(
+            candidate_group_id,
+            relationship,
         )
-    projected_relationships.sort(
-        key=lambda item: (
-            item.get("other_criticality_rank", 0),
-            str(item.get("other_candidate_group_id", "")),
-        )
-    )
-    return {"relationships_from_criticality_rank_1": projected_relationships}
+        if _has_routed_overlap(projected):
+            projected_relationships.append(projected)
+    return {"relationships": projected_relationships}
 
 
 def project_relationship_for_matrix(
     other_candidate_group_id: str,
-    other_criticality_rank: int,
     relationship: Any,
 ) -> dict[str, Any]:
     return {
-        "other_candidate_group_id": other_candidate_group_id,
-        "other_criticality_rank": other_criticality_rank,
-        "route_overlap": _project_route_overlap(
+        "candidate_group_id": other_candidate_group_id,
+        **_project_route_overlap(
             relationship.get("route_overlap") if isinstance(relationship, Mapping) else None
-        ),
-        "shared_seed_path_count": _shared_count(
-            relationship,
-            count_field="shared_seed_path_count",
-            list_field="shared_seed_path_ids",
-        ),
-        "shared_seed_startpoint_count": _shared_count(
-            relationship,
-            count_field="shared_seed_startpoint_count",
-            list_field="shared_seed_startpoints",
-        ),
-        "shared_seed_endpoint_count": _shared_count(
-            relationship,
-            count_field="shared_seed_endpoint_count",
-            list_field="shared_seed_endpoints",
-        ),
-        "shared_emit_through_object_count": _shared_count(
-            relationship,
-            count_field="shared_emit_through_object_count",
-            list_field="shared_emit_through_objects",
-        ),
-        "shared_match_anchor_resource_count": _shared_count(
-            relationship,
-            count_field="shared_match_anchor_resource_count",
-            list_field="shared_match_anchor_resources",
-        ),
-        "shared_net_count": _shared_count(
-            relationship,
-            count_field="shared_net_count",
-            list_field="shared_nets",
         ),
     }
 
 
 def _group_index(
     candidate_snapshot: Mapping[str, Any],
-) -> tuple[list[dict[str, str]], dict[str, int]]:
+) -> list[dict[str, str]]:
     groups = sequence(candidate_snapshot.get("candidate_path_groups"), "candidate_path_groups")
     projected_groups: list[dict[str, str]] = []
-    rank_by_group_id: dict[str, int] = {}
+    seen_group_ids: set[str] = set()
     for index, group_value in enumerate(groups):
         group = mapping(group_value, f"candidate_path_groups[{index}]")
         group_id = string(
             group.get("candidate_group_id"),
             f"candidate_path_groups[{index}].candidate_group_id",
         )
-        if group_id in rank_by_group_id:
+        if group_id in seen_group_ids:
             raise FeatureViewProjectionError(f"duplicate candidate group id {group_id!r}")
-        rank = positive_int_or_fallback(group.get("current_rank"), fallback=index + 1)
-        rank_by_group_id[group_id] = rank
+        seen_group_ids.add(group_id)
         projected_groups.append({"candidate_group_id": group_id})
-    return projected_groups, rank_by_group_id
+    return projected_groups
 
 
 def _context_or_empty(value: Any) -> Mapping[str, Any]:
@@ -220,35 +168,24 @@ def _relationship_by_other_id(context: Mapping[str, Any]) -> dict[str, Mapping[s
 def _project_route_overlap(value: Any) -> dict[str, Any]:
     route_overlap = _context_or_empty(value)
     return {
-        "shared_route_pip_count": copy_json_like(
+        "shared_pip_count": copy_json_like(
             route_overlap.get("shared_route_pip_count", 0)
         ),
-        "shared_route_tile_count": copy_json_like(
-            route_overlap.get("shared_route_tile_count", 0)
-        ),
-        "reference_fraction_route_pips_shared": copy_json_like(
+        "reference_pip_fraction": copy_json_like(
             route_overlap.get("reference_fraction_route_pips_shared", 0.0)
         ),
-        "other_fraction_route_pips_shared": copy_json_like(
+        "candidate_pip_fraction": copy_json_like(
             route_overlap.get("other_fraction_route_pips_shared", 0.0)
+        ),
+        "shared_tile_count": copy_json_like(
+            route_overlap.get("shared_route_tile_count", 0)
         ),
     }
 
 
-def _shared_count(value: Any, *, count_field: str, list_field: str) -> int:
-    if isinstance(value, Mapping):
-        count = value.get(count_field)
-        if isinstance(count, int) and not isinstance(count, bool) and count >= 0:
-            return count
-        items = value.get(list_field)
-        if isinstance(items, Sequence) and not isinstance(items, (str, bytes, bytearray)):
-            return len(items)
-    return 0
-
-
-def _non_negative_int(value: Any, field_name: str) -> int:
-    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
-        raise FeatureViewProjectionError(
-            f"{field_name} must be a non-negative integer"
-        )
-    return value
+def _has_routed_overlap(value: Mapping[str, Any]) -> bool:
+    for field in ("shared_pip_count", "shared_tile_count"):
+        count = value.get(field)
+        if isinstance(count, int) and not isinstance(count, bool) and count > 0:
+            return True
+    return False

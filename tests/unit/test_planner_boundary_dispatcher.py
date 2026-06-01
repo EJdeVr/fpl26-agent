@@ -171,14 +171,15 @@ class RecordingProvider:
 
     def get_overlap_summary(self) -> dict[str, Any]:
         self.calls.append("get_overlap_summary")
-        return {"schema_version": "overlap_summary_view_v1"}
+        return {"reference_group_id": "PG_AUTO_0", "relationships": []}
 
     def get_overlap_features(self, left_group_id: str, right_group_id: str) -> dict[str, Any]:
         self.calls.append(f"get_overlap_features:{left_group_id}:{right_group_id}")
         return {
-            "schema_version": "pair_overlap_view_v1",
-            "requested_left_group_id": left_group_id,
-            "requested_right_group_id": right_group_id,
+            "left_group_id": left_group_id,
+            "right_group_id": right_group_id,
+            "reference_group_id": left_group_id,
+            "candidate_group_id": right_group_id,
         }
 
     def get_runtime_scope(self, group_ids: tuple[str, ...]) -> dict[str, Any]:

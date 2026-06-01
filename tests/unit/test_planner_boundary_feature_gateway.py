@@ -183,7 +183,8 @@ class FakeFeatureProvider:
     def get_overlap_summary(self) -> dict[str, Any]:
         self._record("get_overlap_summary", "overlap_summary")
         return {
-            "schema_version": "overlap_summary_view_v1",
+            "reference_group_id": "PG_AUTO_0",
+            "relationships": [],
             "generated_tcl_text": "should not escape",
         }
 
@@ -193,9 +194,10 @@ class FakeFeatureProvider:
             "overlap_pair",
         )
         return {
-            "schema_version": "pair_overlap_view_v1",
-            "requested_left_group_id": left_group_id,
-            "requested_right_group_id": right_group_id,
+            "left_group_id": left_group_id,
+            "right_group_id": right_group_id,
+            "reference_group_id": left_group_id,
+            "candidate_group_id": right_group_id,
             "group_path_commands": ["should not escape"],
         }
 

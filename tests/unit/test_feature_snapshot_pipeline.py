@@ -314,26 +314,17 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
 
         relationships = build_llm_feature_matrix(snapshot)[
             "candidate_path_group_snapshot"
-        ]["cross_group_context"]["relationships_from_criticality_rank_1"]
+        ]["cross_group_context"]["relationships"]
 
         self.assertEqual(
             relationships,
             [
                 {
-                    "other_candidate_group_id": "pg_second",
-                    "other_criticality_rank": 2,
-                    "route_overlap": {
-                        "shared_route_pip_count": 4,
-                        "shared_route_tile_count": 3,
-                        "reference_fraction_route_pips_shared": 0.25,
-                        "other_fraction_route_pips_shared": 0.5,
-                    },
-                    "shared_seed_path_count": 0,
-                    "shared_seed_startpoint_count": 0,
-                    "shared_seed_endpoint_count": 0,
-                    "shared_emit_through_object_count": 0,
-                    "shared_match_anchor_resource_count": 0,
-                    "shared_net_count": 1,
+                    "candidate_group_id": "pg_second",
+                    "shared_pip_count": 4,
+                    "reference_pip_fraction": 0.25,
+                    "candidate_pip_fraction": 0.5,
+                    "shared_tile_count": 3,
                 }
             ],
         )

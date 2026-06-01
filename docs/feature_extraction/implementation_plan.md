@@ -1,248 +1,151 @@
-### Chunk 1: Baseline And Call-Site Inventory
+### Chunk 1: Add Setup Skew To Timing Truth
 
-Goal: lock down what is being removed and where it is called.
-
-Implement:
-
-- Inventory all uses of:
-  - `path_group_tcl_resolution`
-  - `cheap_resolve_generated_path_groups`
-  - `resolve_emit_through_candidate_requests`
-  - `vivado_blocker_report`
-  - `vivado_congestion_summary`
-  - `VivadoCriticalPathRecord`
-  - `vivado_critical_paths.json`
-- Record current benchmark timings for a small design.
-- Record current emitted group count, coverage, emit-through attempt outcomes,
-  fallback count, and final feature matrix shape.
-
-Prove:
-
-- The current production path is understood.
-- The blocker fields are not required by planner selection.
-- The LLM/planner-visible group list is small and bounded by the upstream
-  path-group emission policy.
-
-### Chunk 2: Delete Blockers Completely
-
-Goal: remove useless blocker evidence before deeper rewrites.
+Goal: make setup skew a required timing-truth field for every exported setup
+seed path.
 
 Implement:
 
-- Delete `vivado_blockers.py`.
-- Delete blocker Tcl procs.
-- Remove blocker imports and calls from `extraction.py`.
-- Remove `vivado_blocker_report` from feature result/bundle/provider types.
-- Remove `blockers` from candidate snapshots, views, schemas, fixtures, and
-  final feature matrix projections.
-- Remove global `optimization_blockers`.
+- Extend `tcl/feature_extraction.tcl` timing path emission with
+  `setup_clock_skew_ns`.
+- Extend `TimingTruthSeedPathRecord`.
+- Extend `VivadoPathGroupSeedRecord`.
+- Extend parser validation in `vivado_timing.py`.
+- Copy the value through `to_seed_pool_export()`.
+- Update schemas and fixtures that model timing seed paths.
+- Update global context so it no longer reports setup skew as unavailable when
+  the field exists.
 
 Prove:
 
-- Unit tests pass after schema/fixture updates.
-- `rg "blockers|vivado_blocker|optimization_blockers"` shows only historical
-  docs or deliberate migration notes.
-- Feature extraction no longer calls `collect_candidate_group_blockers`.
+- Existing timing-truth tests pass.
+- Timing-truth artifacts contain `setup_clock_skew_ns` for every seed path.
+- The export still uses the same top-N setup query.
+- Runtime impact is negligible on a small design.
+- A real feature-only benchmark completes through the benchmark tool on a small
+  design, and the resulting timing-truth artifact contains setup skew for all
+  exported seed paths.
 
-### Chunk 3: Delete Vivado Congestion And Utilization
+### Chunk 2: Add Group Hold-Risk Helper And Cache
 
-Goal: remove non-timing Vivado reports from feature extraction.
+Goal: make `hold_slack_min_ns` required without recomputing it for the same
+unchanged group after rejected candidates.
 
 Implement:
 
-- Delete `vivado_congestion.py`.
-- Delete `fpl26_collect_vivado_congestion_report`.
-- Remove `vivado_congestion_summary` from global context and enrichment
-  payloads.
-- Remove Vivado utilization collection from global context.
-- Keep RapidWright route-pressure/congestion proxy evidence.
+- Add a structured Vivado helper for hold slack over a finalized generated
+  group predicate.
+- The helper must accept only structured `from_set`, `to_set`, and optional
+  finalized `emit_through`.
+- It must not accept arbitrary Tcl.
+- It must not create active `group_path` state.
+- It must not query `-group PG_AUTO_*`.
+- Add a provider-level or measurement-level hold cache keyed by checkpoint
+  identity, target clock, candidate group id, timing-truth identity, and
+  finalized predicate digest.
+- Compute hold for the current most-critical group before
+  `get_most_critical_group_features()` returns.
+- Lazily compute and cache hold for any other group the first time
+  `get_group_features(group_id)` is called.
+- Invalidate the cache when a candidate is promoted and the current-best
+  checkpoint changes.
+- Preserve the cache when a candidate is rejected and the current-best
+  checkpoint remains logically unchanged.
 
 Prove:
 
-- Global context schema and fixtures validate without Vivado congestion.
-- RapidWright enrichment no longer requires `vivado_congestion_summary`.
-- Feature-extraction timeline contains no Vivado congestion/utilization report.
+- `get_most_critical_group_features()` always returns
+  `hold_slack_min_ns`.
+- `get_group_features(non_critical_group)` computes hold only once for that
+  group and reuses the cached value on repeat calls.
+- A rejected candidate does not cause recomputation for the same group.
+- A promoted candidate invalidates the cache.
+- Missing or malformed hold query results fail clearly.
+- A real feature-only benchmark completes through the benchmark tool on a small
+  design, and repeated group-feature requests for the same unchanged group reuse
+  cached hold slack instead of rerunning Vivado hold timing.
 
-### Chunk 4: Consolidate Timing Truth
+### Chunk 3: Add Worst-Path RapidWright Enrichment
 
-Goal: reduce Vivado timing extraction to one timing-truth snapshot.
+Goal: make `worst_path_geometry` and `worst_path_routing` authoritative rather
+than copied from group aggregates.
 
 Implement:
 
-- Add `fpl26_export_timing_truth_snapshot`.
-- Remove per-path `list_property $path`.
-- Merge seed path export and optional timing summary into one Tcl invocation.
-- Update `vivado_timing.py` parser/model names.
-- Remove old `VivadoCriticalPathRecord` compatibility if no longer needed.
+- Add `SeedPathInput` in Java and parse it from `coveredSeedPathsJson`.
+- Add or expose the group's selected seed path id in Java input, or select the
+  covered seed with the lowest `path_rank`.
+- Add `PlacementGeometryService.computeForSeedPath(...)`.
+- Add `RouteBranchFeatureService.computeWorstPathRoute(...)`.
+- Refactor route branch evidence calculation so worst-path routing reuses
+  `BranchGeometryService.compute(...)`.
+- Emit `worst_path_geometry` and `worst_path_routing` from
+  `CandidateGroupJsonWriter`.
+- Validate/copy these fields through Python RapidWright mapping and extraction.
+- Do not use `CongestionOverlapService` as a source for worst-path routing.
 
 Prove:
 
-- Same seed path count and ordering.
-- Same rank/slack/startpoint/endpoint/ordered pins as current seed pool.
-- Timing summary, if retained, matches old global context timing.
-- No detailed branch fields appear in the timing-truth artifact.
+- Worst-path geometry differs from group geometry when the worst seed path is
+  not representative of the full group.
+- Worst-path routing is computed from branch observations filtered to the
+  worst seed path rank.
+- No extra Vivado queries are introduced for worst-path physical fields.
+- Java worker tests or targeted integration fixtures cover the new Java output.
+- A real feature-only benchmark completes through the benchmark tool on a small
+  design, and its RapidWright enrichment contains authoritative
+  `worst_path_geometry` and `worst_path_routing` for emitted generated groups.
 
-### Chunk 5: Remove Vivado From Intermediate Clustering
+### Chunk 4: Rewrite The Group Feature Projection
 
-Goal: make path-group creation pure Python over RapidWright evidence.
+Goal: replace the old infrastructure-shaped group view with the exact target
+schema.
 
 Implement:
 
-- Remove `vivado_session` from clustering APIs.
-- Delete `resolve_emit_through_candidate_requests`.
-- Delete `fpl26_resolve_path_group_emit_through_objects`.
-- Emit through candidates only from RapidWright-backed segments or seed timing
-  pins.
-- Keep unresolved branch reasons in RapidWright evidence.
+- Rewrite `build_group_feature_view(...)` in `group_view.py` to emit the exact
+  top-level target shape.
+- Make `build_most_critical_path_group_view(...)` and provider/gateway callers
+  return the same shape for the current most-critical group.
+- Compute `worst_path` from the selected covered seed path.
+- Compute `group_timing` directly from `covered_seed_paths`.
+- Project `group_geometry` from Java enrichment.
+- Summarize `group_routing` from Java `route_branches[]`.
+- Remove route pressure from group features.
+- Remove schema metadata and old diagnostic fields from the planner view.
+- Ensure every required target field is present before returning.
 
 Prove:
 
-- Clustering produces emitted groups without any Vivado Tcl call.
-- Emitted groups still cover the worst seed path.
-- Coverage differences from the previous run are explained by ownership changes,
-  not silent fallback.
+- Unit tests assert the exact target field set and ordering-sensitive examples.
+- Old fields do not appear in `get_group_features(...)`.
+- `get_most_critical_group_features()` returns the same shape or `None` when
+  no groups exist.
+- Planning view tests and dispatcher tests pass.
+- A real feature-only benchmark completes through the benchmark tool on a small
+  design, and planner-facing group feature responses match the exact target
+  schema.
 
-### Chunk 6: Replace Anchor Materialization With Overlap Indexing
+### Chunk 5: Runtime And Benchmark Proof
 
-Goal: keep routed-resource semantics while reducing Python object explosion.
+Goal: prove the new group feature contract works in the real planner boundary
+without hidden recomputation or legacy fields.
 
 Implement:
 
-- Build compact `resource_key -> path bitmask` indexes.
-- Query resources on the current worst uncovered seed path.
-- Score indexed resources before materializing detailed group evidence.
-- Materialize final group evidence only for selected groups.
-- Keep diagnostics for:
-  - total resources indexed,
-  - resources considered per group,
-  - selected resource keys,
-  - admitted/rejected path counts,
-  - width rejections.
+- Update schemas, fixtures, and final feature matrix projections as needed.
+- Update planner-boundary tests for the exact new payload.
+- Add cache-behavior tests around rejection/promotion if the cache is owned by
+  runtime or measurement state.
+- Update benchmark summary inspection if it assumes old group-view fields.
 
 Prove:
 
-- Runtime for `create_path_group_clusters` drops substantially.
-- `PG_AUTO_0` still contains the absolute worst seed path.
-- Groups are still based on shared routed resources.
-- Final coverage is comparable or intentionally different.
-
-### Chunk 7: Replace Old Tcl Resolution With Sequential Emit-Through Resolution
-
-Goal: finalize emitted groups before the planner sees them, without keeping the
-old expensive resolution implementation.
-
-Implement:
-
-- Add `path_group_emit_through_resolution_v1`.
-- For each selected clustered group, keep a small ordered list of
-  `emit_through` candidates for the selected anchor/resource.
-- Ask Vivado to exact-resolve only the first candidate.
-- If it does not resolve to exactly one object, ask Vivado to resolve the next
-  candidate.
-- Stop once one candidate resolves.
-- If no candidate resolves, try the next ranked anchor/resource for that seed
-  path, or emit an exact seed-boundary fallback with no `-through`.
-- Do not revalidate `from_set`, `to_set`, or `group_width` in Vivado.
-- Do not batch multiple emit-through candidates or multiple groups into one
-  Vivado resolution request.
-- Return compact per-attempt status and final group command text.
-- Remove `path_group_tcl_resolution` schema/artifact.
-- Update candidate snapshot to include the exact-resolved `emit_through` handle
-  for clustered groups and final command text. Keep per-attempt resolution
-  outcomes in the diagnostic artifact, not as a physopt contract.
-
-Prove:
-
-- The planner sees only finalized clustered groups with an exact-resolved
-  `emit_through`, or exact seed-boundary fallback groups.
-- No feature-time Vivado query revalidates `from_set`, `to_set`, or
-  `group_width`.
-- The number of Vivado resolution queries is bounded by the actually attempted
-  ordered candidates for emitted groups.
-- The sequential resolution runtime is small relative to the current 103 s old
-  resolution path.
-
-### Chunk 8: Simplify Physopt Generated-Group Consumption
-
-Goal: make physopt consume finalized generated path groups without preserving the
-old Tcl-resolution contract.
-
-Implement:
-
-- Remove old generated Tcl resolution checks from `physopt_portfolio.py`.
-- Remove `_generated_tcl_resolution`, `_validate_generated_tcl_resolution`, and
-  `PATH_GROUP_TCL_RESOLUTION_FAILED`.
-- Stop reading `generated_tcl_resolution`.
-- Stop writing `path_group_tcl_resolution_statuses`.
-- Consume only finalized group specs or finalized `group_path_command` /
-  `cleanup_group_path_command`.
-- Keep actual `group_path` creation and cleanup inside the physopt action.
-
-Prove:
-
-- Selecting a planner-visible generated group produces the expected `group_path`
-  commands.
-- Missing/unknown selected group IDs still fail.
-- Promotion certificates still record selected generated group IDs and actual
-  group-path commands used.
-
-### Chunk 9: Delete Legacy Contracts And Stress Verify
-
-Goal: remove old code and prove the new path holds.
-
-Implement:
-
-- Delete compatibility wrappers that only preserve old path-group stage names.
-- Delete tests that only preserve old generated Tcl resolution contracts.
-- Delete old artifacts from docs and schema references.
-- Update benchmark artifact expectations.
-
-Prove:
-
-- `rg` shows no production calls to:
-  - `cheap_resolve_generated_path_groups`
-  - `resolve_emit_through_candidate_requests`
-  - `collect_candidate_group_blockers`
-  - `collect_vivado_congestion`
-  - `export_vivado_critical_paths`
-- Unit tests pass.
+- Focused unit/golden tests pass.
 - Java worker compiles.
-- Real feature-only benchmark succeeds on:
-  - a small design.
-- Timeline shows feature extraction uses only:
-  - timing-truth Vivado export,
-  - sequential emit-through exact-resolution calls for selected emitted groups.
-
-### Chunk 10: Large-Design Correctness And Runtime Hardening
-
-Goal: prove the rewritten feature-extraction path works on a large contest-like
-design and fix scale bugs before calling the rewrite complete.
-
-Implement:
-
-- Run the real feature-only benchmark on `boom_soc_2025.1` or the largest
-  available design.
-- Inspect the timeline, schemas, candidate path-group snapshot, final feature
-  matrix, and planner-facing views.
-- Fix correctness, scaling, naming, artifact, or timeout bugs found by the large
-  run.
-- Rerun the same large design after each fix until the feature snapshot and path
-  groups are valid.
-- Record the final runtime and compare it with the current 659 s reference case.
-- Do not reintroduce legacy Vivado fallbacks, blocker collection, congestion
-  reports, or bulk Tcl-resolution artifacts to make the large design pass.
-
-Prove:
-
-- The large-design feature-only benchmark completes.
-- All emitted path groups are planner-visible finalized groups:
-  - clustered groups have exact-resolved `emit_through` handles,
-  - fallback groups are exact seed-boundary groups with no `-through`.
-- `PG_AUTO_0` still covers the absolute worst failing seed path when failing
-  seeds exist.
-- Feature artifacts validate against current schemas.
-- The timeline contains only timing-truth Vivado export and sequential
-  emit-through exact-resolution calls during feature extraction.
-- Runtime is clearly lower than the current large-design reference, or any
-  remaining bottleneck is identified with enough detail to become the next
-  optimization task.
+- Small feature-only benchmark succeeds.
+- Large-design feature-only benchmark still succeeds after the group-view
+  changes.
+- Benchmark artifacts contain the new group view shape.
+- Repeated group-feature requests do not recompute cached hold slack.
+- Rejection preserves cache entries for unchanged current-best groups.
+- Promotion invalidates cache entries.

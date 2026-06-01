@@ -305,35 +305,51 @@ class FeatureViewModuleTests(unittest.TestCase):
         self.assertTrue(callable(build_overlap_summary_view))
         self.assertNotIn("fpl26_agent.features.llm_matrix", sys.modules)
 
-    def test_overlap_summary_matches_compatibility_projection(self) -> None:
-        from fpl26_agent.features.llm_matrix import (
-            build_llm_candidate_path_group_snapshot,
-        )
+    def test_overlap_summary_returns_minimal_routed_overlap_projection(self) -> None:
         from fpl26_agent.features.views.overlap_view import build_overlap_summary_view
         from tests.evidence_fixtures import evidence_feature_snapshot_object
 
         snapshot = _two_group_snapshot_with_relationship()
 
         summary = build_overlap_summary_view(snapshot)
-        compatibility_context = build_llm_candidate_path_group_snapshot(snapshot)[
-            "cross_group_context"
-        ]
 
-        self.assertEqual(summary["schema_version"], "overlap_summary_view_v1")
-        self.assertEqual(summary["reference_group_id"], "PG_AUTO_0")
         self.assertEqual(
-            summary["relationships_from_criticality_rank_1"],
-            compatibility_context["relationships_from_criticality_rank_1"],
+            summary,
+            {
+                "reference_group_id": "PG_AUTO_0",
+                "relationships": [
+                    {
+                        "candidate_group_id": "PG_AUTO_1",
+                        "shared_pip_count": 4,
+                        "reference_pip_fraction": 0.25,
+                        "candidate_pip_fraction": 0.5,
+                        "shared_tile_count": 3,
+                    }
+                ],
+            },
         )
         self.assertFalse(
             _contains_any_key(
                 summary,
-                {"relationship_reasons", "shared_nets", "timing_comparison"},
+                {
+                    "schema_version",
+                    "iteration",
+                    "other_criticality_rank",
+                    "relationship_reasons",
+                    "route_overlap",
+                    "shared_emit_through_object_count",
+                    "shared_match_anchor_resource_count",
+                    "shared_nets",
+                    "shared_seed_path_count",
+                    "shared_seed_startpoint_count",
+                    "shared_seed_endpoint_count",
+                    "timing_comparison",
+                },
             )
         )
         empty_object_summary = build_overlap_summary_view(evidence_feature_snapshot_object())
         self.assertEqual(
-            empty_object_summary["relationships_from_criticality_rank_1"],
+            empty_object_summary["relationships"],
             [],
         )
 
@@ -354,7 +370,7 @@ class FeatureViewModuleTests(unittest.TestCase):
 
         summary = build_overlap_summary_view(snapshot)
 
-        self.assertEqual(summary["relationships_from_criticality_rank_1"], [])
+        self.assertEqual(summary["relationships"], [])
 
     def test_pair_overlap_view_returns_represented_pair(self) -> None:
         from fpl26_agent.features.views.overlap_view import build_pair_overlap_view
@@ -363,35 +379,36 @@ class FeatureViewModuleTests(unittest.TestCase):
 
         pair = build_pair_overlap_view(snapshot, "PG_AUTO_0", "PG_AUTO_1")
 
-        self.assertEqual(pair["schema_version"], "pair_overlap_view_v1")
-        self.assertEqual(pair["requested_left_group_id"], "PG_AUTO_0")
-        self.assertEqual(pair["requested_right_group_id"], "PG_AUTO_1")
-        self.assertEqual(pair["evidence_reference_group_id"], "PG_AUTO_0")
-        self.assertEqual(pair["evidence_other_candidate_group_id"], "PG_AUTO_1")
-        self.assertEqual(pair["relationship_direction"], "reference_to_other")
         self.assertEqual(
-            pair["relationship"],
+            pair,
             {
-                "other_candidate_group_id": "PG_AUTO_1",
-                "other_criticality_rank": 2,
-                "route_overlap": {
-                    "shared_route_pip_count": 4,
-                    "shared_route_tile_count": 3,
-                    "reference_fraction_route_pips_shared": 0.25,
-                    "other_fraction_route_pips_shared": 0.5,
-                },
-                "shared_seed_path_count": 2,
-                "shared_seed_startpoint_count": 1,
-                "shared_seed_endpoint_count": 1,
-                "shared_emit_through_object_count": 1,
-                "shared_match_anchor_resource_count": 1,
-                "shared_net_count": 3,
+                "left_group_id": "PG_AUTO_0",
+                "right_group_id": "PG_AUTO_1",
+                "reference_group_id": "PG_AUTO_0",
+                "candidate_group_id": "PG_AUTO_1",
+                "shared_pip_count": 4,
+                "reference_pip_fraction": 0.25,
+                "candidate_pip_fraction": 0.5,
+                "shared_tile_count": 3,
             },
         )
         self.assertFalse(
             _contains_any_key(
                 pair,
-                {"relationship_reasons", "shared_nets", "timing_comparison"},
+                {
+                    "schema_version",
+                    "requested_left_group_id",
+                    "requested_right_group_id",
+                    "evidence_reference_group_id",
+                    "evidence_other_candidate_group_id",
+                    "relationship_direction",
+                    "other_criticality_rank",
+                    "relationship",
+                    "relationship_reasons",
+                    "route_overlap",
+                    "shared_nets",
+                    "timing_comparison",
+                },
             )
         )
 
@@ -449,7 +466,7 @@ class FeatureViewModuleTests(unittest.TestCase):
             "fanout": {"max_fanout": 0},
             "congestion_and_pressure_overlap": {},
         }
-        expected_context = {"relationships_from_criticality_rank_1": []}
+        expected_context = {"relationships": []}
 
         with mock.patch.object(
             llm_matrix,

@@ -95,7 +95,6 @@ def _project_candidate_snapshot(snapshot: Mapping[str, Any]) -> dict[str, Any]:
         "cross_group_context": project_overlap_context_for_matrix(
             snapshot.get("cross_group_context"),
             projected_groups=projected_groups,
-            rank_by_group_id=rank_by_group_id,
         ),
     }
 
