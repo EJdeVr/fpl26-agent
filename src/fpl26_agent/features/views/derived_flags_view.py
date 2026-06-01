@@ -418,10 +418,9 @@ def _evaluate_congestion_overlap_present(
 ) -> dict[str, Any]:
     prefix = f"candidate_path_groups[{group_index}]"
     evidence_paths = [
-        f"{prefix}.congestion_and_pressure_overlap.vivado.collected",
-        f"{prefix}.congestion_and_pressure_overlap.vivado.areas[].area_id",
-        f"{prefix}.congestion_and_pressure_overlap.vivado.areas[].fraction_route_pips_inside",
-        f"{prefix}.congestion_and_pressure_overlap.vivado.areas[].num_path_route_pips_inside",
+        f"{prefix}.congestion_and_pressure_overlap.rapidwright_pressure.regions[].region_id",
+        f"{prefix}.congestion_and_pressure_overlap.rapidwright_pressure.regions[].path_group_pips_inside_region",
+        f"{prefix}.congestion_and_pressure_overlap.rapidwright_pressure.regions[].fraction_worst_path_pips_inside",
     ]
     missing_sources: list[str] = []
     overlap = group.get("congestion_and_pressure_overlap")
@@ -429,42 +428,40 @@ def _evaluate_congestion_overlap_present(
         return _flag_diagnostic(
             value=False,
             status=_STATUS_SOURCE_UNAVAILABLE,
-            rule="Vivado congestion overlap must be computed before asserting overlap",
+            rule="RapidWright pressure overlap must be computed before asserting overlap",
             evidence_paths=evidence_paths,
             thresholds={
-                "positive_vivado_route_or_cell_overlap": True,
+                "positive_rapidwright_pressure_overlap": True,
             },
             missing_sources=[f"{prefix}.congestion_and_pressure_overlap"],
         )
 
-    vivado_triggers = _vivado_congestion_triggers(overlap, prefix, missing_sources)
-    vivado = overlap.get("vivado")
-    vivado_collected = (
-        vivado.get("collected") if isinstance(vivado, Mapping) else None
-    )
+    pressure_triggers = _rapidwright_pressure_triggers(overlap, prefix, missing_sources)
+    pressure = overlap.get("rapidwright_pressure")
+    pressure_available = isinstance(pressure, Mapping)
     status = (
         _STATUS_COMPUTED
-        if vivado_collected is True
+        if pressure_available
         else _STATUS_SOURCE_UNAVAILABLE
     )
     return _flag_diagnostic(
-        value=bool(vivado_triggers),
+        value=bool(pressure_triggers),
         status=status,
-        rule="Vivado congestion was collected with positive route/cell overlap",
+        rule="RapidWright pressure windows have positive route overlap",
         evidence_paths=evidence_paths,
         thresholds={
-            "vivado_positive_overlap_min": 0,
+            "rapidwright_pressure_positive_overlap_min": 0,
         },
         trigger={
             "trigger_sources": sorted(
                 source
                 for source, triggers in (
-                    ("vivado_congestion", vivado_triggers),
+                    ("rapidwright_pressure", pressure_triggers),
                 )
                 if triggers
             ),
-            "vivado_collected": vivado_collected,
-            "vivado_areas": vivado_triggers[
+            "rapidwright_pressure_available": pressure_available,
+            "rapidwright_pressure_regions": pressure_triggers[
                 : config.diagnostic_trigger_sample_limit
             ],
         },
@@ -752,71 +749,56 @@ def _logic_level_sample_threshold(
     return None, "source_unavailable", None
 
 
-def _vivado_congestion_triggers(
+def _rapidwright_pressure_triggers(
     overlap: Mapping[str, Any],
     prefix: str,
     missing_sources: list[str],
 ) -> list[dict[str, Any]]:
-    vivado = overlap.get("vivado")
-    if not isinstance(vivado, Mapping):
-        missing_sources.append(f"{prefix}.congestion_and_pressure_overlap.vivado")
+    pressure = overlap.get("rapidwright_pressure")
+    if not isinstance(pressure, Mapping):
+        missing_sources.append(
+            f"{prefix}.congestion_and_pressure_overlap.rapidwright_pressure"
+        )
         return []
-    collected = _optional_nested_bool(
-        vivado,
-        ("collected",),
-        f"{prefix}.congestion_and_pressure_overlap.vivado.collected",
-        missing_sources,
-    )
-    areas = vivado.get("areas")
-    if not isinstance(areas, Sequence) or isinstance(areas, (str, bytes, bytearray)):
-        if collected is True:
-            missing_sources.append(
-                f"{prefix}.congestion_and_pressure_overlap.vivado.areas"
-            )
+    regions = pressure.get("regions")
+    if not isinstance(regions, Sequence) or isinstance(regions, (str, bytes, bytearray)):
+        missing_sources.append(
+            f"{prefix}.congestion_and_pressure_overlap.rapidwright_pressure.regions"
+        )
         return []
     triggers: list[dict[str, Any]] = []
-    for area_index, area in enumerate(areas):
-        if not isinstance(area, Mapping):
+    for region_index, region in enumerate(regions):
+        if not isinstance(region, Mapping):
             raise EvidenceFlagError(
-                f"{prefix}.congestion_and_pressure_overlap.vivado."
-                f"areas[{area_index}] must be an object"
+                f"{prefix}.congestion_and_pressure_overlap.rapidwright_pressure."
+                f"regions[{region_index}] must be an object"
             )
-        area_prefix = (
-            f"{prefix}.congestion_and_pressure_overlap.vivado.areas[{area_index}]"
+        region_prefix = (
+            f"{prefix}.congestion_and_pressure_overlap.rapidwright_pressure."
+            f"regions[{region_index}]"
         )
         fraction = _optional_nested_number(
-            area,
-            ("fraction_route_pips_inside",),
-            f"{area_prefix}.fraction_route_pips_inside",
+            region,
+            ("fraction_worst_path_pips_inside",),
+            f"{region_prefix}.fraction_worst_path_pips_inside",
             [],
         )
         route_pips = _optional_nested_int(
-            area,
-            ("num_path_route_pips_inside",),
-            f"{area_prefix}.num_path_route_pips_inside",
-            [],
-        )
-        cells = _optional_nested_int(
-            area,
-            ("num_path_cells_inside",),
-            f"{area_prefix}.num_path_cells_inside",
+            region,
+            ("path_group_pips_inside_region",),
+            f"{region_prefix}.path_group_pips_inside_region",
             [],
         )
         if (
-            collected is True
-            and (
-                (fraction is not None and fraction > 0.0)
-                or (route_pips is not None and route_pips > 0)
-                or (cells is not None and cells > 0)
-            )
+            (fraction is not None and fraction > 0.0)
+            or (route_pips is not None and route_pips > 0)
         ):
             triggers.append(
                 {
-                    "area_index": area_index,
-                    "area_id": _optional_string(area.get("area_id")),
-                    "fraction_route_pips_inside": fraction,
-                    "num_path_route_pips_inside": route_pips,
-                    "num_path_cells_inside": cells,
+                    "region_index": region_index,
+                    "region_id": _optional_string(region.get("region_id")),
+                    "fraction_worst_path_pips_inside": fraction,
+                    "path_group_pips_inside_region": route_pips,
                 }
             )
     return triggers

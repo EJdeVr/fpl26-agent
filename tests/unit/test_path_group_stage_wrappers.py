@@ -17,11 +17,15 @@ def test_seed_pool_wrapper_delegates_with_arguments_unchanged(monkeypatch) -> No
     expected = object()
     calls: list[tuple[object, str, dict[str, object]]] = []
 
+    class FakeSnapshot:
+        def to_seed_pool_export(self):
+            return expected
+
     def fake_export(vivado_session, target_clock, **kwargs):
         calls.append((vivado_session, target_clock, kwargs))
-        return expected
+        return FakeSnapshot()
 
-    monkeypatch.setattr(vivado_timing, "export_path_group_seed_pool", fake_export)
+    monkeypatch.setattr(vivado_timing, "export_timing_truth_snapshot", fake_export)
     session = object()
 
     result = seed_pool.export_failing_seed_pool(
@@ -41,6 +45,7 @@ def test_seed_pool_wrapper_delegates_with_arguments_unchanged(monkeypatch) -> No
                 "seed_pool_size": 17,
                 "seed_pool_nworst": 5,
                 "timing_path_max_ordered_pins": 101,
+                "include_timing_summary": True,
             },
         )
     ]
@@ -140,7 +145,7 @@ def test_generated_tcl_wrappers_delegate_with_arguments_unchanged(
 
 
 def test_extraction_routes_wrapped_stages_through_path_groups_package() -> None:
-    assert extraction.export_failing_seed_pool is seed_pool.export_failing_seed_pool
+    assert extraction.export_timing_truth_snapshot is vivado_timing.export_timing_truth_snapshot
     assert (
         extraction.extract_path_group_branches
         is branch_extraction.extract_path_group_branches
@@ -155,12 +160,13 @@ def test_extraction_routes_wrapped_stages_through_path_groups_package() -> None:
     )
 
     source = inspect.getsource(extraction.extract_feature_evidence)
-    assert "export_failing_seed_pool(" in source
+    assert "export_timing_truth_snapshot(" in source
     assert "extract_path_group_branches(" in source
     assert "build_lazy_path_groups_with_anchor_resolution(" in source
     assert "render_generated_path_groups_tcl(" in source
     assert "cheap_resolve_generated_path_groups(" in source
     assert "export_path_group_seed_pool(" not in source
+    assert "export_failing_seed_pool(" not in source
     assert "extract_path_group_seed_branches(" not in source
 
 
@@ -168,11 +174,11 @@ def test_feature_extraction_benchmark_uses_production_path_group_creation() -> N
     source = (
         Path(__file__).resolve().parents[2]
         / "tools"
-        / "feature_extraction"
-        / "feature_extraction_benchmark.py"
+        / "benchmark"
+        / "runtime_bridge.py"
     ).read_text(encoding="utf-8")
 
-    assert "extract_feature_evidence(" in source
+    assert "write_feature_extraction_artifacts(" in source
     assert "resolve_branch_anchor_emit_throughs" not in source
     assert "build_branch_based_path_groups" not in source
     assert "build_path_groups_with_object_fallback" not in source
@@ -181,7 +187,7 @@ def test_feature_extraction_benchmark_uses_production_path_group_creation() -> N
 
 
 def test_existing_public_stage_imports_still_work() -> None:
-    assert vivado_timing.export_path_group_seed_pool is not None
+    assert vivado_timing.export_timing_truth_snapshot is not None
     assert path_group_branch_extraction.extract_path_group_seed_branches is not None
     assert vivado_path_groups.render_generated_path_group_tcl is not None
     assert vivado_path_groups.render_generated_path_groups_tcl is not None

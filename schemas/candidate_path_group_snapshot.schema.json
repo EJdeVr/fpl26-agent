@@ -65,7 +65,6 @@
         "route_branches",
         "fanout",
         "congestion_and_pressure_overlap",
-        "blockers",
         "derived_evidence_flags"
       ],
       "properties": {
@@ -147,16 +146,11 @@
           "type": "object",
           "additionalProperties": true,
           "properties": {
-            "vivado": { "type": "object", "additionalProperties": true },
             "rapidwright_pressure": {
               "type": "object",
               "additionalProperties": true
             }
           }
-        },
-        "blockers": {
-          "type": "object",
-          "additionalProperties": true
         },
         "derived_evidence_flags": {
           "type": "object",

@@ -3,7 +3,6 @@ from __future__ import annotations
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 import math
-from pathlib import Path
 from typing import Any
 
 from fpl26_agent.config import FeatureExtractionConfig, PolicyThresholds
@@ -45,7 +44,6 @@ def measure_current_best(
     feature_extraction: FeatureExtractionConfig,
     thresholds: PolicyThresholds,
     critical_path_count: int | None = None,
-    vivado_congestion_report_path: Path | None = None,
     feature_evidence_config: FeatureEvidenceExtractionConfig | None = None,
     previous_attempts: Sequence[Mapping[str, Any]] = (),
     feature_cache: FeatureStageCache | None = None,
@@ -64,7 +62,6 @@ def measure_current_best(
         feature_extraction=feature_extraction,
         thresholds=thresholds,
         critical_path_count=critical_path_count,
-        vivado_congestion_report_path=vivado_congestion_report_path,
         feature_evidence_config=feature_evidence_config,
         feature_cache=feature_cache,
         lifecycle=lifecycle,
@@ -107,15 +104,15 @@ def _contest_metrics_from_feature_snapshot(
     )
 
 
-def _contest_critical_paths_from_vivado_export(
-    vivado_path_export: Any,
+def _contest_critical_paths_from_timing_truth(
+    timing_truth_snapshot: Any,
     branch_extraction_report: Any | None = None,
 ) -> tuple[ContestCriticalPath, ...]:
-    paths = getattr(vivado_path_export, "paths", None)
+    paths = getattr(timing_truth_snapshot, "paths", None)
     if not isinstance(paths, Sequence) or isinstance(paths, (str, bytes, bytearray)):
-        raise ValueError("vivado_critical_path_export.paths must be a sequence")
+        raise ValueError("timing_truth_snapshot.paths must be a sequence")
     if not paths:
-        raise ValueError("vivado_critical_path_export.paths must not be empty")
+        raise ValueError("timing_truth_snapshot.paths must not be empty")
     result: list[ContestCriticalPath] = []
     segments_by_rank = _branch_segments_by_path_rank(branch_extraction_report)
     for index, path in enumerate(paths):
@@ -273,35 +270,27 @@ def _ordered_cells_for_path(path: Any, index: int) -> tuple[str, ...]:
     return tuple(cells)
 
 
-def _critical_path_export_source_metadata(
-    vivado_path_export: Any,
+def _timing_truth_source_metadata(
+    timing_truth_snapshot: Any,
     *,
     derived_path_count: int,
 ) -> dict[str, Any]:
     return {
-        "source": "vivado_critical_path_export",
+        "source": "timing_truth_snapshot",
         "legacy_contest_critical_path_query_run": False,
         "derived_path_count": int(derived_path_count),
         "max_paths_requested": _positive_int(
-            getattr(vivado_path_export, "max_paths_requested", None),
-            "vivado_critical_path_export.max_paths_requested",
+            getattr(timing_truth_snapshot, "max_paths_requested", None),
+            "timing_truth_snapshot.max_paths_requested",
         ),
         "nworst_requested": _positive_int(
-            getattr(vivado_path_export, "nworst_requested", None),
-            "vivado_critical_path_export.nworst_requested",
+            getattr(timing_truth_snapshot, "nworst_requested", None),
+            "timing_truth_snapshot.nworst_requested",
         ),
-        "queried_path_count": len(getattr(vivado_path_export, "paths", ())),
+        "queried_path_count": len(getattr(timing_truth_snapshot, "paths", ())),
         "timing_path_max_ordered_pins": _positive_int(
-            getattr(vivado_path_export, "timing_path_max_ordered_pins", None),
-            "vivado_critical_path_export.timing_path_max_ordered_pins",
-        ),
-        "timing_path_max_ordered_cells": _positive_int(
-            getattr(vivado_path_export, "timing_path_max_ordered_cells", None),
-            "vivado_critical_path_export.timing_path_max_ordered_cells",
-        ),
-        "timing_path_max_branch_records": _positive_int(
-            getattr(vivado_path_export, "timing_path_max_branch_records", None),
-            "vivado_critical_path_export.timing_path_max_branch_records",
+            getattr(timing_truth_snapshot, "timing_path_max_ordered_pins", None),
+            "timing_truth_snapshot.timing_path_max_ordered_pins",
         ),
     }
 
@@ -309,10 +298,10 @@ def _critical_path_export_source_metadata(
 def _path_attr(path: Any, name: str) -> Any:
     if isinstance(path, Mapping):
         if name not in path:
-            raise ValueError(f"vivado critical path record missing {name}")
+            raise ValueError(f"timing truth path record missing {name}")
         return path[name]
     if not hasattr(path, name):
-        raise ValueError(f"vivado critical path record missing {name}")
+        raise ValueError(f"timing truth path record missing {name}")
     return getattr(path, name)
 
 

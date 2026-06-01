@@ -9,11 +9,7 @@
     "analysis_scope",
     "baseline_timing",
     "critical_sample_distribution",
-    "physical_pressure",
-    "vivado_congestion_summary",
-    "rapidwright_routing_pressure_summary",
     "global_fanout_context",
-    "optimization_blockers",
     "previous_attempts"
   ],
   "properties": {
@@ -60,58 +56,6 @@
         "required": ["route_delay_percent"]
       }
     },
-    "physical_pressure": {
-      "type": "object",
-      "additionalProperties": true,
-      "properties": {
-        "source": { "type": "string", "minLength": 1 },
-        "utilization": { "type": "object", "additionalProperties": true },
-        "placement": { "type": "object", "additionalProperties": true }
-      }
-    },
-    "vivado_congestion_summary": {
-      "type": "object",
-      "additionalProperties": true,
-      "required": ["source", "collected"],
-      "properties": {
-        "source": { "type": "string", "minLength": 1 },
-        "collected": { "type": "boolean" },
-        "reason": { "type": "string", "minLength": 1 },
-        "stage": { "type": "string", "minLength": 1 },
-        "definition": { "type": "string", "minLength": 1 },
-        "num_reported_congestion_areas": { "type": "integer", "minimum": 0 },
-        "max_congestion_level": { "type": "integer", "minimum": 0 },
-        "areas": {
-          "type": "array",
-          "items": { "type": "object", "additionalProperties": true }
-        }
-      },
-      "not": {
-        "required": ["congestion_available"]
-      }
-    },
-    "rapidwright_routing_pressure_summary": {
-      "type": "object",
-      "additionalProperties": true,
-      "properties": {
-        "source": { "type": "string", "minLength": 1 },
-        "computed": { "type": "boolean" },
-        "definition": { "type": "string", "minLength": 1 },
-        "window_size_tiles": {
-          "type": "array",
-          "prefixItems": [
-            { "type": "integer", "minimum": 1 },
-            { "type": "integer", "minimum": 1 }
-          ],
-          "minItems": 2,
-          "maxItems": 2
-        },
-        "top_pressure_regions": {
-          "type": "array",
-          "items": { "type": "object", "additionalProperties": true }
-        }
-      }
-    },
     "global_fanout_context": {
       "type": "object",
       "additionalProperties": true,
@@ -122,22 +66,6 @@
         "top_high_fanout_nets": {
           "type": "array",
           "items": { "type": "object", "additionalProperties": true }
-        }
-      }
-    },
-    "optimization_blockers": {
-      "type": "object",
-      "additionalProperties": true,
-      "properties": {
-        "source": { "type": "string", "minLength": 1 },
-        "dont_touch_objects_in_target_clock": { "type": "integer", "minimum": 0 },
-        "mark_debug_objects_in_target_clock": { "type": "integer", "minimum": 0 },
-        "lock_pins_luts_in_target_clock": { "type": "integer", "minimum": 0 },
-        "loc_fixed_cells_in_target_clock": { "type": "integer", "minimum": 0 },
-        "bel_fixed_cells_in_target_clock": { "type": "integer", "minimum": 0 },
-        "num_pblocks_touching_target_clock_logic": {
-          "type": "integer",
-          "minimum": 0
         }
       }
     },

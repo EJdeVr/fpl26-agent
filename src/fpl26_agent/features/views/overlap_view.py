@@ -169,11 +169,6 @@ def project_relationship_for_matrix(
             count_field="shared_match_anchor_resource_count",
             list_field="shared_match_anchor_resources",
         ),
-        "shared_vivado_congestion_area_count": _nested_shared_count(
-            relationship,
-            container_field="shared_physical_regions",
-            list_field="vivado_congestion_area_ids",
-        ),
         "shared_net_count": _shared_count(
             relationship,
             count_field="shared_net_count",
@@ -248,24 +243,6 @@ def _shared_count(value: Any, *, count_field: str, list_field: str) -> int:
         items = value.get(list_field)
         if isinstance(items, Sequence) and not isinstance(items, (str, bytes, bytearray)):
             return len(items)
-    return 0
-
-
-def _nested_shared_count(
-    value: Any,
-    *,
-    container_field: str,
-    list_field: str,
-) -> int:
-    if isinstance(value, Mapping):
-        nested = value.get(container_field)
-        if isinstance(nested, Mapping):
-            items = nested.get(list_field)
-            if isinstance(items, Sequence) and not isinstance(
-                items,
-                (str, bytes, bytearray),
-            ):
-                return len(items)
     return 0
 
 

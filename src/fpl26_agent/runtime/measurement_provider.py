@@ -2,7 +2,6 @@ from __future__ import annotations
 
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, replace
-from pathlib import Path
 from typing import Any
 
 from fpl26_agent.config import FeatureExtractionConfig, PolicyThresholds
@@ -20,9 +19,9 @@ from fpl26_agent.metrics.contest_clock import ContestClockMetrics
 from fpl26_agent.metrics.contest_clock import ContestCriticalPath
 from fpl26_agent.runtime.measurement import (
     CurrentMeasurement,
-    _contest_critical_paths_from_vivado_export,
+    _contest_critical_paths_from_timing_truth,
     _contest_metrics_from_feature_snapshot,
-    _critical_path_export_source_metadata,
+    _timing_truth_source_metadata,
 )
 from fpl26_agent.types import CheckpointIdentity
 
@@ -42,7 +41,6 @@ class MeasurementProvider:
     feature_extraction: FeatureExtractionConfig
     thresholds: PolicyThresholds
     critical_path_count: int | None = None
-    vivado_congestion_report_path: Path | None = None
     feature_evidence_config: FeatureEvidenceExtractionConfig | None = None
     feature_cache: FeatureStageCache | None = None
     lifecycle: Any | None = None
@@ -73,8 +71,8 @@ class MeasurementProvider:
             feature_result.feature_snapshot,
             contest_clock=self.contest_clock,
         )
-        critical_paths = _contest_critical_paths_from_vivado_export(
-            feature_result.vivado_critical_path_export,
+        critical_paths = _contest_critical_paths_from_timing_truth(
+            feature_result.timing_truth_snapshot,
             branch_extraction_report=getattr(
                 feature_result,
                 "path_group_branch_extraction_report",
@@ -107,8 +105,8 @@ class MeasurementProvider:
 
     def get_critical_paths(self) -> tuple[ContestCriticalPath, ...]:
         feature_result = self.get_feature_provider().get_full_production_result()
-        return _contest_critical_paths_from_vivado_export(
-            feature_result.vivado_critical_path_export,
+        return _contest_critical_paths_from_timing_truth(
+            feature_result.timing_truth_snapshot,
             branch_extraction_report=getattr(
                 feature_result,
                 "path_group_branch_extraction_report",
@@ -127,7 +125,6 @@ class MeasurementProvider:
                 rw_worker=self.rw_worker,
                 config=self._resolved_feature_config,
                 previous_attempts=(),
-                vivado_congestion_report_path=self.vivado_congestion_report_path,
                 extraction_fn=self.extraction_fn,
                 cache=self.feature_cache,
                 lifecycle=self.lifecycle,
@@ -193,9 +190,9 @@ def _worker_features(
         "legacy_flat_feature_source": False,
         "legacy_contest_critical_path_query_run": False,
         "metrics_source": "global_context.baseline_timing",
-        "critical_paths_source": "vivado_critical_path_export",
-        "critical_path_compatibility": _critical_path_export_source_metadata(
-            feature_result.vivado_critical_path_export,
+        "critical_paths_source": "timing_truth_snapshot",
+        "critical_path_compatibility": _timing_truth_source_metadata(
+            feature_result.timing_truth_snapshot,
             derived_path_count=critical_path_count,
         ),
         "artifact_names": sorted(feature_result.artifacts.keys()),

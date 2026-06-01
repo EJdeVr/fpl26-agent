@@ -84,7 +84,6 @@ class FeatureProvider:
     rw_worker: Any
     config: "FeatureEvidenceExtractionConfig | Mapping[str, Any] | None" = None
     previous_attempts: Sequence[Mapping[str, Any]] = ()
-    vivado_congestion_report_path: str | Path | None = None
     timeline: Any | None = None
     extraction_fn: ExtractionFunction | None = field(default=None, repr=False)
     cache: FeatureStageCache | None = field(default=None, repr=False)
@@ -125,11 +124,6 @@ class FeatureProvider:
                         "benchmark_id": self.benchmark_id,
                         "iteration": self.iteration,
                         "config": self.config,
-                        "vivado_congestion_report_path": (
-                            None
-                            if self.vivado_congestion_report_path is None
-                            else str(self.vivado_congestion_report_path)
-                        ),
                     },
                 )
                 assert self.cache is not None
@@ -381,7 +375,6 @@ class FeatureProvider:
             rw_worker=self.rw_worker,
             config=self.config,
             previous_attempts=(),
-            vivado_congestion_report_path=self.vivado_congestion_report_path,
             timeline=self.timeline,
             diagnostics_policy=self.diagnostics_policy,
         )

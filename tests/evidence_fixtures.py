@@ -406,7 +406,6 @@ def candidate_group(**overrides: Any) -> dict[str, Any]:
             "top_hot_nets": [],
         },
         "congestion_and_pressure_overlap": {
-            "vivado": {"source": "overlap with vivado_congestion_summary areas", "collected": False, "reason": "not_collected"},
             "rapidwright_pressure": {
                 "source": "overlap with RapidWright pressure windows",
                 "computed": False,
@@ -418,7 +417,6 @@ def candidate_group(**overrides: Any) -> dict[str, Any]:
                 "reason": "not_computed",
             },
         },
-        "blockers": {},
         "derived_evidence_flags": {name: False for name in FLAG_NAMES},
     }
     group.update(overrides)
@@ -484,51 +482,8 @@ def global_context(previous_attempts: list[dict[str, Any]] | None = None) -> dic
             "logic_delay_percent": {"median": 17.1, "p90": 17.1},
             "clock_skew_ns": {"min": 0.0, "median": 0.0, "max": 0.0},
         },
-        "physical_pressure": {
-            "source": "Vivado report_utilization plus candidate-group placement context",
-            "utilization": {"source": "Vivado report_utilization"},
-            "placement": {},
-        },
-        "vivado_congestion_summary": {
-            "source": "report_design_analysis -congestion",
-            "collected": False,
-            "reason": "not_run",
-        },
-        "rapidwright_routing_pressure_summary": {
-            "source": "routed_dcp",
-            "computed": False,
-            "reason": "not_computed",
-            "definition": "Post-route routed-resource usage proxy; not Vivado congestion.",
-            "scope": "full_routed_dcp",
-            "route_pressure_mode": "full_design",
-            "status": "unavailable",
-            "cache_status": "computed",
-            "cache_lookup_status": "miss",
-            "cache_reused": False,
-            "cache_key": {
-                "checkpoint_path": "fixture.dcp",
-                "checkpoint_byte_count": 0,
-                "checkpoint_sha256_prefix": "0000000000000000",
-                "window_size_tiles": [5, 5],
-                "max_route_pressure_regions": 10,
-                "route_pressure_mode": "full_design",
-            },
-            "total_nets_visited": 0,
-            "routed_nets_with_pips": 0,
-            "routed_pips_considered": 0,
-            "skipped_pips_without_tile": 0,
-            "candidate_window_count": 0,
-            "max_route_pressure_regions": 10,
-            "window_size_tiles": [5, 5],
-        },
         "global_fanout_context": {
             "source": "RapidWright netlist/connectivity",
-            "computed": False,
-            "reason": "not_computed",
-        },
-        "optimization_blockers": {
-            "source": "Vivado properties + RapidWright DCP metadata where available",
-            "scope": "target_clock",
             "computed": False,
             "reason": "not_computed",
         },

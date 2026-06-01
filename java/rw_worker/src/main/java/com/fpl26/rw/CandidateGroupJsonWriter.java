@@ -53,7 +53,6 @@ final class CandidateGroupJsonWriter {
         int groupsWithGeometryDiagnostics = 0;
         int groupsWithRouteBranches = 0;
         int groupsWithHotNets = 0;
-        int groupsWithVivadoOverlap = 0;
         int totalRouteBranches = 0;
         int totalRouteBranchDiagnostics = 0;
         int totalRouteBranchCandidates = 0;
@@ -145,9 +144,6 @@ final class CandidateGroupJsonWriter {
             totalSinkScanSkippedHotNets += fanout.sinkScanSkippedHotNetCount;
             totalSinkScanUnavailableHotNets += fanout.sinkScanUnavailableHotNetCount;
             totalFanoutDiagnosticsOmittedByCap += fanout.diagnosticsOmittedByCapCount;
-            if (!overlap.vivadoAreas.isEmpty()) {
-                groupsWithVivadoOverlap++;
-            }
         }
 
         StringBuilder builder = new StringBuilder();
@@ -157,8 +153,6 @@ final class CandidateGroupJsonWriter {
         appendCheckpointIdentity(builder, request.checkpointPath, request.expectedByteCount, request.expectedSha256);
         appendFieldName(builder, "mapping_report");
         builder.append("{").append(mappingReportFields).append("}");
-        appendFieldName(builder, "vivado_congestion_summary");
-        appendVivadoCongestionSummary(builder, request.vivadoCongestionSummary);
         appendIntField(builder, "candidate_group_count", groups.size());
         appendFieldName(builder, "candidate_groups");
         builder.append("[");
@@ -335,7 +329,6 @@ final class CandidateGroupJsonWriter {
             "total_fanout_diagnostics_omitted_by_cap",
             totalFanoutDiagnosticsOmittedByCap
         );
-        appendIntField(builder, "groups_with_vivado_congestion_overlap", groupsWithVivadoOverlap);
         appendFieldName(builder, "analysis_cache_metrics");
         appendAnalysisCacheMetrics(builder, enrichment.analysisCacheMetrics);
         builder.append("}");
@@ -1246,54 +1239,6 @@ final class CandidateGroupJsonWriter {
         builder.append("]");
     }
 
-    private static void appendVivadoCongestionSummary(
-        StringBuilder builder,
-        VivadoCongestionSummary summary
-    ) {
-        builder.append("{");
-        appendStringField(builder, "source", VIVADO_CONGESTION_SOURCE);
-        appendBooleanField(builder, "collected", summary.collected);
-        if (!summary.collected) {
-            appendStringField(builder, "reason", summary.reason);
-            builder.append("}");
-            return;
-        }
-        if (summary.stage != null && !summary.stage.isBlank()) {
-            appendStringField(builder, "stage", summary.stage);
-        }
-        appendStringField(builder, "definition", VIVADO_CONGESTION_DEFINITION);
-        appendIntField(builder, "num_reported_congestion_areas", summary.areas.size());
-        int maxLevel = 0;
-        for (VivadoCongestionArea area : summary.areas) {
-            maxLevel = Math.max(maxLevel, area.level);
-        }
-        appendIntField(builder, "max_congestion_level", maxLevel);
-        appendFieldName(builder, "areas");
-        builder.append("[");
-        for (int index = 0; index < summary.areas.size(); index++) {
-            if (index > 0) {
-                builder.append(",");
-            }
-            VivadoCongestionArea area = summary.areas.get(index);
-            builder.append("{");
-            appendStringField(builder, "area_id", area.areaId);
-            appendIntField(builder, "level", area.level);
-            appendStringField(builder, "direction", area.direction);
-            appendFieldName(builder, "bbox_tiles");
-            appendBboxCoordinates(builder, area.bbox);
-            if (area.routingUtilizationPercent != null) {
-                appendDoubleField(
-                    builder,
-                    "routing_utilization_percent",
-                    area.routingUtilizationPercent
-                );
-            }
-            builder.append("}");
-        }
-        builder.append("]");
-        builder.append("}");
-    }
-
     private static void appendRoutePressureSummary(
         StringBuilder builder,
         RoutePressureSummary summary
@@ -1440,45 +1385,7 @@ final class CandidateGroupJsonWriter {
         StringBuilder builder,
         OverlapResult overlap
     ) {
-        builder.append("{");
-        appendFieldName(builder, "vivado");
-        builder.append("{");
-        appendStringField(builder, "source", VIVADO_OVERLAP_SOURCE);
-        appendBooleanField(builder, "collected", overlap.vivadoCollected);
-        if (!overlap.vivadoCollected) {
-            appendStringField(
-                builder,
-                "reason",
-                overlap.vivadoReason == null ? "not_collected" : overlap.vivadoReason
-            );
-        }
-        appendFieldName(builder, "areas");
-        builder.append("[");
-        for (int index = 0; index < overlap.vivadoAreas.size(); index++) {
-            if (index > 0) {
-                builder.append(",");
-            }
-            VivadoOverlapArea area = overlap.vivadoAreas.get(index);
-            builder.append("{");
-            appendStringField(builder, "area_id", area.areaId);
-            appendIntField(builder, "level", area.level);
-            appendStringField(builder, "direction", area.direction);
-            appendDoubleField(
-                builder,
-                "fraction_route_pips_inside",
-                area.fractionRoutePipsInside
-            );
-            appendIntField(builder, "num_path_cells_inside", area.numPathCellsInside);
-            appendIntField(
-                builder,
-                "num_path_route_pips_inside",
-                area.numPathRoutePipsInside
-            );
-            builder.append("}");
-        }
-        builder.append("]");
-        builder.append("}");
-        builder.append("}");
+        builder.append("{}");
     }
 
     private static void appendCongestionAndPressureOverlapDetails(

@@ -290,7 +290,7 @@ def _valid_inputs(tmp_path: Path) -> dict[str, object]:
                 tmp_path / PATH_GROUP_SEED_CLUSTERING_CHECKPOINT_ARTIFACT
             )
         },
-        "timeline_operation_names": ("export_path_group_seed_pool",),
+        "timeline_operation_names": ("export_timing_truth_snapshot",),
     }
 
 

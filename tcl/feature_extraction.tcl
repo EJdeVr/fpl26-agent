@@ -17,7 +17,6 @@ proc fpl26_feature_status_value {value} {
 }
 
 set ::fpl26_feature_default_timing_path_max_ordered_pins 1024
-set ::fpl26_feature_default_timing_path_max_ordered_cells 1024
 
 proc fpl26_feature_validate_positive_integer {field_name value} {
     if {![string is integer -strict $value] || $value < 1} {
@@ -193,103 +192,6 @@ proc fpl26_feature_summary_int_value {summary_values keys field_name} {
     return $value
 }
 
-proc fpl26_collect_global_context_timing {target_clock} {
-    set step validate_inputs
-    if {[catch {
-        if {$target_clock eq ""} {
-            error "target_clock must be non-empty"
-        }
-        set step resolve_clock
-        set clocks [get_clocks -quiet $target_clock]
-        if {[llength $clocks] != 1} {
-            error [format "target_clock '%s' resolves to %d clocks" $target_clock [llength $clocks]]
-        }
-        set clock [lindex $clocks 0]
-        set period_ns [get_property PERIOD $clock]
-        if {![string is double -strict $period_ns] || double($period_ns) <= 0.0} {
-            error "target clock PERIOD property is missing or non-positive"
-        }
-
-        set step report_timing_summary
-        set summary_text [report_timing_summary -return_string -no_detailed_paths]
-        set summary_values [fpl26_feature_parse_timing_summary_values $summary_text]
-        set setup_wns_ns [fpl26_feature_summary_value $summary_values {wnsns} setup_wns_ns]
-        set setup_tns_ns [fpl26_feature_summary_value $summary_values {tnsns} setup_tns_ns]
-        set setup_num_failing_endpoints [fpl26_feature_summary_int_value $summary_values {tnsfailingendpoints} setup_num_failing_endpoints]
-        set hold_whs_ns [fpl26_feature_summary_value $summary_values {whsns} hold_whs_ns]
-        set hold_ths_ns [fpl26_feature_summary_value $summary_values {thsns} hold_ths_ns]
-        set hold_num_failing_endpoints [fpl26_feature_summary_int_value $summary_values {thsfailingendpoints} hold_num_failing_endpoints]
-
-        fpl26_feature_put_record FPL26_FEATURE_GLOBAL_TIMING [list \
-            schema_version 1 \
-            status ok \
-            source {Vivado report_timing_summary} \
-            target_clock $target_clock \
-            clock_period_ns [format %.6f $period_ns] \
-            setup_wns_ns [format %.6f $setup_wns_ns] \
-            setup_tns_ns [format %.6f $setup_tns_ns] \
-            setup_num_failing_endpoints $setup_num_failing_endpoints \
-            hold_whs_ns [format %.6f $hold_whs_ns] \
-            hold_ths_ns [format %.6f $hold_ths_ns] \
-            hold_num_failing_endpoints $hold_num_failing_endpoints]
-    } message]} {
-        fpl26_feature_global_error $step global_timing_collection_failed $message
-        error $message
-    }
-}
-
-proc fpl26_feature_utilization_percent {report_text aliases} {
-    foreach line [split $report_text "\n"] {
-        set cells [fpl26_feature_table_cells $line]
-        if {[llength $cells] < 2} {
-            continue
-        }
-        set row_name [string tolower [lindex $cells 0]]
-        set matched false
-        foreach alias $aliases {
-            set alias_lower [string tolower $alias]
-            if {$row_name eq $alias_lower || [string first $alias_lower $row_name] >= 0} {
-                set matched true
-                break
-            }
-        }
-        if {$matched ne "true"} {
-            continue
-        }
-        for {set index [expr {[llength $cells] - 1}]} {$index >= 1} {incr index -1} {
-            set value [string map {"," "" "%" ""} [lindex $cells $index]]
-            if {[string is double -strict $value]} {
-                return $value
-            }
-        }
-    }
-    return {}
-}
-
-proc fpl26_collect_global_context_utilization {} {
-    set step report_utilization
-    if {[catch {
-        set utilization_text [report_utilization -return_string]
-        set lut_percent [fpl26_feature_utilization_percent $utilization_text {{CLB LUTs} {Slice LUTs}}]
-        set ff_percent [fpl26_feature_utilization_percent $utilization_text {{CLB Registers} {Slice Registers}}]
-        set bram_percent [fpl26_feature_utilization_percent $utilization_text {{Block RAM Tile} {Block RAM}}]
-        set dsp_percent [fpl26_feature_utilization_percent $utilization_text {{DSPs} {DSP}}]
-        set uram_percent [fpl26_feature_utilization_percent $utilization_text {{URAM}}]
-        fpl26_feature_put_record FPL26_FEATURE_GLOBAL_UTILIZATION [list \
-            schema_version 1 \
-            status ok \
-            source {Vivado report_utilization} \
-            lut_percent $lut_percent \
-            ff_percent $ff_percent \
-            bram_percent $bram_percent \
-            dsp_percent $dsp_percent \
-            uram_percent $uram_percent]
-    } message]} {
-        fpl26_feature_global_error $step global_utilization_collection_failed $message
-        error $message
-    }
-}
-
 proc fpl26_feature_glob_escape {value} {
     return [string map {\\ \\\\ * \\* ? \\? [ \\[ ] \\]} [format "%s" $value]]
 }
@@ -340,61 +242,6 @@ proc fpl26_feature_object_or_value_name {value} {
     return $value
 }
 
-proc fpl26_feature_safe_path_property {path prop_name} {
-    if {[lsearch -exact [list_property $path] $prop_name] < 0} {
-        return {}
-    }
-    if {[catch {get_property $prop_name $path} value]} {
-        return {}
-    }
-    return $value
-}
-
-proc fpl26_feature_safe_path_name_property {path prop_name} {
-    return [fpl26_feature_object_or_value_name [fpl26_feature_safe_path_property $path $prop_name]]
-}
-
-proc fpl26_feature_safe_numeric_property {path prop_name} {
-    set value [fpl26_feature_safe_path_property $path $prop_name]
-    if {$value eq "" || ![string is double -strict $value]} {
-        return {}
-    }
-    return $value
-}
-
-proc fpl26_feature_format_optional_number {value} {
-    if {$value eq ""} {
-        return {}
-    }
-    return [format %.6f $value]
-}
-
-proc fpl26_feature_required_path_properties {} {
-    return [list \
-        SLACK \
-        REQUIREMENT \
-        DATAPATH_DELAY \
-        DATAPATH_NET_DELAY \
-        DATAPATH_LOGIC_DELAY \
-        LOGIC_LEVELS \
-        GROUP \
-        STARTPOINT_PIN \
-        ENDPOINT_PIN]
-}
-
-proc fpl26_feature_validate_path_properties {path} {
-    set available [list_property $path]
-    set missing {}
-    foreach prop_name [fpl26_feature_required_path_properties] {
-        if {[lsearch -exact $available $prop_name] < 0} {
-            lappend missing $prop_name
-        }
-    }
-    if {[llength $missing] > 0} {
-        error "TIMING_PATH missing required properties: [join $missing ,]"
-    }
-}
-
 proc fpl26_feature_limited_list {items limit} {
     set limit [fpl26_feature_validate_positive_integer limit $limit]
     set count [llength $items]
@@ -419,25 +266,64 @@ proc fpl26_feature_limited_list {items limit} {
     return $result
 }
 
-proc fpl26_feature_minimal_timing_path_fields {
+proc fpl26_feature_required_path_property {path prop_name} {
+    if {[catch {get_property $prop_name $path} value]} {
+        error "TIMING_PATH required property $prop_name could not be read: $value"
+    }
+    if {$value eq ""} {
+        error "TIMING_PATH required property $prop_name is empty"
+    }
+    return $value
+}
+
+proc fpl26_feature_required_object_name_property {path prop_name} {
+    return [fpl26_feature_object_or_value_name \
+        [fpl26_feature_required_path_property $path $prop_name]]
+}
+
+proc fpl26_feature_required_numeric_path_property {path prop_name} {
+    set value [fpl26_feature_required_path_property $path $prop_name]
+    if {![string is double -strict $value]} {
+        error "TIMING_PATH required property $prop_name is not numeric"
+    }
+    return $value
+}
+
+proc fpl26_feature_required_integer_path_property {path prop_name} {
+    set value [fpl26_feature_required_path_property $path $prop_name]
+    if {![string is integer -strict $value]} {
+        error "TIMING_PATH required property $prop_name is not an integer"
+    }
+    return $value
+}
+
+proc fpl26_feature_timing_truth_path_fields {
     path_rank
     path
     {max_ordered_pins 1024}
 } {
     set max_ordered_pins [fpl26_feature_validate_positive_integer max_ordered_pins $max_ordered_pins]
-    fpl26_feature_validate_path_properties $path
     set pins [get_pins -quiet -of_objects $path]
-    set slack_ns [get_property SLACK $path]
-    set requirement_ns [get_property REQUIREMENT $path]
-    set datapath_delay_ns [get_property DATAPATH_DELAY $path]
-    set net_delay_ns [get_property DATAPATH_NET_DELAY $path]
-    set logic_delay_ns [get_property DATAPATH_LOGIC_DELAY $path]
-    set logic_levels [get_property LOGIC_LEVELS $path]
-    set group [get_property GROUP $path]
-    set startpoint_pin [get_property STARTPOINT_PIN $path]
-    set endpoint_pin [get_property ENDPOINT_PIN $path]
+    if {[llength $pins] < 1} {
+        error "get_pins -of_objects returned no ordered pins for timing path"
+    }
+    set slack_ns [fpl26_feature_required_numeric_path_property $path SLACK]
+    set requirement_ns [fpl26_feature_required_numeric_path_property $path REQUIREMENT]
+    set datapath_delay_ns [fpl26_feature_required_numeric_path_property $path DATAPATH_DELAY]
+    set net_delay_ns [fpl26_feature_required_numeric_path_property $path DATAPATH_NET_DELAY]
+    set logic_delay_ns [fpl26_feature_required_numeric_path_property $path DATAPATH_LOGIC_DELAY]
+    set logic_levels [fpl26_feature_required_integer_path_property $path LOGIC_LEVELS]
+    set group [fpl26_feature_required_path_property $path GROUP]
+    set startpoint_pin [fpl26_feature_required_object_name_property $path STARTPOINT_PIN]
+    set endpoint_pin [fpl26_feature_required_object_name_property $path ENDPOINT_PIN]
     if {![string is double -strict $datapath_delay_ns] || double($datapath_delay_ns) <= 0.0} {
         error "DATAPATH_DELAY must be positive for timing path export"
+    }
+    if {double($net_delay_ns) < 0.0 || double($logic_delay_ns) < 0.0} {
+        error "DATAPATH_NET_DELAY and DATAPATH_LOGIC_DELAY must be non-negative"
+    }
+    if {$logic_levels < 0} {
+        error "LOGIC_LEVELS must be non-negative"
     }
     set net_delay_percent [expr {100.0 * double($net_delay_ns) / double($datapath_delay_ns)}]
     set logic_delay_percent [expr {100.0 * double($logic_delay_ns) / double($datapath_delay_ns)}]
@@ -445,6 +331,7 @@ proc fpl26_feature_minimal_timing_path_fields {
     return [list \
         schema_version 1 \
         path_rank $path_rank \
+        path_id [format "timing_path_%04d" $path_rank] \
         slack_ns [format %.6f $slack_ns] \
         requirement_ns [format %.6f $requirement_ns] \
         datapath_delay_ns [format %.6f $datapath_delay_ns] \
@@ -459,76 +346,68 @@ proc fpl26_feature_minimal_timing_path_fields {
         ordered_pins [fpl26_feature_join_object_names $emitted_pins]]
 }
 
-proc fpl26_feature_emit_minimal_timing_path {
+proc fpl26_feature_emit_timing_truth_path {
     path_rank
     path
     {max_ordered_pins 1024}
 } {
     fpl26_feature_put_record FPL26_FEATURE_TIMING_PATH \
-        [fpl26_feature_minimal_timing_path_fields \
+        [fpl26_feature_timing_truth_path_fields \
             $path_rank $path $max_ordered_pins]
 }
 
-proc fpl26_export_vivado_critical_paths {
-    target_clock
-    max_paths
-    nworst
-    {max_ordered_pins 1024}
-} {
-    set step validate_inputs
-    if {[catch {
-        if {$target_clock eq ""} {
-            error "target_clock must be non-empty"
-        }
-        if {![string is integer -strict $max_paths] || $max_paths < 1} {
-            error "max_paths must be a positive integer"
-        }
-        if {![string is integer -strict $nworst] || $nworst < 1} {
-            error "nworst must be a positive integer"
-        }
-        set max_ordered_pins [fpl26_feature_validate_positive_integer max_ordered_pins $max_ordered_pins]
-
-        set step get_timing_paths
-        set paths [get_timing_paths \
-            -group $target_clock \
-            -setup \
-            -max_paths $max_paths \
-            -nworst $nworst]
-        set queried_path_count [llength $paths]
-        if {$queried_path_count < 1} {
-            error "no setup timing paths returned for target clock group"
-        }
-
-        fpl26_feature_put_record FPL26_FEATURE_TIMING_EXPORT [list \
-            schema_version 1 \
-            status ok \
-            target_clock $target_clock \
-            source {Vivado get_timing_paths} \
-            mode group \
-            setup true \
-            max_paths_requested $max_paths \
-            nworst_requested $nworst \
-            timing_path_max_ordered_pins $max_ordered_pins \
-            queried_path_count $queried_path_count]
-
-        set step emit_timing_paths
-        set path_rank 0
-        foreach path $paths {
-            incr path_rank
-            fpl26_feature_emit_minimal_timing_path \
-                $path_rank $path $max_ordered_pins
-        }
-    } message]} {
-        fpl26_feature_error $step export_failed $message
-        error $message
+proc fpl26_feature_bool {value field_name} {
+    set lowered [string tolower $value]
+    if {$lowered in {1 true yes on}} {
+        return true
     }
+    if {$lowered in {0 false no off}} {
+        return false
+    }
+    error "$field_name must be boolean"
 }
 
-proc fpl26_export_path_group_seed_pool {
+proc fpl26_feature_clock_period {target_clock} {
+    set clocks [get_clocks -quiet $target_clock]
+    if {[llength $clocks] != 1} {
+        error [format "target_clock '%s' resolves to %d clocks" $target_clock [llength $clocks]]
+    }
+    set period_ns [get_property PERIOD [lindex $clocks 0]]
+    if {![string is double -strict $period_ns] || double($period_ns) <= 0.0} {
+        error "target clock PERIOD property is missing or non-positive"
+    }
+    return $period_ns
+}
+
+proc fpl26_feature_emit_timing_summary {target_clock clock_period_ns} {
+    set summary_text [report_timing_summary -return_string -no_detailed_paths]
+    set summary_values [fpl26_feature_parse_timing_summary_values $summary_text]
+    set setup_wns_ns [fpl26_feature_summary_value $summary_values {wnsns} setup_wns_ns]
+    set setup_tns_ns [fpl26_feature_summary_value $summary_values {tnsns} setup_tns_ns]
+    set setup_num_failing_endpoints [fpl26_feature_summary_int_value $summary_values {tnsfailingendpoints} setup_num_failing_endpoints]
+    set hold_whs_ns [fpl26_feature_summary_value $summary_values {whsns} hold_whs_ns]
+    set hold_ths_ns [fpl26_feature_summary_value $summary_values {thsns} hold_ths_ns]
+    set hold_num_failing_endpoints [fpl26_feature_summary_int_value $summary_values {thsfailingendpoints} hold_num_failing_endpoints]
+    fpl26_feature_put_record FPL26_TIMING_TRUTH_SUMMARY [list \
+        schema_version 1 \
+        status ok \
+        source {Vivado report_timing_summary} \
+        target_clock $target_clock \
+        clock_period_ns [format %.6f $clock_period_ns] \
+        setup_wns_ns [format %.6f $setup_wns_ns] \
+        setup_tns_ns [format %.6f $setup_tns_ns] \
+        setup_num_failing_endpoints $setup_num_failing_endpoints \
+        hold_whs_ns [format %.6f $hold_whs_ns] \
+        hold_ths_ns [format %.6f $hold_ths_ns] \
+        hold_num_failing_endpoints $hold_num_failing_endpoints]
+}
+
+proc fpl26_export_timing_truth_snapshot {
     target_clock
     seed_pool_size
     seed_pool_nworst
     {max_ordered_pins 1024}
+    {include_timing_summary true}
 } {
     set step validate_inputs
     if {[catch {
@@ -538,6 +417,10 @@ proc fpl26_export_path_group_seed_pool {
         set seed_pool_size [fpl26_feature_validate_positive_integer seed_pool_size $seed_pool_size]
         set seed_pool_nworst [fpl26_feature_validate_positive_integer seed_pool_nworst $seed_pool_nworst]
         set max_ordered_pins [fpl26_feature_validate_positive_integer max_ordered_pins $max_ordered_pins]
+        set include_timing_summary [fpl26_feature_bool $include_timing_summary include_timing_summary]
+
+        set step resolve_clock
+        set clock_period_ns [fpl26_feature_clock_period $target_clock]
 
         set step get_timing_paths
         set seed_pool [get_timing_paths \
@@ -551,7 +434,7 @@ proc fpl26_export_path_group_seed_pool {
             -no_report_unconstrained]
         set queried_path_count [llength $seed_pool]
 
-        fpl26_feature_put_record FPL26_PATH_GROUP_SEED_POOL_EXPORT [list \
+        fpl26_feature_put_record FPL26_TIMING_TRUTH_SNAPSHOT [list \
             schema_version 1 \
             status ok \
             target_clock $target_clock \
@@ -568,14 +451,21 @@ proc fpl26_export_path_group_seed_pool {
             timing_path_max_ordered_pins $max_ordered_pins \
             queried_path_count $queried_path_count \
             failing_path_count $queried_path_count \
-            filtered_non_failing_path_count 0]
+            filtered_non_failing_path_count 0 \
+            clock_period_ns [format %.6f $clock_period_ns] \
+            include_timing_summary $include_timing_summary]
 
         set step emit_timing_paths
         set path_rank 0
         foreach path $seed_pool {
             incr path_rank
-            fpl26_feature_emit_minimal_timing_path \
+            fpl26_feature_emit_timing_truth_path \
                 $path_rank $path $max_ordered_pins
+        }
+
+        if {$include_timing_summary} {
+            set step report_timing_summary
+            fpl26_feature_emit_timing_summary $target_clock $clock_period_ns
         }
     } message]} {
         fpl26_feature_error $step export_failed $message
@@ -1012,272 +902,5 @@ proc fpl26_feature_unique_list {values} {
         }
     }
     return $result
-}
-
-proc fpl26_feature_blocker_exact_filter {requested_name} {
-    set escaped [string map [list "\\" "\\\\" "\"" "\\\""] $requested_name]
-    return [format {NAME == "%s"} $escaped]
-}
-
-proc fpl26_feature_blocker_add_diagnostic {
-    diagnostics_var
-    candidate_group_id
-    object_type
-    name
-    property
-    reason
-    message
-} {
-    upvar 1 $diagnostics_var diagnostics
-    lappend diagnostics [list \
-        $candidate_group_id \
-        $object_type \
-        $name \
-        $property \
-        $reason \
-        $message]
-}
-
-proc fpl26_feature_blocker_resolve_cells {candidate_group_id cell_names diagnostics_var} {
-    upvar 1 $diagnostics_var diagnostics
-    set resolved {}
-    foreach cell_name [fpl26_feature_unique_list $cell_names] {
-        set filter [fpl26_feature_blocker_exact_filter $cell_name]
-        if {[catch {set matches [get_cells -quiet -hierarchical -filter $filter]} message]} {
-            fpl26_feature_blocker_add_diagnostic diagnostics \
-                $candidate_group_id cell $cell_name {} cell_query_failed $message
-            continue
-        }
-        set count [llength $matches]
-        if {$count == 1} {
-            lappend resolved [lindex $matches 0]
-        } elseif {$count == 0} {
-            fpl26_feature_blocker_add_diagnostic diagnostics \
-                $candidate_group_id cell $cell_name {} cell_not_found {}
-        } else {
-            fpl26_feature_blocker_add_diagnostic diagnostics \
-                $candidate_group_id cell $cell_name {} ambiguous_cell_name $count
-        }
-    }
-    return $resolved
-}
-
-proc fpl26_feature_blocker_resolve_nets {candidate_group_id net_names diagnostics_var} {
-    upvar 1 $diagnostics_var diagnostics
-    set resolved {}
-    foreach net_name [fpl26_feature_unique_list $net_names] {
-        set filter [fpl26_feature_blocker_exact_filter $net_name]
-        if {[catch {set matches [get_nets -quiet -hierarchical -filter $filter]} message]} {
-            fpl26_feature_blocker_add_diagnostic diagnostics \
-                $candidate_group_id net $net_name {} net_query_failed $message
-            continue
-        }
-        set count [llength $matches]
-        if {$count == 1} {
-            lappend resolved [lindex $matches 0]
-        } elseif {$count == 0} {
-            fpl26_feature_blocker_add_diagnostic diagnostics \
-                $candidate_group_id net $net_name {} net_not_found {}
-        } else {
-            fpl26_feature_blocker_add_diagnostic diagnostics \
-                $candidate_group_id net $net_name {} ambiguous_net_name $count
-        }
-    }
-    return $resolved
-}
-
-proc fpl26_feature_blocker_object_name {object fallback_name} {
-    if {[catch {set name [get_property NAME $object]}]} {
-        return $fallback_name
-    }
-    if {$name eq ""} {
-        return $fallback_name
-    }
-    return $name
-}
-
-proc fpl26_feature_blocker_property {
-    candidate_group_id
-    object_type
-    object_name
-    object
-    property
-    diagnostics_var
-} {
-    upvar 1 $diagnostics_var diagnostics
-    if {[catch {set value [get_property $property $object]} message]} {
-        fpl26_feature_blocker_add_diagnostic diagnostics \
-            $candidate_group_id $object_type $object_name $property property_query_failed $message
-        return {}
-    }
-    return $value
-}
-
-proc fpl26_feature_blocker_bool_true {value} {
-    set normalized [string tolower [string trim $value]]
-    return [expr {$normalized eq "1" || $normalized eq "true" || $normalized eq "yes"}]
-}
-
-proc fpl26_feature_blocker_lut_size {ref_name primitive_type} {
-    set combined [string toupper [format "%s %s" $ref_name $primitive_type]]
-    if {[regexp {LUT([1-6])} $combined -> lut_size]} {
-        return $lut_size
-    }
-    return 0
-}
-
-proc fpl26_feature_blocker_join_list {values} {
-    set separator [format %c 31]
-    return [join [lsort -unique $values] $separator]
-}
-
-proc fpl26_feature_blocker_emit_diagnostics {diagnostics} {
-    foreach diagnostic $diagnostics {
-        lassign $diagnostic candidate_group_id object_type name property reason message
-        fpl26_feature_put_record FPL26_FEATURE_BLOCKER_DIAGNOSTIC [list \
-            schema_version 1 \
-            candidate_group_id $candidate_group_id \
-            object_type $object_type \
-            name $name \
-            property $property \
-            reason $reason \
-            message $message]
-    }
-}
-
-proc fpl26_collect_vivado_congestion_report {} {
-    if {[catch {set report_text [report_design_analysis -congestion -return_string]} message]} {
-        fpl26_feature_put_record FPL26_FEATURE_CONGESTION_REPORT_ERROR [list \
-            schema_version 1 \
-            status error \
-            reason report_failed \
-            message $message]
-        return
-    }
-    fpl26_feature_put_record FPL26_FEATURE_CONGESTION_REPORT [list \
-        schema_version 1 \
-        status ok \
-        source {report_design_analysis -congestion}]
-    puts FPL26_FEATURE_CONGESTION_REPORT_BEGIN
-    puts $report_text
-    puts FPL26_FEATURE_CONGESTION_REPORT_END
-}
-
-proc fpl26_collect_candidate_group_blockers {group_specs} {
-    set step validate_inputs
-    if {[catch {
-        if {[llength $group_specs] < 1} {
-            error "group_specs must contain at least one candidate group"
-        }
-        foreach group_spec $group_specs {
-            set step parse_group_spec
-            if {[llength $group_spec] != 3} {
-                error "each group spec must be {candidate_group_id cells nets}"
-            }
-            lassign $group_spec candidate_group_id cell_names net_names
-            if {$candidate_group_id eq ""} {
-                error "candidate_group_id must be non-empty"
-            }
-            set diagnostics {}
-            set unique_cells [fpl26_feature_unique_list $cell_names]
-            set unique_nets [fpl26_feature_unique_list $net_names]
-            set step resolve_group_objects
-            set cells [fpl26_feature_blocker_resolve_cells $candidate_group_id $unique_cells diagnostics]
-            set nets [fpl26_feature_blocker_resolve_nets $candidate_group_id $unique_nets diagnostics]
-
-            set dont_touch_cells 0
-            set lock_pins_luts 0
-            set loc_fixed_cells 0
-            set bel_fixed_cells 0
-            set lut_cells 0
-            array set lut_hist {lut1 0 lut2 0 lut3 0 lut4 0 lut5 0 lut6 0}
-            set step collect_cell_properties
-            foreach cell $cells {
-                set cell_name [fpl26_feature_blocker_object_name $cell {}]
-                set dont_touch [fpl26_feature_blocker_property \
-                    $candidate_group_id cell $cell_name $cell DONT_TOUCH diagnostics]
-                if {[fpl26_feature_blocker_bool_true $dont_touch]} {
-                    incr dont_touch_cells
-                }
-                set is_loc_fixed [fpl26_feature_blocker_property \
-                    $candidate_group_id cell $cell_name $cell IS_LOC_FIXED diagnostics]
-                if {[fpl26_feature_blocker_bool_true $is_loc_fixed]} {
-                    incr loc_fixed_cells
-                }
-                set is_bel_fixed [fpl26_feature_blocker_property \
-                    $candidate_group_id cell $cell_name $cell IS_BEL_FIXED diagnostics]
-                if {[fpl26_feature_blocker_bool_true $is_bel_fixed]} {
-                    incr bel_fixed_cells
-                }
-                set ref_name [fpl26_feature_blocker_property \
-                    $candidate_group_id cell $cell_name $cell REF_NAME diagnostics]
-                set primitive_type [fpl26_feature_blocker_property \
-                    $candidate_group_id cell $cell_name $cell PRIMITIVE_TYPE diagnostics]
-                set lut_size [fpl26_feature_blocker_lut_size $ref_name $primitive_type]
-                if {$lut_size >= 1 && $lut_size <= 6} {
-                    incr lut_cells
-                    incr lut_hist(lut$lut_size)
-                    set lock_pins [fpl26_feature_blocker_property \
-                        $candidate_group_id cell $cell_name $cell LOCK_PINS diagnostics]
-                    if {[string trim $lock_pins] ne ""} {
-                        incr lock_pins_luts
-                    }
-                }
-            }
-
-            set mark_debug_nets 0
-            set step collect_net_properties
-            foreach net $nets {
-                set net_name [fpl26_feature_blocker_object_name $net {}]
-                set mark_debug [fpl26_feature_blocker_property \
-                    $candidate_group_id net $net_name $net MARK_DEBUG diagnostics]
-                if {[fpl26_feature_blocker_bool_true $mark_debug]} {
-                    incr mark_debug_nets
-                }
-            }
-
-            set lut_histogram [join [list \
-                lut1:$lut_hist(lut1) \
-                lut2:$lut_hist(lut2) \
-                lut3:$lut_hist(lut3) \
-                lut4:$lut_hist(lut4) \
-                lut5:$lut_hist(lut5) \
-                lut6:$lut_hist(lut6)] ","]
-            set pblocks_collected false
-            set pblocks_overlapped {}
-            set pblock_overlap_reason pblock_overlap_query_not_collected
-
-            fpl26_feature_put_record FPL26_FEATURE_BLOCKERS [list \
-                schema_version 1 \
-                status ok \
-                candidate_group_id $candidate_group_id \
-                source {Vivado properties + RapidWright object metadata} \
-                input_cell_count [llength $unique_cells] \
-                resolved_cell_count [llength $cells] \
-                unresolved_cell_count [expr {[llength $unique_cells] - [llength $cells]}] \
-                input_net_count [llength $unique_nets] \
-                resolved_net_count [llength $nets] \
-                unresolved_net_count [expr {[llength $unique_nets] - [llength $nets]}] \
-                dont_touch_cells $dont_touch_cells \
-                mark_debug_nets $mark_debug_nets \
-                lock_pins_luts $lock_pins_luts \
-                loc_fixed_cells $loc_fixed_cells \
-                bel_fixed_cells $bel_fixed_cells \
-                lut_cells $lut_cells \
-                lut_input_size_histogram $lut_histogram \
-                pblocks_collected $pblocks_collected \
-                pblocks_overlapped [fpl26_feature_blocker_join_list $pblocks_overlapped] \
-                pblock_overlap_reason $pblock_overlap_reason]
-            fpl26_feature_blocker_emit_diagnostics $diagnostics
-        }
-    } message]} {
-        fpl26_feature_put_record FPL26_FEATURE_BLOCKER_ERROR [list \
-            schema_version 1 \
-            status error \
-            step $step \
-            reason blocker_collection_failed \
-            message $message]
-        error $message
-    }
 }
 

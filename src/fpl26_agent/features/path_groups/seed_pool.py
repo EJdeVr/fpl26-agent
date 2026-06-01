@@ -30,13 +30,14 @@ def export_failing_seed_pool(
         _vivado_timing.TIMING_PATH_MAX_ORDERED_PINS_DEFAULT
     ),
 ) -> VivadoPathGroupSeedPoolExport:
-    return _vivado_timing.export_path_group_seed_pool(
+    return _vivado_timing.export_timing_truth_snapshot(
         vivado_session,
         target_clock,
         seed_pool_size=seed_pool_size,
         seed_pool_nworst=seed_pool_nworst,
         timing_path_max_ordered_pins=timing_path_max_ordered_pins,
-    )
+        include_timing_summary=True,
+    ).to_seed_pool_export()
 
 
 __all__ = [

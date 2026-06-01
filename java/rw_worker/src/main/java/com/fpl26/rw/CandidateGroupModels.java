@@ -28,10 +28,6 @@ final class CandidateGroupConstants {
     static final String GROUP_KIND_EXACT_SEED_BOUNDARY = "exact_seed_boundary";
     static final String SOURCE = "RapidWright routed DCP";
     static final String FANOUT_SOURCE = "RapidWright netlist/connectivity";
-    static final String VIVADO_CONGESTION_SOURCE =
-        "report_design_analysis -congestion";
-    static final String VIVADO_CONGESTION_DEFINITION =
-        "Vivado-reported congestion area; level is tool-reported square side length, not low/medium/high.";
     static final String ROUTE_PRESSURE_SOURCE = "routed_dcp";
     static final String ROUTE_PRESSURE_DEFINITION =
         "Post-route routed-resource usage proxy; not Vivado congestion.";
@@ -39,8 +35,6 @@ final class CandidateGroupConstants {
     static final String ROUTE_PRESSURE_MODE = "full_design";
     static final String ROUTE_PRESSURE_SCOPE_PATH_GROUP = "path_group_region";
     static final String ROUTE_PRESSURE_MODE_PATH_GROUP = "path_group_region";
-    static final String VIVADO_OVERLAP_SOURCE =
-        "overlap with vivado_congestion_summary areas";
     static final String ROUTE_PRESSURE_OVERLAP_SOURCE =
         "overlap with RapidWright pressure windows";
     static final String BALANCE_DEFINITION =
@@ -76,7 +70,6 @@ final class CandidateGroupRequest {
     final String targetClock;
     final int highFanoutMin;
     final EnrichmentOptions options;
-    final VivadoCongestionSummary vivadoCongestionSummary;
     final java.util.List<GroupInput> groups;
 
     CandidateGroupRequest(
@@ -87,7 +80,6 @@ final class CandidateGroupRequest {
         String targetClock,
         int highFanoutMin,
         EnrichmentOptions options,
-        VivadoCongestionSummary vivadoCongestionSummary,
         java.util.List<GroupInput> groups
     ) {
         this.checkpointPath = checkpointPath;
@@ -97,7 +89,6 @@ final class CandidateGroupRequest {
         this.targetClock = targetClock;
         this.highFanoutMin = highFanoutMin;
         this.options = options;
-        this.vivadoCongestionSummary = vivadoCongestionSummary;
         this.groups = groups;
     }
 }
@@ -770,56 +761,6 @@ final class FanoutDiagnostic {
     }
 }
 
-final class VivadoCongestionSummary {
-    final boolean collected;
-    final String reason;
-    final String stage;
-    final List<VivadoCongestionArea> areas;
-
-    VivadoCongestionSummary(
-        boolean collected,
-        String reason,
-        String stage,
-        List<VivadoCongestionArea> areas
-    ) {
-        this.collected = collected;
-        this.reason = reason;
-        this.stage = stage;
-        this.areas = areas;
-    }
-
-    static VivadoCongestionSummary notCollected(String reason) {
-        return new VivadoCongestionSummary(
-            false,
-            reason == null || reason.isBlank() ? "not_collected" : reason,
-            "",
-            Collections.emptyList()
-        );
-    }
-}
-
-final class VivadoCongestionArea {
-    final String areaId;
-    final int level;
-    final String direction;
-    final BBox bbox;
-    final Double routingUtilizationPercent;
-
-    VivadoCongestionArea(
-        String areaId,
-        int level,
-        String direction,
-        BBox bbox,
-        Double routingUtilizationPercent
-    ) {
-        this.areaId = areaId;
-        this.level = level;
-        this.direction = direction;
-        this.bbox = bbox;
-        this.routingUtilizationPercent = routingUtilizationPercent;
-    }
-}
-
 final class RoutePressureSummary {
     boolean computed;
     String reason;
@@ -1040,40 +981,12 @@ final class PressureRegion {
 }
 
 final class OverlapResult {
-    boolean vivadoCollected;
-    String vivadoReason;
     int totalGroupRoutePipsConsidered;
     int totalWorstPathRoutePipsConsidered;
     int resolvedCellCoordinateCount;
     int maxOverlapRegionsPerGroup = DEFAULT_MAX_OVERLAP_REGIONS_PER_GROUP;
     String worstPathRoutePipSetSource = "unavailable";
-    final List<VivadoOverlapArea> vivadoAreas = new ArrayList<>();
     final List<OverlapDiagnostic> diagnostics = new ArrayList<>();
-}
-
-final class VivadoOverlapArea {
-    final String areaId;
-    final int level;
-    final String direction;
-    final double fractionRoutePipsInside;
-    final int numPathCellsInside;
-    final int numPathRoutePipsInside;
-
-    VivadoOverlapArea(
-        String areaId,
-        int level,
-        String direction,
-        double fractionRoutePipsInside,
-        int numPathCellsInside,
-        int numPathRoutePipsInside
-    ) {
-        this.areaId = areaId;
-        this.level = level;
-        this.direction = direction;
-        this.fractionRoutePipsInside = fractionRoutePipsInside;
-        this.numPathCellsInside = numPathCellsInside;
-        this.numPathRoutePipsInside = numPathRoutePipsInside;
-    }
 }
 
 final class PressureOverlapRegion {

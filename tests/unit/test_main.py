@@ -7,8 +7,9 @@ from unittest.mock import patch
 
 from fpl26_agent.metrics.contest_clock import ContestClockMetrics, ContestCriticalPath
 from fpl26_agent.features.vivado_timing import (
-    VivadoCriticalPathExport,
-    VivadoCriticalPathRecord,
+    TimingTruthSeedPathRecord,
+    TimingTruthSummary,
+    VivadoTimingTruthSnapshot,
 )
 from fpl26_agent.metrics.hold_pulse import HoldPulseResult
 from fpl26_agent.metrics.route_status import FastGateResult
@@ -185,33 +186,51 @@ def contest_paths(clock_name: str):
 
 
 def fake_extract_feature_evidence(**kwargs):
-    vivado_export = _vivado_critical_path_export(kwargs["target_clock"])
+    timing_truth = _timing_truth_snapshot(kwargs["target_clock"])
     return SimpleNamespace(
         feature_snapshot=evidence_feature_snapshot_object(),
         artifacts={
             "candidate_path_group_snapshot.json": {},
-            "vivado_critical_paths.json": vivado_export.to_dict(),
+            "timing_truth_snapshot.json": timing_truth.to_dict(),
         },
-        vivado_critical_path_export=vivado_export,
+        timing_truth_snapshot=timing_truth,
+        path_group_branch_extraction_report=_branch_extraction_report(),
         operation_log=[{"operation": "fake_extract_feature_evidence"}],
     )
 
 
-def _vivado_critical_path_export(clock_name: str) -> VivadoCriticalPathExport:
-    return VivadoCriticalPathExport(
+def _timing_truth_snapshot(clock_name: str) -> VivadoTimingTruthSnapshot:
+    return VivadoTimingTruthSnapshot(
         target_clock=clock_name,
-        query_mode="setup_top_paths",
+        query_mode="path_group_seed_pool",
         setup=True,
         max_paths_requested=200,
         nworst_requested=20,
+        unique_pins=True,
+        sort_by="slack",
+        slack_lesser_than=0.0,
+        slack_filter_applied_in="vivado",
+        no_report_unconstrained=True,
         timing_path_max_ordered_pins=4096,
-        timing_path_max_ordered_cells=4096,
-        timing_path_max_branch_records=4096,
-        timing_path_branch_pair_scan_limit=2048,
-        timing_path_segment_fallback_limit=512,
+        queried_path_count=1,
+        failing_path_count=1,
+        filtered_non_failing_path_count=0,
+        clock_period_ns=4.0,
+        include_timing_summary=True,
+        timing_summary=TimingTruthSummary(
+            target_clock=clock_name,
+            clock_period_ns=4.0,
+            setup_wns_ns=-0.25,
+            setup_tns_ns=-1.0,
+            setup_num_failing_endpoints=1,
+            hold_whs_ns=0.0,
+            hold_ths_ns=0.0,
+            hold_num_failing_endpoints=0,
+        ),
         paths=(
-            VivadoCriticalPathRecord(
+            TimingTruthSeedPathRecord(
                 path_rank=1,
+                path_id="timing_path_0001",
                 slack_ns=-0.1,
                 requirement_ns=4.0,
                 datapath_delay_ns=4.1,
@@ -223,23 +242,23 @@ def _vivado_critical_path_export(clock_name: str) -> VivadoCriticalPathExport:
                 original_vivado_clock_group=clock_name,
                 timing_startpoint_pin="a/C",
                 timing_endpoint_pin="b/D",
-                startpoint_clock=clock_name,
-                endpoint_clock=clock_name,
-                setup_clock_skew_ns=0.0,
-                clock_uncertainty_ns=0.0,
-                clock_pessimism_ns=0.0,
                 ordered_pins=("a/Q", "b/D"),
-                ordered_cells=("a", "b"),
-                ordered_nets=("a_to_b",),
-                net_source_pins=("a/Q",),
-                net_sink_pins=("b/D",),
-                first_data_source_pin="a/Q",
-                capture_data_pin="b/D",
-                evidence_limits={
-                    "source_limited": False,
-                    "limits": {},
-                },
-                branch_extraction={"source_limited": False},
             ),
         ),
+    )
+
+
+def _branch_extraction_report() -> SimpleNamespace:
+    return SimpleNamespace(
+        to_dict=lambda: {
+            "segments": [
+                {
+                    "path_rank": 1,
+                    "segment_index": 0,
+                    "net_name": "a_to_b",
+                    "source_pin": "a/Q",
+                    "sink_pin": "b/D",
+                }
+            ]
+        }
     )

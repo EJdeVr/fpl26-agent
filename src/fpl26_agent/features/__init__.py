@@ -13,7 +13,7 @@ from fpl26_agent.features.contracts import (
     RAPIDWRIGHT_ENRICHMENT_ARTIFACT,
     RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT,
     SCHEMA_CONTRACTS_ARTIFACT,
-    VIVADO_CRITICAL_PATHS_ARTIFACT,
+    TIMING_TRUTH_SNAPSHOT_ARTIFACT,
     ContractValidationError,
 )
 
@@ -56,7 +56,7 @@ __all__ = [
     "RAPIDWRIGHT_ENRICHMENT_ARTIFACT",
     "RAPIDWRIGHT_MAPPING_REPORT_ARTIFACT",
     "SCHEMA_CONTRACTS_ARTIFACT",
-    "VIVADO_CRITICAL_PATHS_ARTIFACT",
+    "TIMING_TRUTH_SNAPSHOT_ARTIFACT",
     "ContractValidationError",
     "EvidenceFeatureSnapshot",
     "FeatureEvidenceExtractionConfig",

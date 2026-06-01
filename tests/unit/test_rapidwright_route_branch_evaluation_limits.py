@@ -141,11 +141,6 @@ def _enrichment_report(snapshot: dict) -> dict[str, object]:
         "target_clock": "clk_fpl26contest",
         "checkpoint_identity": _checkpoint(),
         "mapping_report": mapping_report,
-        "vivado_congestion_summary": {
-            "source": "report_design_analysis -congestion",
-            "collected": False,
-            "reason": "unit_test",
-        },
         "rapidwright_routing_pressure_summary": {
             "source": "routed_dcp",
             "computed": False,
@@ -277,12 +272,6 @@ def _enrichment_report(snapshot: dict) -> dict[str, object]:
                 "fanout_details": {"top_hot_nets": []},
                 "fanout_diagnostics": [],
                 "congestion_and_pressure_overlap": {
-                    "vivado": {
-                        "source": "overlap with vivado_congestion_summary areas",
-                        "collected": False,
-                        "reason": "not_collected",
-                        "areas": [],
-                    },
                     "rapidwright_pressure": {
                         "source": "overlap with RapidWright pressure windows",
                         "computed": False,
@@ -340,7 +329,6 @@ def _enrichment_report(snapshot: dict) -> dict[str, object]:
             "total_sink_scan_skipped_hot_nets": 0,
             "total_sink_scan_unavailable_hot_nets": 0,
             "total_fanout_diagnostics_omitted_by_cap": 0,
-            "groups_with_vivado_congestion_overlap": 0,
         },
     }
 

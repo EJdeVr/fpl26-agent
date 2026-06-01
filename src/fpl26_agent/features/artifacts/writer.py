@@ -13,6 +13,7 @@ from fpl26_agent.features import contracts
 def build_production_feature_artifacts(
     *,
     feature_snapshot: Any,
+    timing_truth_snapshot: Any,
     seed_pool_export: Any,
     branch_extraction_report: Any,
     anchor_resolution: Any,
@@ -36,7 +37,7 @@ def build_production_feature_artifacts(
     """
 
     artifacts: dict[str, Any] = {
-        contracts.VIVADO_CRITICAL_PATHS_ARTIFACT: seed_pool_export.to_dict(),
+        contracts.TIMING_TRUTH_SNAPSHOT_ARTIFACT: timing_truth_snapshot.to_dict(),
         contracts.PATH_GROUP_SEED_POOL_ARTIFACT: seed_pool_export.to_dict(),
         contracts.PATH_GROUP_BRANCH_EXTRACTION_ARTIFACT: (
             branch_extraction_report.to_dict()

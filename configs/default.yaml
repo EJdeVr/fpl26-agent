@@ -39,10 +39,6 @@ feature_extraction:
   top_k_candidate_groups: 6
   timing_path_object_export:
     max_ordered_pins: 4096
-    max_ordered_cells: 4096
-    max_branch_records: 4096
-    branch_pair_scan_limit: 2048
-    segment_fallback_limit: 512
   rapidwright_mapping_payload:
     max_representative_paths_per_group: 256
     max_ordered_pins_per_group: 8192
@@ -68,13 +64,9 @@ feature_extraction:
     max_overlap_regions_per_group: 25
   rapidwright_geometry:
     clb_headroom_expansion_tiles: 8
-  vivado_congestion:
-    max_areas: 50
   cross_group:
     max_shared_nets: 32
     max_diagnostic_net_samples: 16
-  optimization_blockers:
-    pblock_sample_limit: 25
   derived_evidence_flags:
     diagnostic_trigger_sample_limit: 8
 

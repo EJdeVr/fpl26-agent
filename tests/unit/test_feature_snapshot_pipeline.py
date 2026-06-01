@@ -32,7 +32,7 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
     def test_production_extractor_uses_failing_seed_path_group_pipeline(self) -> None:
         source = inspect.getsource(extract_feature_evidence)
 
-        self.assertIn("export_failing_seed_pool", source)
+        self.assertIn("export_timing_truth_snapshot", source)
         self.assertIn("extract_path_group_branches", source)
         self.assertIn("create_path_group_clusters", source)
         self.assertIn("resolve_generated_path_group_tcl", source)
@@ -174,22 +174,6 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
                 "route_geometry_unavailable_branch_count": 1,
             }
         )
-        group["blockers"] = {
-            "bel_fixed_cells": 0,
-            "dont_touch_cells": 0,
-            "loc_fixed_cells": 0,
-            "lock_pins_luts": 0,
-            "mark_debug_nets": 0,
-            "pblock_overlap_status": {
-                "collected": False,
-                "reason": "pblock_overlap_query_not_collected",
-            },
-            "logic_pin_context": {
-                "source": "debug",
-                "lut_cells": 1,
-                "lut_input_size_histogram": {"lut1": 0, "lut2": 1},
-            },
-        }
         context = global_context()
         snapshot = EvidenceFeatureSnapshot(
             benchmark_id="fixture",
@@ -256,13 +240,6 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
         self.assertEqual(
             projected_group["route_branches_partial"]["reason"],
             "route_geometry_unavailable_for_one_candidate_branch",
-        )
-        self.assertEqual(
-            projected_group["blockers"]["pblocks_overlapped"],
-            {
-                "collected": False,
-                "reason": "pblock_overlap_query_not_collected",
-            },
         )
         self.assertNotIn(
             "rapidwright_pressure",
@@ -356,7 +333,6 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
                     "shared_seed_endpoint_count": 0,
                     "shared_emit_through_object_count": 0,
                     "shared_match_anchor_resource_count": 0,
-                    "shared_vivado_congestion_area_count": 0,
                     "shared_net_count": 1,
                 }
             ],

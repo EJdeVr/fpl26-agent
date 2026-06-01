@@ -121,11 +121,6 @@ class FeatureModuleTests(unittest.TestCase):
             },
         )
         for group in snapshot["candidate_path_groups"]:
-            group["congestion_and_pressure_overlap"]["vivado"] = {
-                "source": "overlap with vivado_congestion_summary areas",
-                "collected": False,
-                "areas": [],
-            }
             group["congestion_and_pressure_overlap"]["rapidwright_pressure"] = {
                 "source": "overlap with RapidWright pressure windows",
                 "computed": False,

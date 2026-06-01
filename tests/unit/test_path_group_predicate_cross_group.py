@@ -25,10 +25,9 @@ def test_cross_group_context_uses_predicate_relationship_evidence() -> None:
         "shared_emit_through_object",
         "shared_match_anchor_resource",
         "shared_net",
-            "shared_route_pips",
-            "shared_route_tiles",
-            "shared_vivado_congestion_area",
-        ]
+        "shared_route_pips",
+        "shared_route_tiles",
+    ]
     assert relationship["shared_seed_path_ids"] == ["seed_path_0002"]
     assert relationship["shared_seed_startpoints"] == ["top/shared_src/Q"]
     assert relationship["shared_seed_endpoints"] == ["top/shared_dst/D"]
@@ -100,9 +99,7 @@ def _group(
         "match_anchor": {"kind": "rapidwright_branch", "resource": "BRANCH:shared"},
         "contains_current_absolute_worst_path": contains_worst,
         "timing": {"worst_slack_ns": worst_slack, "tns_ns": worst_slack},
-        "congestion_and_pressure_overlap": {
-            "vivado": {"collected": True, "areas": [{"area_id": "area_a"}]},
-        },
+        "congestion_and_pressure_overlap": {},
     }
 
 
@@ -132,9 +129,4 @@ def _enrichment_group(group_id: str) -> dict[str, object]:
 
 
 def _global_context() -> dict[str, object]:
-    return {
-        "vivado_congestion_summary": {
-            "collected": True,
-            "areas": [{"area_id": "area_a"}],
-        },
-    }
+    return {}

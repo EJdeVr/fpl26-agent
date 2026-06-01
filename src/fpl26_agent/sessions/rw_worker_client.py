@@ -397,7 +397,6 @@ class RwWorkerClient:
         generated_tcl: Mapping[str, Any] | object | None = None,
         mapping_only: bool = True,
         high_fanout_min: int | None = None,
-        vivado_congestion_summary: Mapping[str, Any] | None = None,
         rw_mapping_max_representative_paths_per_group: int = (
             RW_MAPPING_MAX_REPRESENTATIVE_PATHS_PER_GROUP_DEFAULT
         ),
@@ -443,7 +442,6 @@ class RwWorkerClient:
             generated_tcl=generated_tcl,
             mapping_only=mapping_only,
             high_fanout_min=high_fanout_min,
-            vivado_congestion_summary=vivado_congestion_summary,
             rw_mapping_max_representative_paths_per_group=(
                 rw_mapping_max_representative_paths_per_group
             ),

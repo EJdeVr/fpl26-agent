@@ -25,7 +25,6 @@ final class CongestionOverlapService {
     OverlapResult compute(
             GroupMapping group,
             RouteBranchResult routeBranches,
-            VivadoCongestionSummary vivadoCongestion,
             EnrichmentOptions options
         ) {
             OverlapResult result = new OverlapResult();
@@ -92,69 +91,10 @@ final class CongestionOverlapService {
                     )
                 );
             }
-            result.vivadoCollected = vivadoCongestion.collected;
-            result.vivadoReason = vivadoCongestion.reason;
-            if (vivadoCongestion.collected) {
-                for (VivadoCongestionArea area : vivadoCongestion.areas) {
-                    int pipsInside = countCoordinatesInside(groupPips, area.bbox);
-                    int cellsInside = countCoordinatesInside(cellCoordinates, area.bbox);
-                    if (pipsInside <= 0 && cellsInside <= 0) {
-                        continue;
-                    }
-                    double fraction =
-                        groupPips.isEmpty()
-                            ? 0.0
-                            : (double) pipsInside / (double) groupPips.size();
-                    result.vivadoAreas.add(
-                        new VivadoOverlapArea(
-                            area.areaId,
-                            area.level,
-                            area.direction,
-                            PlacementGeometryService.clamp01(fraction),
-                            cellsInside,
-                            pipsInside
-                        )
-                    );
-                }
-            }
             sortAndCapOverlap(result);
             return result;
         }
-    private static int countCoordinatesInside(Map<String, Coordinate> coordinates, BBox bbox) {
-            int count = 0;
-            for (Coordinate coordinate : coordinates.values()) {
-                if (bbox.contains(coordinate)) {
-                    count++;
-                }
-            }
-            return count;
-        }
-    private static int countCoordinatesInside(List<Coordinate> coordinates, BBox bbox) {
-            int count = 0;
-            for (Coordinate coordinate : coordinates) {
-                if (bbox.contains(coordinate)) {
-                    count++;
-                }
-            }
-            return count;
-        }
     private static void sortAndCapOverlap(OverlapResult result) {
-            result.vivadoAreas.sort(
-                Comparator.comparingInt((VivadoOverlapArea area) -> area.numPathRoutePipsInside)
-                    .reversed()
-                    .thenComparing(
-                        Comparator.comparingInt(
-                            (VivadoOverlapArea area) -> area.numPathCellsInside
-                        ).reversed()
-                    )
-                    .thenComparing(area -> area.areaId)
-            );
-            if (result.vivadoAreas.size() > result.maxOverlapRegionsPerGroup) {
-                result.vivadoAreas.subList(
-                    result.maxOverlapRegionsPerGroup,
-                    result.vivadoAreas.size()
-                ).clear();
-            }
             result.diagnostics.sort(
                 Comparator.comparing((OverlapDiagnostic diagnostic) -> diagnostic.candidateGroupId)
                     .thenComparing(diagnostic -> diagnostic.field)

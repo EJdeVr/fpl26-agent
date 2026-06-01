@@ -80,14 +80,6 @@ _LOGIC_PLACEMENT_BALANCE_FIELDS = (
 
 _HARD_BLOCK_ENDPOINT_MIX_FIELDS = ("bram", "dsp", "uram", "clb")
 
-_BLOCKER_COUNT_FIELDS = (
-    "bel_fixed_cells",
-    "dont_touch_cells",
-    "loc_fixed_cells",
-    "lock_pins_luts",
-    "mark_debug_nets",
-)
-
 _PRESSURE_TOP_OVERLAP_REGION_COUNT = 5
 
 
@@ -153,7 +145,6 @@ def project_group_feature_entry(
             group.get("congestion_and_pressure_overlap")
         )
     )
-    projected["blockers"] = _project_blockers(group.get("blockers"))
     return projected
 
 
@@ -361,37 +352,8 @@ def _project_fanout(value: Any) -> dict[str, Any]:
 
 def _project_congestion_and_pressure_overlap(value: Any) -> dict[str, Any]:
     overlap = mapping_or_empty(value)
-    return {"vivado": _project_vivado_overlap(overlap.get("vivado"))}
-
-
-def _project_vivado_overlap(value: Any) -> dict[str, Any]:
-    vivado = mapping_or_empty(value)
-    areas = vivado.get("areas")
-    area_list = (
-        [area for area in areas if isinstance(area, Mapping)]
-        if isinstance(areas, Sequence)
-        and not isinstance(areas, (str, bytes, bytearray))
-        else []
-    )
-    projected: dict[str, Any] = {"overlapped_area_count": len(area_list)}
-    if area_list:
-        compact_areas: list[dict[str, Any]] = []
-        for area in area_list:
-            compact = project_mapping_fields(
-                area,
-                (
-                    "area_id",
-                    "level",
-                    "direction",
-                    "fraction_route_pips_inside",
-                    "num_path_cells_inside",
-                    "num_path_route_pips_inside",
-                ),
-            )
-            if compact:
-                compact_areas.append(compact)
-        projected["areas"] = compact_areas
-    return projected
+    rapidwright = _project_rapidwright_overlap(overlap.get("rapidwright_pressure"))
+    return {"rapidwright_pressure": rapidwright} if rapidwright else {}
 
 
 def _project_rapidwright_overlap(value: Any) -> dict[str, Any]:
@@ -419,6 +381,8 @@ def _project_rapidwright_overlap(value: Any) -> dict[str, Any]:
         overlap_records.append((region_id, normalized_fraction, normalized_pips))
 
     overlap_records.sort(key=lambda item: (-item[1], -item[2], item[0]))
+    if not overlap_records:
+        return {}
     top_records = overlap_records[:_PRESSURE_TOP_OVERLAP_REGION_COUNT]
     omitted_records = overlap_records[_PRESSURE_TOP_OVERLAP_REGION_COUNT:]
 
@@ -455,42 +419,6 @@ def _pressure_overlap_distribution(
         elif fraction > 0.0:
             distribution["gt_0_lt_0p10"] += 1
     return distribution
-
-
-def _project_blockers(value: Any) -> dict[str, Any]:
-    blockers = mapping_or_empty(value)
-    projected = {
-        field_name: copy_json_like(blockers.get(field_name, 0))
-        for field_name in _BLOCKER_COUNT_FIELDS
-    }
-    pblock_status = blockers.get("pblock_overlap_status")
-    pblocks = blockers.get("pblocks_overlapped")
-    if isinstance(pblock_status, Mapping) and pblock_status.get("collected") is False:
-        projected["pblocks_overlapped"] = {
-            "collected": False,
-            "reason": copy_json_like(
-                pblock_status.get("reason", "pblock_overlap_query_not_collected")
-            ),
-        }
-    elif isinstance(pblocks, Sequence) and not isinstance(
-        pblocks,
-        (str, bytes, bytearray),
-    ):
-        projected["pblocks_overlapped_count"] = len(pblocks)
-    elif "pblocks_overlapped_count" in blockers:
-        projected["pblocks_overlapped_count"] = copy_json_like(
-            blockers["pblocks_overlapped_count"]
-        )
-
-    logic_pin_context = blockers.get("logic_pin_context")
-    if isinstance(logic_pin_context, Mapping):
-        projected_context = project_mapping_fields(
-            logic_pin_context,
-            ("lut_cells", "lut_input_size_histogram"),
-        )
-        if projected_context:
-            projected["logic_pin_context"] = projected_context
-    return projected
 
 
 def _positive_int(value: Any, field_name: str) -> int:

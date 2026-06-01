@@ -5,137 +5,82 @@ from pathlib import Path
 
 from fpl26_agent.feature_extraction_limits import feature_extraction_limit_hard_max
 from fpl26_agent.features.vivado_timing import (
-    PATH_GROUP_SEED_POOL_ARTIFACT,
     PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
+    TIMING_TRUTH_SNAPSHOT_SCHEMA,
     VivadoTimingExportError,
-    export_path_group_seed_pool,
-    parse_path_group_seed_pool_output,
+    export_timing_truth_snapshot,
+    parse_timing_truth_snapshot_output,
 )
 
 
-class VivadoTimingSeedPoolTests(unittest.TestCase):
-    def test_parser_accepts_valid_minimal_seed_pool(self) -> None:
-        export = parse_path_group_seed_pool_output(_seed_pool_output())
+class VivadoTimingTruthSnapshotTests(unittest.TestCase):
+    def test_parser_accepts_valid_snapshot_and_derives_seed_pool(self) -> None:
+        snapshot = parse_timing_truth_snapshot_output(_snapshot_output())
 
-        self.assertEqual(export.target_clock, "clk_fpl26contest")
-        self.assertEqual(export.query_mode, "path_group_seed_pool")
-        self.assertTrue(export.setup)
-        self.assertEqual(export.max_paths_requested, 500)
-        self.assertEqual(export.nworst_requested, 500)
-        self.assertTrue(export.unique_pins)
-        self.assertEqual(export.sort_by, "slack")
-        self.assertEqual(export.slack_lesser_than, 0.0)
-        self.assertEqual(export.slack_filter_applied_in, "vivado")
-        self.assertTrue(export.no_report_unconstrained)
-        self.assertEqual(export.queried_path_count, 2)
-        self.assertEqual(export.failing_path_count, 2)
-        self.assertEqual([path.path_rank for path in export.paths], [1, 2])
-        self.assertEqual([path.slack_ns for path in export.paths], [-0.2, -0.1])
-        self.assertTrue(all(path.slack_ns < 0.0 for path in export.paths))
-        first = export.paths[0]
-        self.assertEqual(first.ordered_pins, ("top/src_reg/C", "top/dst1/D"))
+        self.assertEqual(snapshot.target_clock, "clk_fpl26contest")
+        self.assertEqual(snapshot.query_mode, "path_group_seed_pool")
+        self.assertTrue(snapshot.setup)
+        self.assertEqual(snapshot.max_paths_requested, 500)
+        self.assertEqual(snapshot.nworst_requested, 500)
+        self.assertEqual(snapshot.queried_path_count, 2)
+        self.assertEqual(snapshot.failing_path_count, 2)
+        self.assertEqual(snapshot.clock_period_ns, 1.57)
+        self.assertEqual([path.path_rank for path in snapshot.paths], [1, 2])
+        self.assertEqual([path.path_id for path in snapshot.paths], ["seed_1", "seed_2"])
+        self.assertEqual([path.slack_ns for path in snapshot.paths], [-0.2, -0.1])
+        self.assertEqual(snapshot.paths[0].ordered_pins, ("top/src_reg/C", "top/dst1/D"))
 
-        payload = export.to_dict()
-        self.assertEqual(
-            payload["path_group_seed_pool_export_schema"],
-            PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
-        )
-        self.assertEqual(payload["query"]["mode"], "path_group_seed_pool")
-        self.assertNotIn("timing_path_max_branch_records", payload["query"])
-        self.assertNotIn("timing_path_branch_pair_scan_limit", payload["query"])
-        self.assertNotIn("timing_path_segment_fallback_limit", payload["query"])
+        payload = snapshot.to_dict()
+        self.assertEqual(payload["timing_truth_snapshot_schema"], TIMING_TRUTH_SNAPSHOT_SCHEMA)
+        self.assertNotIn("ordered_cells", payload["paths"][0])
         self.assertNotIn("ordered_nets", payload["paths"][0])
         self.assertNotIn("net_source_pins", payload["paths"][0])
         self.assertNotIn("branch_extraction", payload["paths"][0])
 
-    def test_parser_allows_empty_seed_pool(self) -> None:
-        export = parse_path_group_seed_pool_output(
-            _seed_pool_output(path_lines=(), queried=0, failing=0)
+        seed_pool = snapshot.to_seed_pool_export()
+        self.assertEqual(
+            seed_pool.to_dict()["path_group_seed_pool_export_schema"],
+            PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
         )
-
-        self.assertEqual(export.queried_path_count, 0)
-        self.assertEqual(export.failing_path_count, 0)
-        self.assertEqual(export.paths, ())
+        self.assertEqual(seed_pool.paths[0].ordered_pins, snapshot.paths[0].ordered_pins)
 
     def test_parser_rejects_missing_or_duplicate_header(self) -> None:
         path_only = _path_record(1, -0.1, "top/dst1/D")
 
         with self.assertRaisesRegex(VivadoTimingExportError, "Missing"):
-            parse_path_group_seed_pool_output(path_only)
+            parse_timing_truth_snapshot_output(path_only)
 
         duplicate = "\n".join(
             [
-                _seed_pool_header(queried=0, failing=0),
-                _seed_pool_header(queried=0, failing=0),
+                _snapshot_header(queried=0, failing=0, include_summary="false"),
+                _snapshot_header(queried=0, failing=0, include_summary="false"),
             ]
         )
         with self.assertRaisesRegex(VivadoTimingExportError, "Duplicate"):
-            parse_path_group_seed_pool_output(duplicate)
+            parse_timing_truth_snapshot_output(duplicate)
 
-    def test_parser_rejects_count_mismatch(self) -> None:
-        output = _seed_pool_output(queried=3)
-
+    def test_parser_rejects_count_mismatch_and_non_failing_seed(self) -> None:
         with self.assertRaisesRegex(VivadoTimingExportError, "count mismatch"):
-            parse_path_group_seed_pool_output(output)
+            parse_timing_truth_snapshot_output(_snapshot_output(queried=3, failing=3))
 
-    def test_parser_rejects_non_failing_vivado_filtered_seed_path(self) -> None:
-        output = _seed_pool_output(
+        output = _snapshot_output(
             path_lines=(
                 _path_record(1, -0.2, "top/dst1/D"),
                 _path_record(2, 0.01, "top/dst2/D"),
             )
         )
-
         with self.assertRaisesRegex(VivadoTimingExportError, "non-failing"):
-            parse_path_group_seed_pool_output(output)
+            parse_timing_truth_snapshot_output(output)
 
-    def test_parser_applies_documented_python_slack_filter(self) -> None:
-        output = _seed_pool_output(
-            path_lines=(
-                _path_record(1, -0.2, "top/dst1/D"),
-                _path_record(2, 0.01, "top/dst2/D"),
-            ),
-            slack_lesser_than="",
-            slack_filter_applied_in="python",
-            queried=2,
-            failing=1,
-            filtered=1,
-        )
-
-        export = parse_path_group_seed_pool_output(output)
-
-        self.assertEqual(export.queried_path_count, 2)
-        self.assertEqual(export.failing_path_count, 1)
-        self.assertEqual(export.filtered_non_failing_path_count, 1)
-        self.assertEqual(len(export.paths), 1)
-        self.assertEqual(export.paths[0].slack_ns, -0.2)
-
-    def test_parser_rejects_missing_ordered_pins(self) -> None:
-        malformed_path = _path_record(1, -0.2, "top/dst1/D").replace(
-            " ordered_pins=top/src_reg/C|top/dst1/D",
-            "",
-        )
-        output = _seed_pool_output(path_lines=(malformed_path,), queried=1, failing=1)
-
-        with self.assertRaisesRegex(VivadoTimingExportError, "ordered_pins"):
-            parse_path_group_seed_pool_output(output)
-
-    def test_parser_rejects_missing_or_invalid_query_metadata(self) -> None:
-        replacements = (
-            (" unique_pins=true", " unique_pins=false", "unique_pins"),
-            (" sort_by=slack", " sort_by=group", "sort_by"),
+    def test_parser_rejects_requested_missing_summary(self) -> None:
+        output = "\n".join(
             (
-                " no_report_unconstrained=true",
-                " no_report_unconstrained=false",
-                "no_report_unconstrained",
-            ),
-            (" slack_filter_applied_in=vivado", "", "slack_filter_applied_in"),
+                _snapshot_header(queried=1, failing=1, include_summary="true"),
+                _path_record(1, -0.2, "top/dst1/D"),
+            )
         )
-        for old, new, expected in replacements:
-            with self.subTest(expected=expected):
-                output = _seed_pool_output().replace(old, new)
-                with self.assertRaisesRegex(VivadoTimingExportError, expected):
-                    parse_path_group_seed_pool_output(output)
+        with self.assertRaisesRegex(VivadoTimingExportError, "summary"):
+            parse_timing_truth_snapshot_output(output)
 
     def test_export_function_rejects_invalid_limits_before_running_tcl(self) -> None:
         session = _FailIfRunTclSession()
@@ -144,7 +89,7 @@ class VivadoTimingSeedPoolTests(unittest.TestCase):
             VivadoTimingExportError,
             "path_group_seed_pool_size requested value",
         ):
-            export_path_group_seed_pool(
+            export_timing_truth_snapshot(
                 session,
                 "clk_fpl26contest",
                 seed_pool_size=feature_extraction_limit_hard_max(
@@ -156,7 +101,7 @@ class VivadoTimingSeedPoolTests(unittest.TestCase):
             VivadoTimingExportError,
             "path_group_seed_pool_nworst requested value",
         ):
-            export_path_group_seed_pool(
+            export_timing_truth_snapshot(
                 session,
                 "clk_fpl26contest",
                 seed_pool_nworst=feature_extraction_limit_hard_max(
@@ -165,18 +110,19 @@ class VivadoTimingSeedPoolTests(unittest.TestCase):
                 + 1,
             )
         with self.assertRaisesRegex(VivadoTimingExportError, "must be positive"):
-            export_path_group_seed_pool(session, "clk_fpl26contest", seed_pool_size=0)
+            export_timing_truth_snapshot(session, "clk_fpl26contest", seed_pool_size=0)
 
-    def test_tcl_seed_pool_proc_uses_read_only_failing_query_shape(self) -> None:
-        body = _seed_pool_proc_body()
+    def test_tcl_timing_truth_proc_uses_read_only_failing_query_shape(self) -> None:
+        body = _timing_truth_proc_body()
 
-        self.assertIn("proc fpl26_export_path_group_seed_pool", body)
+        self.assertIn("proc fpl26_export_timing_truth_snapshot", body)
         self.assertIn("-unique_pins", body)
         self.assertIn("-sort_by slack", body)
         self.assertIn("-slack_lesser_than 0.0", body)
         self.assertIn("-no_report_unconstrained", body)
-        self.assertIn("FPL26_PATH_GROUP_SEED_POOL_EXPORT", body)
-        self.assertNotIn("set_false_path", body)
+        self.assertIn("FPL26_TIMING_TRUTH_SNAPSHOT", body)
+        self.assertNotIn("list_property $path", body)
+        self.assertNotIn("get_nets -segments", body)
         self.assertNotIn("group_path", body)
         self.assertNotIn("report_timing -group", body)
 
@@ -188,14 +134,11 @@ class _FailIfRunTclSession:
         raise AssertionError("run_tcl should not be called for invalid limits")
 
 
-def _seed_pool_output(
+def _snapshot_output(
     *,
     path_lines: tuple[str, ...] | None = None,
     queried: int = 2,
     failing: int = 2,
-    filtered: int = 0,
-    slack_lesser_than: str = "0.0",
-    slack_filter_applied_in: str = "vivado",
 ) -> str:
     if path_lines is None:
         path_lines = (
@@ -204,61 +147,63 @@ def _seed_pool_output(
         )
     return "\n".join(
         (
-            _seed_pool_header(
-                queried=queried,
-                failing=failing,
-                filtered=filtered,
-                slack_lesser_than=slack_lesser_than,
-                slack_filter_applied_in=slack_filter_applied_in,
-            ),
+            _snapshot_header(queried=queried, failing=failing),
             *path_lines,
+            _summary_record(),
         )
     )
 
 
-def _seed_pool_header(
+def _snapshot_header(
     *,
     queried: int,
     failing: int,
-    filtered: int = 0,
-    slack_lesser_than: str = "0.0",
-    slack_filter_applied_in: str = "vivado",
+    include_summary: str = "true",
 ) -> str:
     return (
-        "FPL26_PATH_GROUP_SEED_POOL_EXPORT "
+        "FPL26_TIMING_TRUTH_SNAPSHOT "
         "schema_version=1 status=ok target_clock=clk_fpl26contest "
         "source=Vivado%20get_timing_paths mode=path_group_seed_pool "
         "setup=true max_paths_requested=500 nworst_requested=500 "
-        "unique_pins=true sort_by=slack "
-        f"slack_lesser_than={slack_lesser_than} "
-        f"slack_filter_applied_in={slack_filter_applied_in} "
-        "no_report_unconstrained=true "
+        "unique_pins=true sort_by=slack slack_lesser_than=0.0 "
+        "slack_filter_applied_in=vivado no_report_unconstrained=true "
         "timing_path_max_ordered_pins=8 "
-        f"queried_path_count={queried} "
-        f"failing_path_count={failing} "
-        f"filtered_non_failing_path_count={filtered}"
+        f"queried_path_count={queried} failing_path_count={failing} "
+        "filtered_non_failing_path_count=0 clock_period_ns=1.570000 "
+        f"include_timing_summary={include_summary}"
+    )
+
+
+def _summary_record() -> str:
+    return (
+        "FPL26_TIMING_TRUTH_SUMMARY "
+        "schema_version=1 status=ok source=Vivado%20report_timing_summary "
+        "target_clock=clk_fpl26contest clock_period_ns=1.570000 "
+        "setup_wns_ns=-0.200000 setup_tns_ns=-2.000000 "
+        "setup_num_failing_endpoints=2 hold_whs_ns=0.010000 "
+        "hold_ths_ns=0.000000 hold_num_failing_endpoints=0"
     )
 
 
 def _path_record(rank: int, slack: float, endpoint: str) -> str:
     return (
         "FPL26_FEATURE_TIMING_PATH "
-        f"schema_version=1 path_rank={rank} slack_ns={slack:.6f} "
-        "requirement_ns=4.000000 datapath_delay_ns=2.000000 "
-        "net_delay_ns=1.000000 logic_delay_ns=1.000000 "
-        "net_delay_percent=50.000000 logic_delay_percent=50.000000 "
-        "logic_levels=3 original_vivado_clock_group=clk_fpl26contest "
+        f"schema_version=1 path_rank={rank} path_id=seed_{rank} "
+        f"slack_ns={slack:.6f} requirement_ns=4.000000 "
+        "datapath_delay_ns=2.000000 net_delay_ns=1.000000 "
+        "logic_delay_ns=1.000000 net_delay_percent=50.000000 "
+        "logic_delay_percent=50.000000 logic_levels=3 "
+        "original_vivado_clock_group=clk_fpl26contest "
         "timing_startpoint_pin=top/src_reg/C "
-        f"timing_endpoint_pin={endpoint} "
-        f"ordered_pins=top/src_reg/C|{endpoint}"
+        f"timing_endpoint_pin={endpoint} ordered_pins=top/src_reg/C|{endpoint}"
     )
 
 
-def _seed_pool_proc_body() -> str:
+def _timing_truth_proc_body() -> str:
     root = Path(__file__).resolve().parents[2]
     helper = root / "tcl" / "feature_extraction.tcl"
     text = helper.read_text(encoding="utf-8")
-    start = text.index("proc fpl26_export_path_group_seed_pool")
+    start = text.index("proc fpl26_export_timing_truth_snapshot")
     end = text.index("\nproc ", start + 1)
     return text[start:end]
 

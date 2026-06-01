@@ -403,7 +403,6 @@ class FeatureViewModuleTests(unittest.TestCase):
                 "shared_seed_endpoint_count": 1,
                 "shared_emit_through_object_count": 1,
                 "shared_match_anchor_resource_count": 1,
-                "shared_vivado_congestion_area_count": 2,
                 "shared_net_count": 3,
             },
         )
@@ -467,7 +466,6 @@ class FeatureViewModuleTests(unittest.TestCase):
             "geometry": {},
             "fanout": {"max_fanout": 0},
             "congestion_and_pressure_overlap": {},
-            "blockers": {},
         }
         expected_context = {"relationships_from_criticality_rank_1": []}
 
@@ -543,9 +541,7 @@ def _two_group_snapshot_with_relationship() -> dict:
                         "reference_fraction_route_pips_shared": 0.25,
                         "other_fraction_route_pips_shared": 0.5,
                     },
-                    "shared_physical_regions": {
-                        "vivado_congestion_area_ids": ["area_0", "area_1"],
-                    },
+                    "shared_physical_regions": {},
                 }
             ],
         },

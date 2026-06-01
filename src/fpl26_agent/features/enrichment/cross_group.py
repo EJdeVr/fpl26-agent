@@ -30,7 +30,6 @@ _RELATIONSHIP_REASON_ORDER = (
     "shared_net",
     "shared_route_pips",
     "shared_route_tiles",
-    "shared_vivado_congestion_area",
 )
 
 
@@ -75,7 +74,6 @@ class _GroupEvidence:
     net_names: frozenset[str]
     route_pip_keys: frozenset[str]
     route_tile_keys: frozenset[str]
-    vivado_congestion_area_ids: frozenset[str]
     worst_slack_ns: float
     tns_ns: float
     diagnostics: tuple[str, ...]
@@ -144,10 +142,6 @@ def build_cross_group_context(
         )
 
     enrichment_by_group_id = _enrichment_groups_by_id(rapidwright_enrichment, group_ids)
-    vivado_area_ids = _global_vivado_congestion_area_ids(
-        global_context=global_context,
-        rapidwright_enrichment=rapidwright_enrichment,
-    )
     evidence_by_group_id: dict[str, _GroupEvidence] = {}
     diagnostics_groups: list[dict[str, Any]] = []
     for group in groups:
@@ -155,7 +149,6 @@ def build_cross_group_context(
         evidence = _group_evidence(
             group=group,
             enrichment_group=enrichment_by_group_id[group_id],
-            vivado_area_ids=vivado_area_ids,
         )
         evidence_by_group_id[group_id] = evidence
         diagnostics_groups.append(_group_diagnostics(evidence))
@@ -225,9 +218,6 @@ def _build_relationship(
     shared_nets = shared_nets_all[: config.max_shared_nets]
     shared_pip_count = len(reference.route_pip_keys & other.route_pip_keys)
     shared_tile_count = len(reference.route_tile_keys & other.route_tile_keys)
-    shared_vivado_areas = sorted(
-        reference.vivado_congestion_area_ids & other.vivado_congestion_area_ids
-    )
     route_overlap = {
         "shared_route_pip_count": shared_pip_count,
         "shared_route_tile_count": shared_tile_count,
@@ -240,9 +230,7 @@ def _build_relationship(
             len(other.route_pip_keys),
         ),
     }
-    shared_regions = {
-        "vivado_congestion_area_ids": shared_vivado_areas,
-    }
+    shared_regions: dict[str, Any] = {}
     relationship = {
         "other_candidate_group_id": other.candidate_group_id,
         "relationship_reasons": _relationship_reasons(
@@ -253,7 +241,6 @@ def _build_relationship(
             shared_match_anchor_resources=shared_match_anchors,
             shared_nets=shared_nets_all,
             route_overlap=route_overlap,
-            shared_physical_regions=shared_regions,
         ),
         "timing_comparison": {
             "reference_worst_slack_ns": reference.worst_slack_ns,
@@ -296,7 +283,6 @@ def _group_evidence(
     *,
     group: Mapping[str, Any],
     enrichment_group: Mapping[str, Any],
-    vivado_area_ids: frozenset[str],
 ) -> _GroupEvidence:
     group_id = _non_empty_string(group.get("candidate_group_id"), "candidate_group_id")
     diagnostics: list[str] = []
@@ -313,10 +299,6 @@ def _group_evidence(
         enrichment_group,
     )
     diagnostics.extend(route_diagnostics)
-    vivado_region_ids = _group_region_ids(
-        group,
-        vivado_area_ids=vivado_area_ids,
-    )
     timing = group.get("timing")
     if not isinstance(timing, Mapping):
         raise CrossGroupContextError(f"{group_id}.timing must be an object")
@@ -330,7 +312,6 @@ def _group_evidence(
         net_names=frozenset(net_names),
         route_pip_keys=frozenset(route_pip_keys),
         route_tile_keys=frozenset(route_tile_keys),
-        vivado_congestion_area_ids=frozenset(vivado_region_ids),
         worst_slack_ns=_finite_number(
             timing.get("worst_slack_ns"),
             f"{group_id}.timing.worst_slack_ns",
@@ -508,48 +489,6 @@ def _group_route_resource_keys(
     return pip_keys, tile_keys, diagnostics
 
 
-def _group_region_ids(
-    group: Mapping[str, Any],
-    *,
-    vivado_area_ids: frozenset[str],
-) -> set[str]:
-    group_id = _non_empty_string(group.get("candidate_group_id"), "candidate_group_id")
-    overlap = group.get("congestion_and_pressure_overlap")
-    if not isinstance(overlap, Mapping):
-        raise CrossGroupContextError(
-            f"{group_id}.congestion_and_pressure_overlap must be an object"
-        )
-
-    vivado_ids: set[str] = set()
-    vivado = overlap.get("vivado")
-    if not isinstance(vivado, Mapping):
-        raise CrossGroupContextError(
-            f"{group_id}.congestion_and_pressure_overlap.vivado must be an object"
-        )
-    vivado_collected = vivado.get("collected")
-    if not isinstance(vivado_collected, bool):
-        raise CrossGroupContextError(
-            f"{group_id}.congestion_and_pressure_overlap.vivado.collected "
-            "must be boolean"
-        )
-    vivado_areas = _object_list(
-        vivado.get("areas"),
-        f"{group_id}.congestion_and_pressure_overlap.vivado.areas",
-    )
-    for index, area in enumerate(vivado_areas):
-        area_id = _non_empty_string(
-            area.get("area_id"),
-            f"{group_id}.congestion_and_pressure_overlap.vivado.areas[{index}].area_id",
-        )
-        if not vivado_collected or area_id not in vivado_area_ids:
-            raise CrossGroupContextError(
-                f"{group_id} has dangling Vivado congestion area id {area_id!r}"
-            )
-        vivado_ids.add(area_id)
-
-    return vivado_ids
-
-
 def _relationship_reasons(
     *,
     shared_seed_paths: Sequence[str],
@@ -559,7 +498,6 @@ def _relationship_reasons(
     shared_match_anchor_resources: Sequence[str],
     shared_nets: Sequence[str],
     route_overlap: Mapping[str, Any],
-    shared_physical_regions: Mapping[str, Any],
 ) -> list[str]:
     present = {
         "shared_seed_path": bool(shared_seed_paths),
@@ -570,9 +508,6 @@ def _relationship_reasons(
         "shared_net": bool(shared_nets),
         "shared_route_pips": route_overlap.get("shared_route_pip_count", 0) > 0,
         "shared_route_tiles": route_overlap.get("shared_route_tile_count", 0) > 0,
-        "shared_vivado_congestion_area": bool(
-            shared_physical_regions.get("vivado_congestion_area_ids")
-        ),
     }
     return [reason for reason in _RELATIONSHIP_REASON_ORDER if present[reason]]
 
@@ -687,7 +622,6 @@ def _validate_relationship_reasons(
         shared_match_anchor_resources=[str(item) for item in shared_match_anchors],
         shared_nets=[str(item) for item in shared_nets],
         route_overlap=route_overlap,
-        shared_physical_regions=shared_regions,
     )
     if list(reasons) != expected:
         raise CrossGroupContextError(
@@ -783,47 +717,8 @@ def _group_diagnostics(evidence: _GroupEvidence) -> dict[str, Any]:
         "net_count": len(evidence.net_names),
         "route_pip_key_count": len(evidence.route_pip_keys),
         "route_tile_key_count": len(evidence.route_tile_keys),
-        "vivado_congestion_area_count": len(evidence.vivado_congestion_area_ids),
         "diagnostics": list(evidence.diagnostics),
     }
-
-
-def _global_vivado_congestion_area_ids(
-    *,
-    global_context: Mapping[str, Any] | None,
-    rapidwright_enrichment: Mapping[str, Any],
-) -> frozenset[str]:
-    summary = _summary_mapping(
-        global_context,
-        rapidwright_enrichment,
-        "vivado_congestion_summary",
-    )
-    if not summary:
-        return frozenset()
-    collected = summary.get("collected")
-    if collected is False:
-        return frozenset()
-    if collected is not True:
-        raise CrossGroupContextError("vivado_congestion_summary.collected must be boolean")
-    return frozenset(
-        _non_empty_string(area.get("area_id"), "vivado_congestion_summary.areas[].area_id")
-        for area in _object_list(summary.get("areas"), "vivado_congestion_summary.areas")
-    )
-
-
-def _summary_mapping(
-    global_context: Mapping[str, Any] | None,
-    rapidwright_enrichment: Mapping[str, Any],
-    field: str,
-) -> Mapping[str, Any]:
-    if isinstance(global_context, Mapping):
-        summary = global_context.get(field)
-        if isinstance(summary, Mapping):
-            return summary
-    summary = rapidwright_enrichment.get(field)
-    if isinstance(summary, Mapping):
-        return summary
-    return {}
 
 
 def _enrichment_groups_by_id(

@@ -29,7 +29,7 @@ class FeatureCoreTypesTests(unittest.TestCase):
 
         bundle = DesignEvidenceBundle.from_extraction_result(result)
 
-        for field_name in _LEGACY_RESULT_FIELDS:
+        for field_name in _RESULT_FIELDS:
             self.assertIs(getattr(bundle, field_name), getattr(result, field_name))
 
     def test_design_state_uses_lifecycle_generation_and_feature_identity(self) -> None:
@@ -162,10 +162,10 @@ class FeatureCoreTypesTests(unittest.TestCase):
         self.assertEqual(payload["dependency_fingerprints"], ["b" * 64])
 
 
-_LEGACY_RESULT_FIELDS = (
+_RESULT_FIELDS = (
     "feature_snapshot",
     "artifacts",
-    "vivado_critical_path_export",
+    "timing_truth_snapshot",
     "path_group_seed_pool_export",
     "path_group_branch_extraction_report",
     "path_group_anchor_resolution",
@@ -176,7 +176,6 @@ _LEGACY_RESULT_FIELDS = (
     "path_group_predicate_mapping_payload",
     "rapidwright_mapping_report",
     "rapidwright_enrichment_report",
-    "vivado_blocker_report",
     "cross_group_context_diagnostics",
     "derived_evidence_flags_diagnostics",
     "operation_log",
@@ -187,7 +186,7 @@ def _legacy_result() -> SimpleNamespace:
     return SimpleNamespace(
         **{
             field_name: ({"field": field_name} if field_name != "operation_log" else ())
-            for field_name in _LEGACY_RESULT_FIELDS
+            for field_name in _RESULT_FIELDS
         }
     )
 

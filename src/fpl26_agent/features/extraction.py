@@ -5,7 +5,6 @@ from contextlib import contextmanager
 from copy import deepcopy
 from dataclasses import dataclass, field
 import math
-from pathlib import Path
 import time
 import traceback
 from typing import Any
@@ -56,7 +55,6 @@ from fpl26_agent.features.path_groups.generated_tcl import (
     cheap_resolve_generated_path_groups,
     render_generated_path_groups_tcl,
 )
-from fpl26_agent.features.path_groups.seed_pool import export_failing_seed_pool
 from fpl26_agent.features.rapidwright_mapping import (
     PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_SCHEMA,
     RAPIDWRIGHT_ENRICHMENT_SCHEMA,
@@ -84,15 +82,6 @@ from fpl26_agent.features.rapidwright_mapping import (
     build_path_group_predicate_mapping_payload,
     validate_path_group_predicate_enrichment_report,
 )
-from fpl26_agent.features.vivado_blockers import (
-    apply_vivado_blockers_to_snapshot,
-    attach_vivado_blockers_to_enrichment,
-    collect_candidate_group_blockers,
-)
-from fpl26_agent.features.vivado_congestion import (
-    VIVADO_CONGESTION_MAX_AREAS_DEFAULT,
-    collect_vivado_congestion,
-)
 from fpl26_agent.features.vivado_path_groups import (
     GENERATED_PATH_GROUP_RESOLUTION_SCHEMA,
     GENERATED_PATH_GROUP_TCL_SCHEMA,
@@ -104,13 +93,10 @@ from fpl26_agent.features.vivado_timing import (
     PATH_GROUP_SEED_POOL_MODE,
     PATH_GROUP_SEED_POOL_NWORST_DEFAULT,
     PATH_GROUP_SEED_POOL_SIZE_DEFAULT,
-    TIMING_PATH_BRANCH_PAIR_SCAN_LIMIT_DEFAULT,
-    TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT,
-    TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT,
     TIMING_PATH_MAX_ORDERED_PINS_DEFAULT,
-    TIMING_PATH_SEGMENT_FALLBACK_LIMIT_DEFAULT,
-    VivadoCriticalPathExport,
     VivadoPathGroupSeedPoolExport,
+    VivadoTimingTruthSnapshot,
+    export_timing_truth_snapshot,
 )
 from fpl26_agent.types import CheckpointIdentity
 
@@ -118,7 +104,6 @@ from fpl26_agent.types import CheckpointIdentity
 FEATURE_EVIDENCE_SNAPSHOT_SCHEMA_VERSION = "llm_physopt_feature_snapshot_v2"
 FEATURE_EVIDENCE_PRODUCER = "fpl26_agent.features.extraction"
 GLOBAL_FANOUT_TOP_NET_LIMIT_DEFAULT = 64
-OPTIMIZATION_BLOCKER_PBLOCK_SAMPLE_LIMIT_DEFAULT = 25
 
 
 class FeatureEvidenceExtractionError(RuntimeError):
@@ -133,10 +118,6 @@ class FeatureEvidenceExtractionConfig:
     path_group_seed_pool_size: int = PATH_GROUP_SEED_POOL_SIZE_DEFAULT
     path_group_seed_pool_nworst: int = PATH_GROUP_SEED_POOL_NWORST_DEFAULT
     timing_path_max_ordered_pins: int = TIMING_PATH_MAX_ORDERED_PINS_DEFAULT
-    timing_path_max_ordered_cells: int = TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT
-    timing_path_max_branch_records: int = TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT
-    timing_path_branch_pair_scan_limit: int = TIMING_PATH_BRANCH_PAIR_SCAN_LIMIT_DEFAULT
-    timing_path_segment_fallback_limit: int = TIMING_PATH_SEGMENT_FALLBACK_LIMIT_DEFAULT
     rw_mapping_max_representative_paths_per_group: int = (
         RW_MAPPING_MAX_REPRESENTATIVE_PATHS_PER_GROUP_DEFAULT
     )
@@ -169,11 +150,7 @@ class FeatureEvidenceExtractionConfig:
     rw_max_route_pressure_regions: int = RW_MAX_ROUTE_PRESSURE_REGIONS_DEFAULT
     rw_max_overlap_regions_per_group: int = RW_MAX_OVERLAP_REGIONS_PER_GROUP_DEFAULT
     rw_clb_headroom_expansion_tiles: int = RW_CLB_HEADROOM_EXPANSION_TILES_DEFAULT
-    vivado_congestion_max_areas: int = VIVADO_CONGESTION_MAX_AREAS_DEFAULT
     cross_group: CrossGroupContextConfig = field(default_factory=CrossGroupContextConfig)
-    optimization_blocker_pblock_sample_limit: int = (
-        OPTIMIZATION_BLOCKER_PBLOCK_SAMPLE_LIMIT_DEFAULT
-    )
     runtime_critical_path_count: int | None = None
     high_fanout_min: int = 100
     evidence_flags: EvidenceFlagConfig = field(default_factory=EvidenceFlagConfig)
@@ -207,26 +184,6 @@ class FeatureEvidenceExtractionConfig:
         validate_feature_extraction_limit(
             self.timing_path_max_ordered_pins,
             "timing_path_max_ordered_pins",
-            exception_type=FeatureEvidenceExtractionError,
-        )
-        validate_feature_extraction_limit(
-            self.timing_path_max_ordered_cells,
-            "timing_path_max_ordered_cells",
-            exception_type=FeatureEvidenceExtractionError,
-        )
-        validate_feature_extraction_limit(
-            self.timing_path_max_branch_records,
-            "timing_path_max_branch_records",
-            exception_type=FeatureEvidenceExtractionError,
-        )
-        validate_feature_extraction_limit(
-            self.timing_path_branch_pair_scan_limit,
-            "timing_path_branch_pair_scan_limit",
-            exception_type=FeatureEvidenceExtractionError,
-        )
-        validate_feature_extraction_limit(
-            self.timing_path_segment_fallback_limit,
-            "timing_path_segment_fallback_limit",
             exception_type=FeatureEvidenceExtractionError,
         )
         validate_feature_extraction_limit(
@@ -330,11 +287,6 @@ class FeatureEvidenceExtractionConfig:
             exception_type=FeatureEvidenceExtractionError,
         )
         validate_feature_extraction_limit(
-            self.vivado_congestion_max_areas,
-            "vivado_congestion_max_areas",
-            exception_type=FeatureEvidenceExtractionError,
-        )
-        validate_feature_extraction_limit(
             self.cross_group.max_shared_nets,
             "cross_group_max_shared_nets",
             exception_type=FeatureEvidenceExtractionError,
@@ -342,11 +294,6 @@ class FeatureEvidenceExtractionConfig:
         validate_feature_extraction_limit(
             self.cross_group.max_diagnostic_net_samples,
             "cross_group_max_diagnostic_net_samples",
-            exception_type=FeatureEvidenceExtractionError,
-        )
-        validate_feature_extraction_limit(
-            self.optimization_blocker_pblock_sample_limit,
-            "optimization_blocker_pblock_sample_limit",
             exception_type=FeatureEvidenceExtractionError,
         )
         validate_feature_extraction_limit(
@@ -389,14 +336,6 @@ class FeatureEvidenceExtractionConfig:
             path_group_seed_pool_size=PATH_GROUP_SEED_POOL_SIZE_DEFAULT,
             path_group_seed_pool_nworst=PATH_GROUP_SEED_POOL_NWORST_DEFAULT,
             timing_path_max_ordered_pins=feature_extraction.timing_path_max_ordered_pins,
-            timing_path_max_ordered_cells=feature_extraction.timing_path_max_ordered_cells,
-            timing_path_max_branch_records=feature_extraction.timing_path_max_branch_records,
-            timing_path_branch_pair_scan_limit=(
-                feature_extraction.timing_path_branch_pair_scan_limit
-            ),
-            timing_path_segment_fallback_limit=(
-                feature_extraction.timing_path_segment_fallback_limit
-            ),
             rw_mapping_max_representative_paths_per_group=(
                 feature_extraction.rw_mapping_max_representative_paths_per_group
             ),
@@ -449,15 +388,11 @@ class FeatureEvidenceExtractionConfig:
             rw_clb_headroom_expansion_tiles=(
                 feature_extraction.rw_clb_headroom_expansion_tiles
             ),
-            vivado_congestion_max_areas=feature_extraction.vivado_congestion_max_areas,
             cross_group=CrossGroupContextConfig(
                 max_shared_nets=feature_extraction.cross_group_max_shared_nets,
                 max_diagnostic_net_samples=(
                     feature_extraction.cross_group_max_diagnostic_net_samples
                 ),
-            ),
-            optimization_blocker_pblock_sample_limit=(
-                feature_extraction.optimization_blocker_pblock_sample_limit
             ),
             runtime_critical_path_count=max_paths,
             high_fanout_min=feature_extraction.high_fanout_min,
@@ -484,10 +419,6 @@ class FeatureEvidenceExtractionConfig:
             },
             "timing_path_object_export": {
                 "max_ordered_pins": int(self.timing_path_max_ordered_pins),
-                "max_ordered_cells": int(self.timing_path_max_ordered_cells),
-                "max_branch_records": int(self.timing_path_max_branch_records),
-                "branch_pair_scan_limit": int(self.timing_path_branch_pair_scan_limit),
-                "segment_fallback_limit": int(self.timing_path_segment_fallback_limit),
             },
             "rapidwright_mapping_payload": {
                 "max_representative_paths_per_group": int(
@@ -551,15 +482,7 @@ class FeatureEvidenceExtractionConfig:
                     self.rw_clb_headroom_expansion_tiles
                 ),
             },
-            "vivado_congestion": {
-                "max_areas": int(self.vivado_congestion_max_areas),
-            },
             "cross_group": self.cross_group.to_dict(),
-            "optimization_blockers": {
-                "pblock_sample_limit": int(
-                    self.optimization_blocker_pblock_sample_limit
-                ),
-            },
             "runtime_critical_path_count": (
                 None
                 if self.runtime_critical_path_count is None
@@ -579,10 +502,6 @@ class FeatureEvidenceExtractionConfig:
                 "path_group_seed_pool_size": self.path_group_seed_pool_size,
                 "path_group_seed_pool_nworst": self.path_group_seed_pool_nworst,
                 "timing_path_max_ordered_pins": self.timing_path_max_ordered_pins,
-                "timing_path_max_ordered_cells": self.timing_path_max_ordered_cells,
-                "timing_path_max_branch_records": self.timing_path_max_branch_records,
-                "timing_path_branch_pair_scan_limit": self.timing_path_branch_pair_scan_limit,
-                "timing_path_segment_fallback_limit": self.timing_path_segment_fallback_limit,
                 "rw_mapping_max_representative_paths_per_group": (
                     self.rw_mapping_max_representative_paths_per_group
                 ),
@@ -626,13 +545,9 @@ class FeatureEvidenceExtractionConfig:
                 "rw_clb_headroom_expansion_tiles": (
                     self.rw_clb_headroom_expansion_tiles
                 ),
-                "vivado_congestion_max_areas": self.vivado_congestion_max_areas,
                 "cross_group_max_shared_nets": self.cross_group.max_shared_nets,
                 "cross_group_max_diagnostic_net_samples": (
                     self.cross_group.max_diagnostic_net_samples
-                ),
-                "optimization_blocker_pblock_sample_limit": (
-                    self.optimization_blocker_pblock_sample_limit
                 ),
                 "derived_evidence_flag_trigger_sample_limit": (
                     self.evidence_flags.diagnostic_trigger_sample_limit
@@ -665,7 +580,7 @@ class EvidenceFeatureSnapshot:
 class FeatureEvidenceExtractionResult:
     feature_snapshot: EvidenceFeatureSnapshot
     artifacts: Mapping[str, Any]
-    vivado_critical_path_export: VivadoCriticalPathExport
+    timing_truth_snapshot: VivadoTimingTruthSnapshot
     path_group_seed_pool_export: VivadoPathGroupSeedPoolExport
     path_group_branch_extraction_report: PathGroupBranchExtractionReport
     path_group_anchor_resolution: PathGroupBranchAnchorResolution
@@ -676,7 +591,6 @@ class FeatureEvidenceExtractionResult:
     path_group_predicate_mapping_payload: Mapping[str, Any]
     rapidwright_mapping_report: Mapping[str, Any]
     rapidwright_enrichment_report: Mapping[str, Any]
-    vivado_blocker_report: Mapping[str, Any]
     cross_group_context_diagnostics: Mapping[str, Any]
     derived_evidence_flags_diagnostics: Mapping[str, Any]
     operation_log: tuple[Mapping[str, Any], ...]
@@ -692,7 +606,6 @@ def extract_feature_evidence(
     rw_worker: Any,
     config: FeatureEvidenceExtractionConfig | Mapping[str, Any] | None = None,
     previous_attempts: Sequence[Mapping[str, Any]] = (),
-    vivado_congestion_report_path: Path | None = None,
     timeline: Any | None = None,
     diagnostics_policy: RunDiagnosticsPolicy | None = None,
 ) -> FeatureEvidenceExtractionResult:
@@ -716,21 +629,22 @@ def extract_feature_evidence(
         )
 
     with timed_operation(
-        "export_failing_seed_pool",
+        "export_timing_truth_snapshot",
         {
             "target_clock": target_clock,
             "seed_pool_size": extraction_config.path_group_seed_pool_size,
             "seed_pool_nworst": extraction_config.path_group_seed_pool_nworst,
         },
     ):
-        seed_pool_export = export_failing_seed_pool(
+        timing_truth_snapshot = export_timing_truth_snapshot(
             vivado_session,
             target_clock,
             seed_pool_size=extraction_config.path_group_seed_pool_size,
             seed_pool_nworst=extraction_config.path_group_seed_pool_nworst,
             timing_path_max_ordered_pins=extraction_config.timing_path_max_ordered_pins,
+            include_timing_summary=True,
         )
-        critical_path_export = _critical_path_export_from_seed_pool(seed_pool_export)
+        seed_pool_export = timing_truth_snapshot.to_seed_pool_export()
 
     with timed_operation(
         "extract_path_group_branches",
@@ -810,18 +724,12 @@ def extract_feature_evidence(
         {"target_clock": target_clock, "checkpoint_id": checkpoint_id},
     ):
         global_context_payload = build_global_context(
-            vivado_session,
             target_clock=target_clock,
             checkpoint_id=checkpoint_id,
-            vivado_path_export=critical_path_export,
+            timing_truth_snapshot=timing_truth_snapshot,
             previous_attempts=previous_attempts,
         )
         _attach_feature_extraction_limits(global_context_payload, extraction_config)
-        global_context_payload["vivado_congestion_summary"] = collect_vivado_congestion(
-            vivado_session,
-            raw_report_path=vivado_congestion_report_path,
-            max_areas=extraction_config.vivado_congestion_max_areas,
-        )
 
     with timed_operation(
         "enrich_candidate_path_groups",
@@ -834,7 +742,6 @@ def extract_feature_evidence(
             path_group_clustering=path_group_clustering,
             generated_tcl=generated_tcl,
             extraction_config=extraction_config,
-            global_context_payload=global_context_payload,
         )
         if path_group_clustering.generated_groups:
             response = rw_worker.enrich_path_group_predicates(
@@ -845,9 +752,6 @@ def extract_feature_evidence(
                 generated_tcl=generated_tcl,
                 mapping_only=False,
                 high_fanout_min=extraction_config.high_fanout_min,
-                vivado_congestion_summary=global_context_payload.get(
-                    "vivado_congestion_summary"
-                ),
                 rw_mapping_max_representative_paths_per_group=(
                     extraction_config.rw_mapping_max_representative_paths_per_group
                 ),
@@ -929,26 +833,6 @@ def extract_feature_evidence(
             predicate_mapping_payload=predicate_mapping_payload,
             rapidwright_enrichment_report=rapidwright_enrichment_report,
         )
-        vivado_blocker_report = _collect_and_apply_blockers(
-            vivado_session=vivado_session,
-            checkpoint_identity=checkpoint_identity,
-            candidate_snapshot=candidate_snapshot,
-            critical_path_export=critical_path_export,
-        )
-        _apply_candidate_group_blocker_summary(
-            global_context_payload,
-            vivado_blocker_report,
-            pblock_sample_limit=extraction_config.optimization_blocker_pblock_sample_limit,
-        )
-        rapidwright_enrichment_report = attach_vivado_blockers_to_enrichment(
-            rapidwright_enrichment_report,
-            vivado_blocker_report,
-        )
-        candidate_snapshot = apply_vivado_blockers_to_snapshot(
-            candidate_snapshot,
-            vivado_blocker_report,
-        )
-
     with timed_operation(
         "build_cross_group_context",
         {"candidate_group_count": _candidate_group_count(candidate_snapshot)},
@@ -992,6 +876,7 @@ def extract_feature_evidence(
     with timed_operation("build_artifact_payloads"):
         artifacts = build_production_feature_artifacts(
             feature_snapshot=feature_snapshot,
+            timing_truth_snapshot=timing_truth_snapshot,
             seed_pool_export=seed_pool_export,
             branch_extraction_report=branch_extraction_report,
             anchor_resolution=anchor_resolution,
@@ -1011,7 +896,7 @@ def extract_feature_evidence(
     return FeatureEvidenceExtractionResult(
         feature_snapshot=feature_snapshot,
         artifacts=artifacts,
-        vivado_critical_path_export=critical_path_export,
+        timing_truth_snapshot=timing_truth_snapshot,
         path_group_seed_pool_export=seed_pool_export,
         path_group_branch_extraction_report=branch_extraction_report,
         path_group_anchor_resolution=anchor_resolution,
@@ -1022,28 +907,9 @@ def extract_feature_evidence(
         path_group_predicate_mapping_payload=predicate_mapping_payload,
         rapidwright_mapping_report=rapidwright_mapping_report,
         rapidwright_enrichment_report=rapidwright_enrichment_report,
-        vivado_blocker_report=vivado_blocker_report,
         cross_group_context_diagnostics=cross_group_context_diagnostics,
         derived_evidence_flags_diagnostics=derived_evidence_flags_diagnostics,
         operation_log=tuple(operations),
-    )
-
-
-def _critical_path_export_from_seed_pool(
-    seed_pool_export: VivadoPathGroupSeedPoolExport,
-) -> VivadoCriticalPathExport:
-    return VivadoCriticalPathExport(
-        target_clock=seed_pool_export.target_clock,
-        query_mode=seed_pool_export.query_mode,
-        setup=seed_pool_export.setup,
-        max_paths_requested=seed_pool_export.max_paths_requested,
-        nworst_requested=seed_pool_export.nworst_requested,
-        timing_path_max_ordered_pins=seed_pool_export.timing_path_max_ordered_pins,
-        timing_path_max_ordered_cells=TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT,
-        timing_path_max_branch_records=TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT,
-        timing_path_branch_pair_scan_limit=TIMING_PATH_BRANCH_PAIR_SCAN_LIMIT_DEFAULT,
-        timing_path_segment_fallback_limit=TIMING_PATH_SEGMENT_FALLBACK_LIMIT_DEFAULT,
-        paths=seed_pool_export.paths,
     )
 
 
@@ -1055,7 +921,6 @@ def _build_predicate_mapping_payload(
     path_group_clustering: PathGroupBranchClustering,
     generated_tcl: GeneratedPathGroupTclExport,
     extraction_config: FeatureEvidenceExtractionConfig,
-    global_context_payload: Mapping[str, Any],
 ) -> dict[str, Any]:
     return build_path_group_predicate_mapping_payload(
         checkpoint=checkpoint_identity,
@@ -1065,9 +930,6 @@ def _build_predicate_mapping_payload(
         generated_tcl=generated_tcl,
         mapping_only=False,
         high_fanout_min=extraction_config.high_fanout_min,
-        vivado_congestion_summary=global_context_payload.get(
-            "vivado_congestion_summary"
-        ),
         rw_mapping_max_representative_paths_per_group=(
             extraction_config.rw_mapping_max_representative_paths_per_group
         ),
@@ -1274,7 +1136,6 @@ def _build_production_candidate_snapshot(
                     _empty_congestion_and_pressure_overlap(),
                 )
             ),
-            "blockers": {},
         }
         emit_through = group_payload.get("emit_through")
         if isinstance(emit_through, Mapping):
@@ -1754,36 +1615,7 @@ def _empty_fanout() -> dict[str, Any]:
 
 
 def _empty_congestion_and_pressure_overlap() -> dict[str, Any]:
-    return {
-        "vivado": {"areas": []},
-    }
-
-
-def _collect_and_apply_blockers(
-    *,
-    vivado_session: Any,
-    checkpoint_identity: CheckpointIdentity | Mapping[str, Any],
-    candidate_snapshot: Mapping[str, Any],
-    critical_path_export: VivadoCriticalPathExport,
-) -> dict[str, Any]:
-    if _candidate_group_count(candidate_snapshot) == 0:
-        return {
-            "schema_version": "vivado_candidate_group_blockers_v1",
-            "source": "Vivado properties + RapidWright object metadata",
-            "candidate_group_count": 0,
-            "candidate_groups": [],
-            "summary": {
-                "groups_with_diagnostics": 0,
-                "total_diagnostics": 0,
-                "pblock_overlap_collection": "not_collected",
-            },
-        }
-    return collect_candidate_group_blockers(
-        vivado_session,
-        checkpoint=checkpoint_identity,
-        candidate_path_group_snapshot=candidate_snapshot,
-        vivado_path_export=critical_path_export,
-    )
+    return {}
 
 
 def _apply_rapidwright_global_context_summaries(
@@ -1890,74 +1722,6 @@ def _apply_rapidwright_global_context_summaries(
         "top_high_fanout_nets": top_hot_nets,
     }
 
-    physical_pressure = dict(global_context_payload.get("physical_pressure", {}))
-    placement = dict(physical_pressure.get("placement", {}))
-    placement["candidate_group_geometry"] = {
-        "source": "RapidWright resolved emitted candidate-group objects",
-        "scope": "emitted_candidate_path_groups",
-        "candidate_group_count": len(groups),
-        "groups_with_complete_endpoint_geometry": _int_for_sort(
-            summary.get("groups_with_complete_endpoint_geometry")
-        ),
-        "groups_with_geometry_diagnostics": _int_for_sort(
-            summary.get("groups_with_geometry_diagnostics")
-        ),
-    }
-    physical_pressure["placement"] = placement
-    global_context_payload["physical_pressure"] = physical_pressure
-
-
-def _apply_candidate_group_blocker_summary(
-    global_context_payload: dict[str, Any],
-    blocker_report: Mapping[str, Any],
-    *,
-    pblock_sample_limit: int = OPTIMIZATION_BLOCKER_PBLOCK_SAMPLE_LIMIT_DEFAULT,
-) -> None:
-    _positive_int(pblock_sample_limit, "optimization_blocker_pblock_sample_limit")
-    groups = blocker_report.get("candidate_groups", [])
-    if not isinstance(groups, Sequence) or isinstance(groups, (str, bytes, bytearray)):
-        groups = []
-    totals = {
-        "dont_touch_cells": 0,
-        "mark_debug_nets": 0,
-        "lock_pins_luts": 0,
-        "loc_fixed_cells": 0,
-        "bel_fixed_cells": 0,
-    }
-    pblocks: set[str] = set()
-    for group in groups:
-        if not isinstance(group, Mapping):
-            continue
-        blockers = group.get("blockers")
-        if not isinstance(blockers, Mapping):
-            continue
-        for key in totals:
-            totals[key] += _int_for_sort(blockers.get(key))
-        for pblock in blockers.get("pblocks_overlapped", []):
-            if isinstance(pblock, str) and pblock:
-                pblocks.add(pblock)
-    global_context_payload["optimization_blockers"] = {
-        "source": "Vivado properties + RapidWright object metadata",
-        "scope": "emitted_candidate_path_groups",
-        "computed": True,
-        "definition": (
-            "Bounded blocker summary over emitted candidate path groups; "
-            "target-clock-wide blocker membership is not inferred."
-        ),
-        "candidate_group_count": len(groups),
-        "dont_touch_cells_in_candidate_groups": totals["dont_touch_cells"],
-        "mark_debug_nets_in_candidate_groups": totals["mark_debug_nets"],
-        "lock_pins_luts_in_candidate_groups": totals["lock_pins_luts"],
-        "loc_fixed_cells_in_candidate_groups": totals["loc_fixed_cells"],
-        "bel_fixed_cells_in_candidate_groups": totals["bel_fixed_cells"],
-        "pblock_sample_limit": pblock_sample_limit,
-        "pblocks_overlapped_by_candidate_groups": sorted(pblocks)[:pblock_sample_limit],
-        "pblocks_omitted_by_sample_limit_count": max(
-            0,
-            len(pblocks) - pblock_sample_limit,
-        ),
-    }
-
 
 def _attach_feature_extraction_limits(
     global_context_payload: dict[str, Any],
@@ -2038,54 +1802,6 @@ def _coerce_config(
                 ),
             ),
             "timing_path_max_ordered_pins",
-        ),
-        timing_path_max_ordered_cells=_limit_config_value(
-            _nested_config_value(
-                config,
-                "timing_path_object_export",
-                "max_ordered_cells",
-                config.get(
-                    "timing_path_max_ordered_cells",
-                    TIMING_PATH_MAX_ORDERED_CELLS_DEFAULT,
-                ),
-            ),
-            "timing_path_max_ordered_cells",
-        ),
-        timing_path_max_branch_records=_limit_config_value(
-            _nested_config_value(
-                config,
-                "timing_path_object_export",
-                "max_branch_records",
-                config.get(
-                    "timing_path_max_branch_records",
-                    TIMING_PATH_MAX_BRANCH_RECORDS_DEFAULT,
-                ),
-            ),
-            "timing_path_max_branch_records",
-        ),
-        timing_path_branch_pair_scan_limit=_limit_config_value(
-            _nested_config_value(
-                config,
-                "timing_path_object_export",
-                "branch_pair_scan_limit",
-                config.get(
-                    "timing_path_branch_pair_scan_limit",
-                    TIMING_PATH_BRANCH_PAIR_SCAN_LIMIT_DEFAULT,
-                ),
-            ),
-            "timing_path_branch_pair_scan_limit",
-        ),
-        timing_path_segment_fallback_limit=_limit_config_value(
-            _nested_config_value(
-                config,
-                "timing_path_object_export",
-                "segment_fallback_limit",
-                config.get(
-                    "timing_path_segment_fallback_limit",
-                    TIMING_PATH_SEGMENT_FALLBACK_LIMIT_DEFAULT,
-                ),
-            ),
-            "timing_path_segment_fallback_limit",
         ),
         rw_mapping_max_representative_paths_per_group=_limit_config_value(
             _nested_config_value(
@@ -2324,18 +2040,6 @@ def _coerce_config(
             ),
             "rw_clb_headroom_expansion_tiles",
         ),
-        vivado_congestion_max_areas=_limit_config_value(
-            _nested_config_value(
-                config,
-                "vivado_congestion",
-                "max_areas",
-                config.get(
-                    "vivado_congestion_max_areas",
-                    VIVADO_CONGESTION_MAX_AREAS_DEFAULT,
-                ),
-            ),
-            "vivado_congestion_max_areas",
-        ),
         cross_group=CrossGroupContextConfig(
             max_shared_nets=_limit_config_value(
                 _nested_config_value(
@@ -2361,18 +2065,6 @@ def _coerce_config(
                 ),
                 "cross_group_max_diagnostic_net_samples",
             ),
-        ),
-        optimization_blocker_pblock_sample_limit=_limit_config_value(
-            _nested_config_value(
-                config,
-                "optimization_blockers",
-                "pblock_sample_limit",
-                config.get(
-                    "optimization_blocker_pblock_sample_limit",
-                    OPTIMIZATION_BLOCKER_PBLOCK_SAMPLE_LIMIT_DEFAULT,
-                ),
-            ),
-            "optimization_blocker_pblock_sample_limit",
         ),
         runtime_critical_path_count=_optional_limit_config_value(
             config.get("runtime_critical_path_count", config.get("critical_path_count")),
@@ -2764,7 +2456,6 @@ def _validate_final_candidate_group_shape(
         "geometry",
         "fanout",
         "congestion_and_pressure_overlap",
-        "blockers",
     ):
         if not isinstance(group.get(field_name), Mapping):
             raise FeatureEvidenceExtractionError(f"{prefix}.{field_name} missing")
@@ -3080,10 +2771,6 @@ def _validate_feature_extraction_limits_payload(
         "path_group_seed_pool_size",
         "path_group_seed_pool_nworst",
         "timing_path_max_ordered_pins",
-        "timing_path_max_ordered_cells",
-        "timing_path_max_branch_records",
-        "timing_path_branch_pair_scan_limit",
-        "timing_path_segment_fallback_limit",
         "rw_mapping_max_representative_paths_per_group",
         "rw_mapping_max_ordered_pins_per_group",
         "rw_mapping_max_ordered_cells_per_group",
@@ -3101,10 +2788,8 @@ def _validate_feature_extraction_limits_payload(
         "global_fanout_top_net_limit",
         "rw_max_overlap_regions_per_group",
         "rw_clb_headroom_expansion_tiles",
-        "vivado_congestion_max_areas",
         "cross_group_max_shared_nets",
         "cross_group_max_diagnostic_net_samples",
-        "optimization_blocker_pblock_sample_limit",
         "derived_evidence_flag_trigger_sample_limit",
         "runtime_critical_path_count",
     )

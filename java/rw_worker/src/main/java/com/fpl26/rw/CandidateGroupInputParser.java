@@ -4,7 +4,6 @@ import static com.fpl26.rw.CandidateGroupConstants.*;
 
 import java.nio.file.Path;
 import java.util.ArrayList;
-import java.util.Comparator;
 import java.util.HashSet;
 import java.util.List;
 import java.util.Set;
@@ -175,9 +174,6 @@ final class CandidateGroupInputParser {
             maxOverlapRegionsPerGroup,
             clbHeadroomExpansionTiles
         );
-        VivadoCongestionSummary vivadoCongestionSummary = parseVivadoCongestionSummary(
-            JsonSupport.optionalObjectField(paramsJson, "vivado_congestion_summary")
-        );
         int expectedGroupCount = JsonSupport.requiredStrictIntField(paramsJson, "candidate_group_count");
         String groupsArrayJson = JsonSupport.requiredArrayField(paramsJson, "candidate_groups");
         List<String> groupJsons = JsonSupport.objectArrayItems(groupsArrayJson);
@@ -215,7 +211,6 @@ final class CandidateGroupInputParser {
             targetClock,
             highFanoutMin,
             options,
-            vivadoCongestionSummary,
             groups
         );
     }
@@ -323,63 +318,5 @@ final class CandidateGroupInputParser {
         }
         return observations;
     }
-
-    private static VivadoCongestionSummary parseVivadoCongestionSummary(String summaryJson) {
-        if (summaryJson == null || summaryJson.isEmpty()) {
-            return VivadoCongestionSummary.notCollected("not_provided");
-        }
-        String source = JsonSupport.optionalStringField(summaryJson, "source");
-        if (!source.isEmpty() && !VIVADO_CONGESTION_SOURCE.equals(source)) {
-            throw new IllegalArgumentException("vivado_congestion_summary.source mismatch");
-        }
-        boolean collected = JsonSupport.requiredBooleanField(summaryJson, "collected");
-        String stage = JsonSupport.optionalStringField(summaryJson, "stage");
-        if (!collected) {
-            String reason = JsonSupport.optionalStringField(summaryJson, "reason");
-            return VivadoCongestionSummary.notCollected(
-                reason.isEmpty() ? "not_collected" : reason
-            );
-        }
-        String areasArray = JsonSupport.requiredArrayField(summaryJson, "areas");
-        List<VivadoCongestionArea> areas = new ArrayList<>();
-        for (String areaJson : JsonSupport.objectArrayItems(areasArray)) {
-            String bboxJson = JsonSupport.requiredObjectField(areaJson, "bbox_tiles");
-            BBox bbox = new BBox();
-            int xmin = JsonSupport.requiredStrictIntField(bboxJson, "xmin");
-            int xmax = JsonSupport.requiredStrictIntField(bboxJson, "xmax");
-            int ymin = JsonSupport.requiredStrictIntField(bboxJson, "ymin");
-            int ymax = JsonSupport.requiredStrictIntField(bboxJson, "ymax");
-            if (xmax < xmin || ymax < ymin) {
-                throw new IllegalArgumentException(
-                    "vivado_congestion_summary area bbox bounds are inverted"
-                );
-            }
-            bbox.include(xmin, ymin);
-            bbox.include(xmax, ymax);
-            Double utilizationPercent = null;
-            if (areaJson.contains("\"routing_utilization_percent\"")) {
-                utilizationPercent = JsonSupport.requiredDoubleField(
-                    areaJson,
-                    "routing_utilization_percent"
-                );
-            }
-            areas.add(
-                new VivadoCongestionArea(
-                    JsonSupport.requiredStringField(areaJson, "area_id"),
-                    JsonSupport.requiredStrictIntField(areaJson, "level"),
-                    JsonSupport.requiredStringField(areaJson, "direction"),
-                    bbox,
-                    utilizationPercent
-                )
-            );
-        }
-        areas.sort(
-            Comparator.comparing((VivadoCongestionArea area) -> area.areaId)
-                .thenComparingInt(area -> area.level)
-                .thenComparing(area -> area.direction)
-        );
-        return new VivadoCongestionSummary(true, "", stage, areas);
-    }
-
 
 }

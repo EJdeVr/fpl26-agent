@@ -59,10 +59,6 @@ class FeatureExtractionConfig:
     nworst: int = 20
     top_k_candidate_groups: int = 8
     timing_path_max_ordered_pins: int = 4096
-    timing_path_max_ordered_cells: int = 4096
-    timing_path_max_branch_records: int = 4096
-    timing_path_branch_pair_scan_limit: int = 2048
-    timing_path_segment_fallback_limit: int = 512
     rw_mapping_max_representative_paths_per_group: int = 256
     rw_mapping_max_ordered_pins_per_group: int = 8192
     rw_mapping_max_ordered_cells_per_group: int = 8192
@@ -83,10 +79,8 @@ class FeatureExtractionConfig:
     rw_max_route_pressure_regions: int = 25
     rw_max_overlap_regions_per_group: int = 25
     rw_clb_headroom_expansion_tiles: int = 8
-    vivado_congestion_max_areas: int = 50
     cross_group_max_shared_nets: int = 32
     cross_group_max_diagnostic_net_samples: int = 16
-    optimization_blocker_pblock_sample_limit: int = 25
     derived_evidence_flag_trigger_sample_limit: int = 8
 
     def __post_init__(self) -> None:
@@ -106,10 +100,6 @@ class FeatureExtractionConfig:
             ("nworst", "nworst"),
             ("top_k_candidate_groups", "top_k_candidate_groups"),
             ("timing_path_max_ordered_pins", "timing_path_max_ordered_pins"),
-            ("timing_path_max_ordered_cells", "timing_path_max_ordered_cells"),
-            ("timing_path_max_branch_records", "timing_path_max_branch_records"),
-            ("timing_path_branch_pair_scan_limit", "timing_path_branch_pair_scan_limit"),
-            ("timing_path_segment_fallback_limit", "timing_path_segment_fallback_limit"),
             (
                 "rw_mapping_max_representative_paths_per_group",
                 "rw_mapping_max_representative_paths_per_group",
@@ -142,15 +132,10 @@ class FeatureExtractionConfig:
             ("rw_max_route_pressure_regions", "rw_max_route_pressure_regions"),
             ("rw_max_overlap_regions_per_group", "rw_max_overlap_regions_per_group"),
             ("rw_clb_headroom_expansion_tiles", "rw_clb_headroom_expansion_tiles"),
-            ("vivado_congestion_max_areas", "vivado_congestion_max_areas"),
             ("cross_group_max_shared_nets", "cross_group_max_shared_nets"),
             (
                 "cross_group_max_diagnostic_net_samples",
                 "cross_group_max_diagnostic_net_samples",
-            ),
-            (
-                "optimization_blocker_pblock_sample_limit",
-                "optimization_blocker_pblock_sample_limit",
             ),
             (
                 "derived_evidence_flag_trigger_sample_limit",
@@ -170,10 +155,6 @@ class FeatureExtractionConfig:
             "top_k_candidate_groups": self.top_k_candidate_groups,
             "timing_path_object_export": {
                 "max_ordered_pins": self.timing_path_max_ordered_pins,
-                "max_ordered_cells": self.timing_path_max_ordered_cells,
-                "max_branch_records": self.timing_path_max_branch_records,
-                "branch_pair_scan_limit": self.timing_path_branch_pair_scan_limit,
-                "segment_fallback_limit": self.timing_path_segment_fallback_limit,
             },
             "rapidwright_mapping_payload": {
                 "max_representative_paths_per_group": (
@@ -221,15 +202,9 @@ class FeatureExtractionConfig:
             "rapidwright_geometry": {
                 "clb_headroom_expansion_tiles": self.rw_clb_headroom_expansion_tiles,
             },
-            "vivado_congestion": {
-                "max_areas": self.vivado_congestion_max_areas,
-            },
             "cross_group": {
                 "max_shared_nets": self.cross_group_max_shared_nets,
                 "max_diagnostic_net_samples": self.cross_group_max_diagnostic_net_samples,
-            },
-            "optimization_blockers": {
-                "pblock_sample_limit": self.optimization_blocker_pblock_sample_limit,
             },
             "derived_evidence_flags": {
                 "diagnostic_trigger_sample_limit": (
@@ -357,15 +332,7 @@ def load_config(
         feature_extraction_raw,
         "rapidwright_geometry",
     )
-    vivado_congestion_raw = _optional_mapping(
-        feature_extraction_raw,
-        "vivado_congestion",
-    )
     cross_group_raw = _optional_mapping(feature_extraction_raw, "cross_group")
-    optimization_blockers_raw = _optional_mapping(
-        feature_extraction_raw,
-        "optimization_blockers",
-    )
     derived_evidence_flags_raw = _optional_mapping(
         feature_extraction_raw,
         "derived_evidence_flags",
@@ -439,26 +406,6 @@ def load_config(
                 timing_path_object_export_raw,
                 "max_ordered_pins",
                 default=4096,
-            ),
-            timing_path_max_ordered_cells=_optional_positive_int(
-                timing_path_object_export_raw,
-                "max_ordered_cells",
-                default=4096,
-            ),
-            timing_path_max_branch_records=_optional_positive_int(
-                timing_path_object_export_raw,
-                "max_branch_records",
-                default=4096,
-            ),
-            timing_path_branch_pair_scan_limit=_optional_positive_int(
-                timing_path_object_export_raw,
-                "branch_pair_scan_limit",
-                default=2048,
-            ),
-            timing_path_segment_fallback_limit=_optional_nonnegative_int(
-                timing_path_object_export_raw,
-                "segment_fallback_limit",
-                default=512,
             ),
             rw_mapping_max_representative_paths_per_group=_optional_positive_int(
                 rw_mapping_payload_raw,
@@ -564,11 +511,6 @@ def load_config(
                 "clb_headroom_expansion_tiles",
                 default=8,
             ),
-            vivado_congestion_max_areas=_optional_positive_int(
-                vivado_congestion_raw,
-                "max_areas",
-                default=50,
-            ),
             cross_group_max_shared_nets=_optional_positive_int(
                 cross_group_raw,
                 "max_shared_nets",
@@ -578,11 +520,6 @@ def load_config(
                 cross_group_raw,
                 "max_diagnostic_net_samples",
                 default=16,
-            ),
-            optimization_blocker_pblock_sample_limit=_optional_positive_int(
-                optimization_blockers_raw,
-                "pblock_sample_limit",
-                default=25,
             ),
             derived_evidence_flag_trigger_sample_limit=_optional_positive_int(
                 derived_evidence_flags_raw,
@@ -705,7 +642,6 @@ _FEATURE_OVERRIDE_KEYS = {
     "global_fanout_top_net_limit",
     "high_fanout_min",
     "nworst",
-    "optimization_blockers",
     "rapidwright_fanout",
     "rapidwright_geometry",
     "rapidwright_mapping_payload",
@@ -714,7 +650,6 @@ _FEATURE_OVERRIDE_KEYS = {
     "rapidwright_route_pressure",
     "timing_path_object_export",
     "top_k_candidate_groups",
-    "vivado_congestion",
 }
 
 

@@ -10,7 +10,7 @@ class DesignEvidenceBundle:
 
     feature_snapshot: Any
     artifacts: Mapping[str, Any]
-    vivado_critical_path_export: Any
+    timing_truth_snapshot: Any
     path_group_seed_pool_export: Any
     path_group_branch_extraction_report: Any
     path_group_anchor_resolution: Any
@@ -21,7 +21,6 @@ class DesignEvidenceBundle:
     path_group_predicate_mapping_payload: Mapping[str, Any]
     rapidwright_mapping_report: Mapping[str, Any]
     rapidwright_enrichment_report: Mapping[str, Any]
-    vivado_blocker_report: Mapping[str, Any]
     cross_group_context_diagnostics: Mapping[str, Any]
     derived_evidence_flags_diagnostics: Mapping[str, Any]
     operation_log: tuple[Mapping[str, Any], ...]
@@ -33,7 +32,7 @@ class DesignEvidenceBundle:
         return cls(
             feature_snapshot=result.feature_snapshot,
             artifacts=result.artifacts,
-            vivado_critical_path_export=result.vivado_critical_path_export,
+            timing_truth_snapshot=result.timing_truth_snapshot,
             path_group_seed_pool_export=result.path_group_seed_pool_export,
             path_group_branch_extraction_report=(
                 result.path_group_branch_extraction_report
@@ -50,7 +49,6 @@ class DesignEvidenceBundle:
             ),
             rapidwright_mapping_report=result.rapidwright_mapping_report,
             rapidwright_enrichment_report=result.rapidwright_enrichment_report,
-            vivado_blocker_report=result.vivado_blocker_report,
             cross_group_context_diagnostics=result.cross_group_context_diagnostics,
             derived_evidence_flags_diagnostics=(
                 result.derived_evidence_flags_diagnostics

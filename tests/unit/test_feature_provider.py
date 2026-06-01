@@ -519,7 +519,7 @@ def _feature_result(
     return FeatureEvidenceExtractionResult(
         feature_snapshot=snapshot,
         artifacts={"final_feature_matrix.json": {"status": "fixture"}},
-        vivado_critical_path_export={"critical_paths": "fixture"},
+        timing_truth_snapshot={"timing_truth": "fixture"},
         path_group_seed_pool_export={"seed_pool": "fixture"},
         path_group_branch_extraction_report={"branches": "fixture"},
         path_group_anchor_resolution={"anchors": "fixture"},
@@ -530,7 +530,6 @@ def _feature_result(
         path_group_predicate_mapping_payload={},
         rapidwright_mapping_report={},
         rapidwright_enrichment_report={},
-        vivado_blocker_report={},
         cross_group_context_diagnostics={},
         derived_evidence_flags_diagnostics={},
         operation_log=(),
@@ -587,9 +586,7 @@ def _two_group_snapshot_object():
                             "reference_fraction_route_pips_shared": 0.25,
                             "other_fraction_route_pips_shared": 0.5,
                         },
-                        "shared_physical_regions": {
-                            "vivado_congestion_area_ids": ["area_0"],
-                        },
+                        "shared_physical_regions": {},
                     }
                 ],
             },

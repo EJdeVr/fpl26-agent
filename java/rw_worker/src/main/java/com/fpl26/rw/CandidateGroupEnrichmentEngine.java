@@ -61,7 +61,6 @@ final class CandidateGroupEnrichmentEngine {
             overlapResults.add(overlapService.compute(
                 groups.get(index),
                 routeBranchResults.get(index),
-                request.vivadoCongestionSummary,
                 options
             ));
         }

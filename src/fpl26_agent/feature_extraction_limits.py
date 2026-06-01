@@ -60,27 +60,6 @@ _LIMIT_SPECS: dict[str, FeatureExtractionLimitSpec] = {
         hard_max=4096,
         purpose="Per-path Vivado ordered pin evidence emitted to feature extraction",
     ),
-    "timing_path_max_ordered_cells": FeatureExtractionLimitSpec(
-        policy_name="timing_path_max_ordered_cells",
-        hard_max=4096,
-        purpose="Per-path Vivado ordered cell evidence emitted to feature extraction",
-    ),
-    "timing_path_max_branch_records": FeatureExtractionLimitSpec(
-        policy_name="timing_path_max_branch_records",
-        hard_max=4096,
-        purpose="Per-path Vivado branch/net evidence emitted to feature extraction",
-    ),
-    "timing_path_branch_pair_scan_limit": FeatureExtractionLimitSpec(
-        policy_name="timing_path_branch_pair_scan_limit",
-        hard_max=4096,
-        purpose="Per-path Vivado inter-cell branch-pair scans before net resolution",
-    ),
-    "timing_path_segment_fallback_limit": FeatureExtractionLimitSpec(
-        policy_name="timing_path_segment_fallback_limit",
-        hard_max=1024,
-        purpose="Legacy per-path timing branch fallback budget",
-        minimum=0,
-    ),
     "rw_mapping_max_representative_paths_per_group": FeatureExtractionLimitSpec(
         policy_name="rw_mapping_max_representative_paths_per_group",
         hard_max=512,
@@ -189,18 +168,13 @@ _LIMIT_SPECS: dict[str, FeatureExtractionLimitSpec] = {
     "rw_max_overlap_regions_per_group": FeatureExtractionLimitSpec(
         policy_name="rw_max_overlap_regions_per_group",
         hard_max=1024,
-        purpose="Vivado congestion and RapidWright pressure overlap regions emitted per candidate group",
+        purpose="RapidWright pressure overlap regions emitted per candidate group",
     ),
     "rw_clb_headroom_expansion_tiles": FeatureExtractionLimitSpec(
         policy_name="rw_clb_headroom_expansion_tiles",
         hard_max=128,
         purpose="Placement-headroom bbox expansion radius around candidate-group cells",
         minimum=0,
-    ),
-    "vivado_congestion_max_areas": FeatureExtractionLimitSpec(
-        policy_name="vivado_congestion_max_areas",
-        hard_max=1024,
-        purpose="Vivado congestion areas emitted from parsed report_design_analysis output",
     ),
     "cross_group_max_shared_nets": FeatureExtractionLimitSpec(
         policy_name="cross_group_max_shared_nets",
@@ -211,11 +185,6 @@ _LIMIT_SPECS: dict[str, FeatureExtractionLimitSpec] = {
         policy_name="cross_group_max_diagnostic_net_samples",
         hard_max=1024,
         purpose="Shared-net diagnostic samples emitted per cross-group relationship",
-    ),
-    "optimization_blocker_pblock_sample_limit": FeatureExtractionLimitSpec(
-        policy_name="optimization_blocker_pblock_sample_limit",
-        hard_max=1024,
-        purpose="Pblock names emitted in the global optimization-blocker summary",
     ),
     "derived_evidence_flag_trigger_sample_limit": FeatureExtractionLimitSpec(
         policy_name="derived_evidence_flag_trigger_sample_limit",
@@ -232,10 +201,6 @@ _METADATA_POLICY_NAMES: dict[str, str] = {
     "path_group_seed_pool_size": "path_group_seed_pool_size",
     "path_group_seed_pool_nworst": "path_group_seed_pool_nworst",
     "timing_path_max_ordered_pins": "timing_path_max_ordered_pins",
-    "timing_path_max_ordered_cells": "timing_path_max_ordered_cells",
-    "timing_path_max_branch_records": "timing_path_max_branch_records",
-    "timing_path_branch_pair_scan_limit": "timing_path_branch_pair_scan_limit",
-    "timing_path_segment_fallback_limit": "timing_path_segment_fallback_limit",
     "rw_mapping_max_representative_paths_per_group": (
         "rw_mapping_max_representative_paths_per_group"
     ),
@@ -264,13 +229,9 @@ _METADATA_POLICY_NAMES: dict[str, str] = {
     "rw_max_route_pressure_regions": "rw_max_route_pressure_regions",
     "rw_max_overlap_regions_per_group": "rw_max_overlap_regions_per_group",
     "rw_clb_headroom_expansion_tiles": "rw_clb_headroom_expansion_tiles",
-    "vivado_congestion_max_areas": "vivado_congestion_max_areas",
     "cross_group_max_shared_nets": "cross_group_max_shared_nets",
     "cross_group_max_diagnostic_net_samples": (
         "cross_group_max_diagnostic_net_samples"
-    ),
-    "optimization_blocker_pblock_sample_limit": (
-        "optimization_blocker_pblock_sample_limit"
     ),
     "derived_evidence_flag_trigger_sample_limit": (
         "derived_evidence_flag_trigger_sample_limit"
