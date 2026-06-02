@@ -126,6 +126,7 @@ final class PlacementGeometryService {
                 geometry.diagnostics.add(
                     new Diagnostic("interior_logic_centroid_xy", geometry.interiorUnavailableReason)
                 );
+                populateDegenerateInteriorGeometry(geometry);
             } else {
                 List<Coordinate> interiorPoints = new ArrayList<>();
                 for (CellCoordinate coordinate : interiorCoordinates) {
@@ -252,6 +253,7 @@ final class PlacementGeometryService {
                 geometry.diagnostics.add(
                     new Diagnostic("interior_logic_centroid_xy", geometry.interiorUnavailableReason)
                 );
+                populateDegenerateInteriorGeometry(geometry);
             } else {
                 List<Coordinate> interiorPoints = new ArrayList<>();
                 for (CellCoordinate coordinate : interiorCoordinates) {
@@ -270,6 +272,21 @@ final class PlacementGeometryService {
                 }
             }
             return geometry;
+        }
+
+    private static void populateDegenerateInteriorGeometry(GeometryResult geometry) {
+            if (geometry.launch == null || geometry.captureCentroid == null) {
+                return;
+            }
+            geometry.interiorCentroid = geometry.endpointMidpoint != null
+                ? geometry.endpointMidpoint
+                : Coordinate.midpoint(geometry.launch, geometry.captureCentroid);
+            LogicBalance balance = new LogicBalance();
+            balance.alongLaunchToCaptureFraction = 0.5;
+            balance.perpendicularOffsetTiles = 0.0;
+            balance.sourceSideCellFraction = 0.5;
+            balance.sinkSideCellFraction = 0.5;
+            geometry.logicBalance = balance;
         }
 
     private static Coordinate resolveSeedCoordinate(

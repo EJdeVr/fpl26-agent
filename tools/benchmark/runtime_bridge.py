@@ -818,6 +818,7 @@ def run_one_scenario(
             rw_worker=rw_factory(),
             action_registry=action_registry,
             planner=runtime_planner,
+            timeline=timeline,
             diagnostics_policy=diagnostics_policy,
             worker_home=paths.worker_home,
             preserved_candidate_root=(

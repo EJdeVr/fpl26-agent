@@ -139,6 +139,7 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("resolveSeedCoordinate", geometry_source)
         self.assertIn("resolveSeedPin", geometry_source)
         self.assertIn("CandidateGroupMapper.coordinateFromTile(tile)", geometry_source)
+        self.assertIn("populateDegenerateInteriorGeometry", geometry_source)
         self.assertIn("DcpAnalysisCache analysisCache", geometry_source)
         self.assertIn(
             "geometryService.compute(\n                design,\n                analysisCache,",

@@ -514,6 +514,7 @@ def _measure(
         critical_path_count=context.config.feature_extraction.critical_path_count,
         feature_cache=feature_cache,
         lifecycle=tool_state.lifecycle,
+        timeline=context.timeline,
         diagnostics_policy=context.diagnostics_policy,
     )
     measurement = provider.get_current_measurement(

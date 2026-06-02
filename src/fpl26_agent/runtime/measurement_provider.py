@@ -47,6 +47,7 @@ class MeasurementProvider:
     design_state: FeatureDesignState | None = None
     feature_provider: FeatureProvider | None = None
     extraction_fn: ExtractionFunction | None = None
+    timeline: Any | None = None
     diagnostics_policy: RunDiagnosticsPolicy | None = None
 
     def __post_init__(self) -> None:
@@ -125,6 +126,7 @@ class MeasurementProvider:
                 rw_worker=self.rw_worker,
                 config=self._resolved_feature_config,
                 previous_attempts=(),
+                timeline=self.timeline,
                 extraction_fn=self.extraction_fn,
                 cache=self.feature_cache,
                 lifecycle=self.lifecycle,
