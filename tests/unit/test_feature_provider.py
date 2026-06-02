@@ -107,7 +107,7 @@ def test_most_critical_group_returns_none_for_empty_snapshot() -> None:
                 "relationships": [],
             },
             path_group_creation={
-                "source": "failing_seed_path_group_creation",
+                "source": "setup_seed_path_group_creation",
                 "status": "no_failing_seed_paths",
                 "requested_group_count": 5,
                 "generated_group_count": 0,

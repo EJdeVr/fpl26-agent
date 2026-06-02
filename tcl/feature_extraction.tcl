@@ -413,6 +413,9 @@ proc fpl26_export_timing_truth_snapshot {
     seed_pool_nworst
     {max_ordered_pins 1024}
     {include_timing_summary true}
+    {unique_pins true}
+    {slack_lesser_than -}
+    {query_strategy unique_pins_500_500}
 } {
     set step validate_inputs
     if {[catch {
@@ -423,21 +426,43 @@ proc fpl26_export_timing_truth_snapshot {
         set seed_pool_nworst [fpl26_feature_validate_positive_integer seed_pool_nworst $seed_pool_nworst]
         set max_ordered_pins [fpl26_feature_validate_positive_integer max_ordered_pins $max_ordered_pins]
         set include_timing_summary [fpl26_feature_bool $include_timing_summary include_timing_summary]
+        set unique_pins [fpl26_feature_bool $unique_pins unique_pins]
+        set slack_filter_applied_in none
+        set slack_lesser_than_record -
+        if {$slack_lesser_than ne "-"} {
+            if {![string is double -strict $slack_lesser_than]} {
+                error "slack_lesser_than must be '-' or a finite number"
+            }
+            set slack_lesser_than_record [format %.6f $slack_lesser_than]
+            set slack_filter_applied_in vivado
+        }
 
         set step resolve_clock
         set clock_period_ns [fpl26_feature_clock_period $target_clock]
 
         set step get_timing_paths
-        set seed_pool [get_timing_paths \
+        set timing_query [list \
             -setup \
             -group $target_clock \
             -max_paths $seed_pool_size \
-            -nworst $seed_pool_nworst \
-            -unique_pins \
-            -sort_by slack \
-            -slack_lesser_than 0.0 \
-            -no_report_unconstrained]
+            -nworst $seed_pool_nworst]
+        if {$unique_pins} {
+            lappend timing_query -unique_pins
+        }
+        lappend timing_query -sort_by slack
+        if {$slack_filter_applied_in eq "vivado"} {
+            lappend timing_query -slack_lesser_than $slack_lesser_than
+        }
+        lappend timing_query -no_report_unconstrained
+        set seed_pool [get_timing_paths {*}$timing_query]
         set queried_path_count [llength $seed_pool]
+        set failing_path_count 0
+        foreach path $seed_pool {
+            set path_slack [get_property SLACK $path]
+            if {[string is double -strict $path_slack] && double($path_slack) < 0.0} {
+                incr failing_path_count
+            }
+        }
 
         fpl26_feature_put_record FPL26_TIMING_TRUTH_SNAPSHOT [list \
             schema_version 1 \
@@ -445,17 +470,18 @@ proc fpl26_export_timing_truth_snapshot {
             target_clock $target_clock \
             source {Vivado get_timing_paths} \
             mode path_group_seed_pool \
+            strategy $query_strategy \
             setup true \
             max_paths_requested $seed_pool_size \
             nworst_requested $seed_pool_nworst \
-            unique_pins true \
+            unique_pins $unique_pins \
             sort_by slack \
-            slack_lesser_than 0.0 \
-            slack_filter_applied_in vivado \
+            slack_lesser_than $slack_lesser_than_record \
+            slack_filter_applied_in $slack_filter_applied_in \
             no_report_unconstrained true \
             timing_path_max_ordered_pins $max_ordered_pins \
             queried_path_count $queried_path_count \
-            failing_path_count $queried_path_count \
+            failing_path_count $failing_path_count \
             filtered_non_failing_path_count 0 \
             clock_period_ns [format %.6f $clock_period_ns] \
             include_timing_summary $include_timing_summary]

@@ -48,6 +48,7 @@ class MeasurementProvider:
     feature_provider: FeatureProvider | None = None
     extraction_fn: ExtractionFunction | None = None
     timeline: Any | None = None
+    seed_pool_strategy_state: Any | None = None
     diagnostics_policy: RunDiagnosticsPolicy | None = None
 
     def __post_init__(self) -> None:
@@ -127,6 +128,7 @@ class MeasurementProvider:
                 config=self._resolved_feature_config,
                 previous_attempts=(),
                 timeline=self.timeline,
+                seed_pool_strategy_state=self.seed_pool_strategy_state,
                 extraction_fn=self.extraction_fn,
                 cache=self.feature_cache,
                 lifecycle=self.lifecycle,

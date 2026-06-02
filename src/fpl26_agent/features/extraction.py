@@ -91,14 +91,22 @@ from fpl26_agent.features.vivado_path_groups import (
 )
 from fpl26_agent.features.vivado_timing import (
     PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
+    PATH_GROUP_SEED_POOL_FALLBACK_NWORST_DEFAULT,
+    PATH_GROUP_SEED_POOL_FALLBACK_SIZE_DEFAULT,
     PATH_GROUP_SEED_POOL_MODE,
     PATH_GROUP_SEED_POOL_NWORST_DEFAULT,
     PATH_GROUP_SEED_POOL_SIZE_DEFAULT,
+    PATH_GROUP_SEED_POOL_UNIQUE_PROBE_TIMEOUT_SEC_DEFAULT,
+    SEED_POOL_STRATEGY_FALLBACK,
+    SEED_POOL_STRATEGY_UNIQUE,
+    SEED_POOL_STRATEGY_UNIQUE_PROBE,
     TIMING_PATH_MAX_ORDERED_PINS_DEFAULT,
+    SeedPoolQueryStrategyState,
     VivadoPathGroupSeedPoolExport,
     VivadoTimingTruthSnapshot,
     export_timing_truth_snapshot,
 )
+from fpl26_agent.sessions.vivado_session import VivadoTclTimeoutError
 from fpl26_agent.types import CheckpointIdentity
 
 
@@ -118,6 +126,13 @@ class FeatureEvidenceExtractionConfig:
     top_k_candidate_groups: int = 8
     path_group_seed_pool_size: int = PATH_GROUP_SEED_POOL_SIZE_DEFAULT
     path_group_seed_pool_nworst: int = PATH_GROUP_SEED_POOL_NWORST_DEFAULT
+    path_group_seed_pool_unique_probe_timeout_sec: int = (
+        PATH_GROUP_SEED_POOL_UNIQUE_PROBE_TIMEOUT_SEC_DEFAULT
+    )
+    path_group_seed_pool_fallback_size: int = PATH_GROUP_SEED_POOL_FALLBACK_SIZE_DEFAULT
+    path_group_seed_pool_fallback_nworst: int = (
+        PATH_GROUP_SEED_POOL_FALLBACK_NWORST_DEFAULT
+    )
     timing_path_max_ordered_pins: int = TIMING_PATH_MAX_ORDERED_PINS_DEFAULT
     rw_mapping_max_representative_paths_per_group: int = (
         RW_MAPPING_MAX_REPRESENTATIVE_PATHS_PER_GROUP_DEFAULT
@@ -182,6 +197,24 @@ class FeatureEvidenceExtractionConfig:
             "path_group_seed_pool_nworst",
             exception_type=FeatureEvidenceExtractionError,
         )
+        validate_feature_extraction_limit(
+            self.path_group_seed_pool_fallback_size,
+            "path_group_seed_pool_fallback_size",
+            exception_type=FeatureEvidenceExtractionError,
+        )
+        validate_feature_extraction_limit(
+            self.path_group_seed_pool_fallback_nworst,
+            "path_group_seed_pool_fallback_nworst",
+            exception_type=FeatureEvidenceExtractionError,
+        )
+        if (
+            not isinstance(self.path_group_seed_pool_unique_probe_timeout_sec, int)
+            or isinstance(self.path_group_seed_pool_unique_probe_timeout_sec, bool)
+            or self.path_group_seed_pool_unique_probe_timeout_sec <= 0
+        ):
+            raise FeatureEvidenceExtractionError(
+                "path_group_seed_pool_unique_probe_timeout_sec must be positive"
+            )
         validate_feature_extraction_limit(
             self.timing_path_max_ordered_pins,
             "timing_path_max_ordered_pins",
@@ -417,6 +450,14 @@ class FeatureEvidenceExtractionConfig:
             "path_group_seed_pool": {
                 "size": int(self.path_group_seed_pool_size),
                 "nworst": int(self.path_group_seed_pool_nworst),
+                "unique_probe_timeout_sec": int(
+                    self.path_group_seed_pool_unique_probe_timeout_sec
+                ),
+                "fallback": {
+                    "size": int(self.path_group_seed_pool_fallback_size),
+                    "nworst": int(self.path_group_seed_pool_fallback_nworst),
+                    "unique_pins": False,
+                },
             },
             "timing_path_object_export": {
                 "max_ordered_pins": int(self.timing_path_max_ordered_pins),
@@ -502,6 +543,12 @@ class FeatureEvidenceExtractionConfig:
                 "top_k_candidate_groups": self.top_k_candidate_groups,
                 "path_group_seed_pool_size": self.path_group_seed_pool_size,
                 "path_group_seed_pool_nworst": self.path_group_seed_pool_nworst,
+                "path_group_seed_pool_fallback_size": (
+                    self.path_group_seed_pool_fallback_size
+                ),
+                "path_group_seed_pool_fallback_nworst": (
+                    self.path_group_seed_pool_fallback_nworst
+                ),
                 "timing_path_max_ordered_pins": self.timing_path_max_ordered_pins,
                 "rw_mapping_max_representative_paths_per_group": (
                     self.rw_mapping_max_representative_paths_per_group
@@ -608,6 +655,7 @@ def extract_feature_evidence(
     config: FeatureEvidenceExtractionConfig | Mapping[str, Any] | None = None,
     previous_attempts: Sequence[Mapping[str, Any]] = (),
     timeline: Any | None = None,
+    seed_pool_strategy_state: SeedPoolQueryStrategyState | None = None,
     diagnostics_policy: RunDiagnosticsPolicy | None = None,
 ) -> FeatureEvidenceExtractionResult:
     """Build the production evidence-first feature snapshot from live sessions."""
@@ -637,13 +685,16 @@ def extract_feature_evidence(
             "seed_pool_nworst": extraction_config.path_group_seed_pool_nworst,
         },
     ):
-        timing_truth_snapshot = export_timing_truth_snapshot(
+        timing_truth_snapshot = _export_timing_truth_snapshot_with_strategy(
             vivado_session,
             target_clock,
+            checkpoint=checkpoint,
+            extraction_config=extraction_config,
+            seed_pool_strategy_state=seed_pool_strategy_state,
+            timeline=timeline,
             seed_pool_size=extraction_config.path_group_seed_pool_size,
             seed_pool_nworst=extraction_config.path_group_seed_pool_nworst,
             timing_path_max_ordered_pins=extraction_config.timing_path_max_ordered_pins,
-            include_timing_summary=True,
         )
         seed_pool_export = timing_truth_snapshot.to_seed_pool_export()
 
@@ -1045,7 +1096,7 @@ def _build_production_candidate_snapshot(
             "generated_vivado_path_group_name": group_id,
             "group_name": group_id,
             "group_kind": raw_group.get("group_kind"),
-            "source": "failing_seed_path_group_creation",
+            "source": "setup_seed_path_group_creation",
             "original_vivado_clock_group": target_clock,
             "current_rank": index + 1,
             "target_clock": target_clock,
@@ -1154,8 +1205,8 @@ def _build_production_candidate_snapshot(
     current_group_id = _current_most_critical_group_id(groups)
     snapshot = {
         "schema_version": contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION,
-        "source": "failing_seed_path_group_creation",
-        "status": "ok" if seed_pool_export.paths else "no_failing_seed_paths",
+        "source": "setup_seed_path_group_creation",
+        "status": "ok" if seed_pool_export.paths else "no_seed_paths",
         "iteration": iteration,
         "target_clock": target_clock,
         "current_most_critical_group_id": current_group_id,
@@ -1167,8 +1218,8 @@ def _build_production_candidate_snapshot(
             "relationships": [],
         },
         "path_group_creation": {
-            "source": "failing_seed_path_group_creation",
-            "status": "ok" if seed_pool_export.paths else "no_failing_seed_paths",
+            "source": "setup_seed_path_group_creation",
+            "status": "ok" if seed_pool_export.paths else "no_seed_paths",
             "seed_pool_schema": PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
             "branch_extraction_schema": PATH_GROUP_BRANCH_EXTRACTION_SCHEMA,
             "overlap_index_diagnostics_schema": (
@@ -1184,8 +1235,11 @@ def _build_production_candidate_snapshot(
             "max_group_width": MAX_GROUP_WIDTH,
             "seed_pool_size": seed_pool_export.max_paths_requested,
             "seed_pool_nworst": seed_pool_export.nworst_requested,
+            "seed_pool_strategy": seed_pool_export.query_strategy,
             "failing_seed_count": len(seed_pool_export.paths),
+            "seed_path_count": len(seed_pool_export.paths),
             "failing_seed_path_ids": _seed_pool_path_ids(seed_pool_export),
+            "seed_path_ids": _seed_pool_path_ids(seed_pool_export),
         },
     }
     _validate_finite_json(snapshot)
@@ -1245,9 +1299,9 @@ def _build_seed_clustering_checkpoint(
     )
     checks = [
         _checkpoint_check(
-            "seed_pool_non_failing_paths_filtered",
-            all(path.slack_ns < 0.0 for path in seed_paths),
-            "seed pool contains only negative setup slack paths",
+            "seed_pool_paths_available",
+            bool(seed_paths),
+            "seed pool contains ranked setup paths",
         ),
         _checkpoint_check(
             "seed_pool_slack_order_preserved",
@@ -1257,7 +1311,7 @@ def _build_seed_clustering_checkpoint(
         _checkpoint_check(
             "pg_auto_0_contains_absolute_worst",
             (not seed_paths) or pg0_contains_worst,
-            "PG_AUTO_0 contains seed_path_0001 when failing seeds exist",
+            "PG_AUTO_0 contains seed_path_0001 when seed paths exist",
         ),
         _checkpoint_check(
             "group_width_cap",
@@ -1275,7 +1329,7 @@ def _build_seed_clustering_checkpoint(
             "emit-through resolution/finalization reports ok",
         ),
     ]
-    status = "no_failing_seed_paths" if not seed_paths else "ok"
+    status = "no_seed_paths" if not seed_paths else "ok"
     if any(check["status"] == "fail" for check in checks):
         status = "failed"
     payload = {
@@ -1286,7 +1340,9 @@ def _build_seed_clustering_checkpoint(
         "generated_group_count": path_group_clustering.generated_groups,
         "seed_pool_size": seed_pool_export.max_paths_requested,
         "seed_pool_nworst": seed_pool_export.nworst_requested,
+        "seed_pool_strategy": seed_pool_export.query_strategy,
         "failing_seed_count": len(seed_paths),
+        "seed_path_count": len(seed_paths),
         "seed_pool_slack_order_preserved": _seed_pool_slack_order_preserved(
             seed_pool_export
         ),
@@ -1740,6 +1796,177 @@ def _int_for_sort(value: Any) -> int:
     return value if isinstance(value, int) and not isinstance(value, bool) else 0
 
 
+def _export_timing_truth_snapshot_with_strategy(
+    vivado_session: Any,
+    target_clock: str,
+    *,
+    checkpoint: Mapping[str, Any],
+    extraction_config: FeatureEvidenceExtractionConfig,
+    seed_pool_strategy_state: SeedPoolQueryStrategyState | None,
+    timeline: Any | None,
+    seed_pool_size: int,
+    seed_pool_nworst: int,
+    timing_path_max_ordered_pins: int,
+) -> VivadoTimingTruthSnapshot:
+    selected = (
+        None
+        if seed_pool_strategy_state is None
+        else seed_pool_strategy_state.selected_strategy
+    )
+    if selected == SEED_POOL_STRATEGY_FALLBACK:
+        return _export_seed_pool_mode(
+            vivado_session,
+            target_clock,
+            seed_pool_size=extraction_config.path_group_seed_pool_fallback_size,
+            seed_pool_nworst=extraction_config.path_group_seed_pool_fallback_nworst,
+            unique_pins=False,
+            query_strategy=SEED_POOL_STRATEGY_FALLBACK,
+            timing_path_max_ordered_pins=timing_path_max_ordered_pins,
+        )
+    if selected == SEED_POOL_STRATEGY_UNIQUE:
+        return _export_seed_pool_mode(
+            vivado_session,
+            target_clock,
+            seed_pool_size=seed_pool_size,
+            seed_pool_nworst=seed_pool_nworst,
+            unique_pins=True,
+            query_strategy=SEED_POOL_STRATEGY_UNIQUE,
+            timing_path_max_ordered_pins=timing_path_max_ordered_pins,
+        )
+    try:
+        snapshot = _export_seed_pool_mode(
+            vivado_session,
+            target_clock,
+            seed_pool_size=seed_pool_size,
+            seed_pool_nworst=seed_pool_nworst,
+            unique_pins=True,
+            query_strategy=SEED_POOL_STRATEGY_UNIQUE_PROBE,
+            timing_path_max_ordered_pins=timing_path_max_ordered_pins,
+            timeout_sec=(
+                extraction_config.path_group_seed_pool_unique_probe_timeout_sec
+            ),
+        )
+    except VivadoTclTimeoutError as exc:
+        termination = _terminate_timed_out_vivado(vivado_session, exc)
+        if seed_pool_strategy_state is not None:
+            seed_pool_strategy_state.record_unique_probe_timeout(
+                diagnostics=getattr(exc, "diagnostics", {}),
+                termination=termination,
+            )
+        _timeline_event(
+            timeline,
+            "feature_extraction.seed_pool.unique_probe_timeout",
+            status="failed",
+            details={
+                "producer": FEATURE_EVIDENCE_PRODUCER,
+                "strategy": SEED_POOL_STRATEGY_UNIQUE_PROBE,
+                "fallback_strategy": SEED_POOL_STRATEGY_FALLBACK,
+                "timeout_sec": (
+                    extraction_config.path_group_seed_pool_unique_probe_timeout_sec
+                ),
+                "termination": termination,
+            },
+            error=exc,
+        )
+        _restart_vivado_from_checkpoint(
+            vivado_session,
+            checkpoint=checkpoint,
+            timeline=timeline,
+        )
+        return _export_seed_pool_mode(
+            vivado_session,
+            target_clock,
+            seed_pool_size=extraction_config.path_group_seed_pool_fallback_size,
+            seed_pool_nworst=extraction_config.path_group_seed_pool_fallback_nworst,
+            unique_pins=False,
+            query_strategy=SEED_POOL_STRATEGY_FALLBACK,
+            timing_path_max_ordered_pins=timing_path_max_ordered_pins,
+        )
+    if seed_pool_strategy_state is not None:
+        seed_pool_strategy_state.record_unique_probe_success()
+    _timeline_event(
+        timeline,
+        "feature_extraction.seed_pool.unique_probe_success",
+        details={
+            "producer": FEATURE_EVIDENCE_PRODUCER,
+            "strategy": SEED_POOL_STRATEGY_UNIQUE,
+            "timeout_sec": (
+                extraction_config.path_group_seed_pool_unique_probe_timeout_sec
+            ),
+        },
+    )
+    return snapshot
+
+
+def _export_seed_pool_mode(
+    vivado_session: Any,
+    target_clock: str,
+    *,
+    seed_pool_size: int,
+    seed_pool_nworst: int,
+    unique_pins: bool,
+    query_strategy: str,
+    timing_path_max_ordered_pins: int,
+    timeout_sec: int | float | None = None,
+) -> VivadoTimingTruthSnapshot:
+    return export_timing_truth_snapshot(
+        vivado_session,
+        target_clock,
+        seed_pool_size=seed_pool_size,
+        seed_pool_nworst=seed_pool_nworst,
+        seed_pool_unique_pins=unique_pins,
+        seed_pool_slack_lesser_than=None,
+        query_strategy=query_strategy,
+        timing_path_max_ordered_pins=timing_path_max_ordered_pins,
+        include_timing_summary=True,
+        timeout_sec=timeout_sec,
+    )
+
+
+def _terminate_timed_out_vivado(
+    vivado_session: Any,
+    error: VivadoTclTimeoutError,
+) -> Mapping[str, object]:
+    terminate = getattr(vivado_session, "terminate_process_tree", None)
+    if not callable(terminate):
+        raise FeatureEvidenceExtractionError(
+            "Vivado timing query timed out, but the session cannot terminate "
+            "the Vivado process tree"
+        ) from error
+    return dict(terminate(reason="seed_pool_unique_probe_timeout"))
+
+
+def _restart_vivado_from_checkpoint(
+    vivado_session: Any,
+    *,
+    checkpoint: Mapping[str, Any],
+    timeline: Any | None,
+) -> None:
+    checkpoint_path = _non_empty_string(
+        checkpoint.get("path"),
+        "checkpoint_identity.path",
+    )
+    start = getattr(vivado_session, "start", None)
+    open_checkpoint = getattr(vivado_session, "open_checkpoint", None)
+    if not callable(start) or not callable(open_checkpoint):
+        raise FeatureEvidenceExtractionError(
+            "Vivado session cannot restart and reopen the current checkpoint"
+        )
+    started = time.perf_counter()
+    start()
+    open_checkpoint(checkpoint_path)
+    _timeline_event(
+        timeline,
+        "feature_extraction.seed_pool.vivado_restarted_for_fallback",
+        duration_sec=time.perf_counter() - started,
+        details={
+            "producer": FEATURE_EVIDENCE_PRODUCER,
+            "checkpoint_path": checkpoint_path,
+            "strategy": SEED_POOL_STRATEGY_FALLBACK,
+        },
+    )
+
+
 def _coerce_config(
     config: FeatureEvidenceExtractionConfig | Mapping[str, Any] | None,
 ) -> FeatureEvidenceExtractionConfig:
@@ -1791,6 +2018,39 @@ def _coerce_config(
                 ),
             ),
             "path_group_seed_pool_nworst",
+        ),
+        path_group_seed_pool_unique_probe_timeout_sec=int(
+            _nested_config_value(
+                config,
+                "path_group_seed_pool",
+                "unique_probe_timeout_sec",
+                config.get(
+                    "path_group_seed_pool_unique_probe_timeout_sec",
+                    PATH_GROUP_SEED_POOL_UNIQUE_PROBE_TIMEOUT_SEC_DEFAULT,
+                ),
+            )
+        ),
+        path_group_seed_pool_fallback_size=_limit_config_value(
+            _seed_pool_fallback_config_value(
+                config,
+                "size",
+                config.get(
+                    "path_group_seed_pool_fallback_size",
+                    PATH_GROUP_SEED_POOL_FALLBACK_SIZE_DEFAULT,
+                ),
+            ),
+            "path_group_seed_pool_fallback_size",
+        ),
+        path_group_seed_pool_fallback_nworst=_limit_config_value(
+            _seed_pool_fallback_config_value(
+                config,
+                "nworst",
+                config.get(
+                    "path_group_seed_pool_fallback_nworst",
+                    PATH_GROUP_SEED_POOL_FALLBACK_NWORST_DEFAULT,
+                ),
+            ),
+            "path_group_seed_pool_fallback_nworst",
         ),
         timing_path_max_ordered_pins=_limit_config_value(
             _nested_config_value(
@@ -2089,6 +2349,20 @@ def _nested_config_value(
     return payload.get(key, default)
 
 
+def _seed_pool_fallback_config_value(
+    config: Mapping[str, Any],
+    key: str,
+    default: Any,
+) -> Any:
+    seed_pool = config.get("path_group_seed_pool")
+    if not isinstance(seed_pool, Mapping):
+        return default
+    fallback = seed_pool.get("fallback")
+    if not isinstance(fallback, Mapping):
+        return default
+    return fallback.get(key, default)
+
+
 def _route_pressure_window_dimension(
     config: Mapping[str, Any],
     *,
@@ -2343,19 +2617,19 @@ def _validate_evidence_bundle(
     path_group_creation = candidate_snapshot.get("path_group_creation")
     if not isinstance(path_group_creation, Mapping):
         raise FeatureEvidenceExtractionError("path_group_creation metadata missing")
-    failing_seed_ids = set(
+    seed_ids = set(
         _string_sequence_or_empty(path_group_creation.get("failing_seed_path_ids"))
     )
-    failing_seed_count = _int_for_sort(path_group_creation.get("failing_seed_count"))
+    seed_count = _int_for_sort(path_group_creation.get("failing_seed_count"))
     current_group_id = candidate_snapshot.get("current_most_critical_group_id")
     if not groups:
-        if failing_seed_count != 0:
+        if seed_count != 0:
             raise FeatureEvidenceExtractionError(
-                "non-empty failing seed pool produced no candidate groups"
+                "non-empty seed pool produced no candidate groups"
             )
-        if candidate_snapshot.get("status") != "no_failing_seed_paths":
+        if candidate_snapshot.get("status") not in {"no_failing_seed_paths", "no_seed_paths"}:
             raise FeatureEvidenceExtractionError(
-                "zero-group snapshot must have no_failing_seed_paths status"
+                "zero-group snapshot must have a no-seed-paths status"
             )
     else:
         group_ids = _candidate_group_ids(candidate_snapshot)
@@ -2411,7 +2685,7 @@ def _validate_evidence_bundle(
         _validate_final_candidate_group_shape(
             group,
             index,
-            failing_seed_ids=failing_seed_ids,
+            seed_ids=seed_ids,
         )
         duplicate_key = (
             group.get("group_kind"),
@@ -2450,7 +2724,7 @@ def _validate_final_candidate_group_shape(
     group: Mapping[str, Any],
     index: int,
     *,
-    failing_seed_ids: set[str],
+    seed_ids: set[str],
 ) -> None:
     prefix = f"candidate_path_groups[{index}]"
     for field_name in (
@@ -2546,7 +2820,7 @@ def _validate_final_candidate_group_shape(
     covered_ids = _string_sequence_or_empty(group.get("covered_seed_path_ids"))
     if seed_path_id not in set(covered_ids):
         raise FeatureEvidenceExtractionError(f"{prefix}.seed_path_id is not covered")
-    if not set(covered_ids).issubset(failing_seed_ids):
+    if not set(covered_ids).issubset(seed_ids):
         raise FeatureEvidenceExtractionError(
             f"{prefix}.covered_seed_path_ids contains a non-seed path"
         )
@@ -2565,14 +2839,18 @@ def _validate_final_candidate_group_shape(
             path.get("path_id"),
             f"{prefix}.covered_seed_paths[{path_index}].path_id",
         )
-        if path_id not in failing_seed_ids:
+        if path_id not in seed_ids:
             raise FeatureEvidenceExtractionError(
                 f"{prefix}.covered_seed_paths[{path_index}] is not from seed pool"
             )
         slack = path.get("slack_ns", path.get("slack"))
-        if not isinstance(slack, (int, float)) or isinstance(slack, bool) or slack >= 0.0:
+        if (
+            not isinstance(slack, (int, float))
+            or isinstance(slack, bool)
+            or not math.isfinite(float(slack))
+        ):
             raise FeatureEvidenceExtractionError(
-                f"{prefix}.covered_seed_paths[{path_index}] is not failing"
+                f"{prefix}.covered_seed_paths[{path_index}].slack_ns invalid"
             )
     if _int_for_sort(group.get("covered_seed_count")) != len(covered_ids):
         raise FeatureEvidenceExtractionError(f"{prefix}.covered_seed_count mismatch")

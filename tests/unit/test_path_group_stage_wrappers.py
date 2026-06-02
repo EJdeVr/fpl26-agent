@@ -140,7 +140,7 @@ def test_extraction_routes_wrapped_stages_through_path_groups_package() -> None:
     )
 
     source = inspect.getsource(extraction.extract_feature_evidence)
-    assert "export_timing_truth_snapshot(" in source
+    assert "_export_timing_truth_snapshot_with_strategy(" in source
     assert "extract_path_group_branches(" in source
     assert "build_lazy_path_groups_with_anchor_resolution(" in source
     assert "finalize_path_group_emit_throughs(" in source

@@ -49,6 +49,7 @@ def measure_current_best(
     feature_cache: FeatureStageCache | None = None,
     lifecycle: Any | None = None,
     design_state: FeatureDesignState | None = None,
+    seed_pool_strategy_state: Any | None = None,
     diagnostics_policy: RunDiagnosticsPolicy | None = None,
 ) -> CurrentMeasurement:
     from fpl26_agent.runtime.measurement_provider import MeasurementProvider
@@ -66,6 +67,7 @@ def measure_current_best(
         feature_cache=feature_cache,
         lifecycle=lifecycle,
         design_state=design_state,
+        seed_pool_strategy_state=seed_pool_strategy_state,
         diagnostics_policy=diagnostics_policy,
     )
     return provider.get_current_measurement(previous_attempts=previous_attempts)

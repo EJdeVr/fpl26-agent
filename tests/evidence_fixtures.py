@@ -519,7 +519,7 @@ def candidate_path_group_snapshot(**overrides: Any) -> dict[str, Any]:
     group = candidate_group()
     snapshot = {
         "schema_version": "llm_physopt_candidate_path_group_snapshot_v3",
-        "source": "failing_seed_path_group_creation",
+        "source": "setup_seed_path_group_creation",
         "status": "ok",
         "iteration": 0,
         "target_clock": "clk_fpl26contest",
@@ -534,7 +534,7 @@ def candidate_path_group_snapshot(**overrides: Any) -> dict[str, Any]:
             "relationships": [],
         },
         "path_group_creation": {
-            "source": "failing_seed_path_group_creation",
+            "source": "setup_seed_path_group_creation",
             "status": "ok",
             "requested_group_count": 5,
             "generated_group_count": 1,

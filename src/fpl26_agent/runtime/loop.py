@@ -15,6 +15,7 @@ from fpl26_agent.actions import (
     build_default_action_registry,
 )
 from fpl26_agent.features.core.cache import FeatureStageCache
+from fpl26_agent.features.vivado_timing import SeedPoolQueryStrategyState
 from fpl26_agent.features.views.planning_view import FeatureViewRequest
 from fpl26_agent.history.candidate_store import CandidateStore
 from fpl26_agent.history.regression_log import RegressionLog
@@ -78,6 +79,11 @@ def run_optimizer_loop(
     feature_cache = (
         context.feature_cache if context.feature_cache is not None else FeatureStageCache()
     )
+    seed_pool_strategy_state = (
+        context.seed_pool_strategy_state
+        if context.seed_pool_strategy_state is not None
+        else SeedPoolQueryStrategyState()
+    )
     planner = context.planner or NullPlanner()
     manager = context.checkpoint_manager
     initialization = manager.initialize_official()
@@ -121,6 +127,7 @@ def run_optimizer_loop(
                 ),
                 tool_state=tool_state,
                 feature_cache=feature_cache,
+                seed_pool_strategy_state=seed_pool_strategy_state,
                 previous_attempts=tuple(previous_attempt_records),
             )
             current_measurement = measured.measurement
@@ -281,6 +288,7 @@ def run_optimizer_loop(
                         checkpoint_identity=tool_state.lifecycle.feature_checkpoint_identity(),
                         tool_state=tool_state,
                         feature_cache=feature_cache,
+                        seed_pool_strategy_state=seed_pool_strategy_state,
                         previous_attempts=tuple(previous_attempt_records),
                     )
                     current_measurement = measured.measurement
@@ -484,6 +492,7 @@ def _measure(
     checkpoint_identity: Any,
     tool_state: ToolStateTracker,
     feature_cache: FeatureStageCache,
+    seed_pool_strategy_state: Any | None,
     previous_attempts: tuple[Mapping[str, Any], ...] = (),
 ) -> _MeasuredContext:
     if measure_fn is not measure_current_best:
@@ -515,6 +524,7 @@ def _measure(
         feature_cache=feature_cache,
         lifecycle=tool_state.lifecycle,
         timeline=context.timeline,
+        seed_pool_strategy_state=seed_pool_strategy_state,
         diagnostics_policy=context.diagnostics_policy,
     )
     measurement = provider.get_current_measurement(

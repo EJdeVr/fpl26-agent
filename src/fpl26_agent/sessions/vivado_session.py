@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import os
 import queue
 import re
 import shutil
@@ -141,6 +142,7 @@ class VivadoSession:
         if self._process is not None and self._process.poll() is None:
             return
         command = self._command()
+        self._reset_output_buffers()
         self._process = subprocess.Popen(
             command,
             stdin=subprocess.PIPE,
@@ -192,6 +194,76 @@ class VivadoSession:
                 process.stdin.close()
             if process.stdout is not None:
                 process.stdout.close()
+            self._reset_output_buffers()
+
+    def terminate_process_tree(self, *, reason: str = "forced_termination") -> dict[str, object]:
+        process = self._process
+        self._process = None
+        if process is None:
+            self._reset_output_buffers()
+            return {
+                "reason": reason,
+                "pid": None,
+                "was_running": False,
+                "method": "none",
+                "returncode": None,
+            }
+        pid = process.pid
+        was_running = process.poll() is None
+        method = "already_exited"
+        taskkill_returncode: int | None = None
+        if was_running:
+            if os.name == "nt":
+                method = "taskkill_tree"
+                try:
+                    completed = subprocess.run(
+                        ["taskkill", "/PID", str(pid), "/T", "/F"],
+                        stdout=subprocess.PIPE,
+                        stderr=subprocess.PIPE,
+                        text=True,
+                        timeout=10,
+                        check=False,
+                    )
+                    taskkill_returncode = completed.returncode
+                except (OSError, subprocess.TimeoutExpired):
+                    taskkill_returncode = None
+                    try:
+                        process.kill()
+                    except OSError:
+                        pass
+            else:
+                method = "process_kill"
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+            try:
+                process.wait(timeout=10)
+            except subprocess.TimeoutExpired:
+                try:
+                    process.kill()
+                except OSError:
+                    pass
+                process.wait(timeout=10)
+        try:
+            if process.stdin is not None:
+                process.stdin.close()
+        except OSError:
+            pass
+        try:
+            if process.stdout is not None:
+                process.stdout.close()
+        except OSError:
+            pass
+        self._reset_output_buffers()
+        return {
+            "reason": reason,
+            "pid": pid,
+            "was_running": was_running,
+            "method": method,
+            "taskkill_returncode": taskkill_returncode,
+            "returncode": process.returncode,
+        }
 
     def __enter__(self) -> VivadoSession:
         self.start()
@@ -1023,6 +1095,10 @@ if {$fpl26_sync_status eq "ok"} {
     def _ensure_started(self) -> None:
         if self._process is None or self._process.poll() is not None:
             raise VivadoSessionError("Vivado session is not running; call start() first")
+
+    def _reset_output_buffers(self) -> None:
+        self._stdout_queue = queue.Queue()
+        self._stdout_tail.clear()
 
     def _drain_stdout(self, stdout) -> None:
         for line in stdout:

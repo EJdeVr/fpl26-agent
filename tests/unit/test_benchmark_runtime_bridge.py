@@ -175,6 +175,40 @@ class BenchmarkRuntimeBridgeTests(unittest.TestCase):
         self.assertEqual(classification.status, "succeeded")
         self.assertEqual(classification.failures, ())
 
+    def test_measure_only_scenario_allows_seed_pool_fallback_restart(self) -> None:
+        classification = classify_control_loop_safety(
+            scenario=FEATURE_EXTRACTION_SCENARIO,
+            action_id=None,
+            result=SimpleNamespace(promoted_count=0, stop_reason=MEASURE_ONLY),
+            input_before_sha256="abc",
+            input_after_sha256="abc",
+            final_official_sha256="abc",
+            candidate_records=[],
+            provenance_records=[],
+            movement_proof_records=[],
+            equivalence_records=[],
+            artifacts={
+                "candidate_artifact_paths": [],
+                "movement_proof_artifact_paths": [],
+                "regression_log_exists": False,
+                "surviving_scratch_paths": [],
+            },
+            event_counts={
+                "rw_detour_move_apply_calls": [],
+                "rw_detour_move_plan_calls": [],
+                "rw_detour_move_apply_call_count": 0,
+                "rw_detour_move_plan_call_count": 0,
+                "vivado_open_checkpoint_count": 2,
+                "feature_seed_pool_fallback_restart_count": 1,
+                "rw_reload_count": 1,
+                "candidate_scratch_open_paths": [],
+                "vivado_route_repair_call_count": 0,
+            },
+        )
+
+        self.assertEqual(classification.status, "succeeded")
+        self.assertEqual(classification.failures, ())
+
     def test_unsupported_planner_fails_before_tool_mutation(self) -> None:
         with self.assertRaisesRegex(ValueError, "supports planner"):
             runtime_planner_for_scenario(

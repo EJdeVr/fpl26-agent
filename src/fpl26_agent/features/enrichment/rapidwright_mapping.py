@@ -2794,10 +2794,6 @@ def _seed_pool_paths_by_id(seed_pool: Mapping[str, Any]) -> dict[str, Mapping[st
             raw_path.get("slack_ns"),
             f"seed_pool.paths[{index}].slack_ns",
         )
-        if slack >= 0.0:
-            raise RapidWrightMappingError(
-                f"seed path {path_id} has non-negative slack and is not failing"
-            )
         normalized = dict(raw_path)
         normalized["path_id"] = path_id
         normalized["path_rank"] = rank

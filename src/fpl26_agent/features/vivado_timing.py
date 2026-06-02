@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import math
 from collections.abc import Mapping, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
@@ -24,8 +24,48 @@ DELAY_PERCENT_TOLERANCE = 0.05
 TIMING_PATH_MAX_ORDERED_PINS_DEFAULT = 4096
 PATH_GROUP_SEED_POOL_SIZE_DEFAULT = 500
 PATH_GROUP_SEED_POOL_NWORST_DEFAULT = 500
+PATH_GROUP_SEED_POOL_UNIQUE_PROBE_TIMEOUT_SEC_DEFAULT = 180
+PATH_GROUP_SEED_POOL_FALLBACK_SIZE_DEFAULT = 2000
+PATH_GROUP_SEED_POOL_FALLBACK_NWORST_DEFAULT = 1
 PATH_GROUP_SEED_POOL_MODE = "path_group_seed_pool"
 PATH_GROUP_SEED_POOL_ARTIFACT = "path_group_seed_pool_export.json"
+SEED_POOL_STRATEGY_UNIQUE = "unique_pins_500_500"
+SEED_POOL_STRATEGY_UNIQUE_PROBE = "unique_pins_500_500_probe"
+SEED_POOL_STRATEGY_FALLBACK = "nonunique_2000_1_after_unique_timeout"
+
+
+@dataclass
+class SeedPoolQueryStrategyState:
+    selected_strategy: str | None = None
+    unique_probe_attempted: bool = False
+    history: list[dict[str, object]] = field(default_factory=list)
+
+    def cache_fingerprint_payload(self) -> dict[str, object]:
+        return {
+            "selected_strategy": self.selected_strategy,
+            "unique_probe_attempted": self.unique_probe_attempted,
+        }
+
+    def record_unique_probe_success(self) -> None:
+        self.unique_probe_attempted = True
+        self.selected_strategy = SEED_POOL_STRATEGY_UNIQUE
+        self.history.append({"event": "unique_probe_success"})
+
+    def record_unique_probe_timeout(
+        self,
+        *,
+        diagnostics: Mapping[str, object] | None = None,
+        termination: Mapping[str, object] | None = None,
+    ) -> None:
+        self.unique_probe_attempted = True
+        self.selected_strategy = SEED_POOL_STRATEGY_FALLBACK
+        self.history.append(
+            {
+                "event": "unique_probe_timeout",
+                "diagnostics": dict(diagnostics or {}),
+                "termination": dict(termination or {}),
+            }
+        )
 
 
 class VivadoTimingExportError(RuntimeError):
@@ -153,6 +193,7 @@ class VivadoPathGroupSeedPoolExport:
     failing_path_count: int
     filtered_non_failing_path_count: int
     paths: tuple[VivadoPathGroupSeedRecord, ...]
+    query_strategy: str = SEED_POOL_STRATEGY_UNIQUE
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -161,6 +202,7 @@ class VivadoPathGroupSeedPoolExport:
             "target_clock": self.target_clock,
             "query": {
                 "mode": self.query_mode,
+                "strategy": self.query_strategy,
                 "setup": self.setup,
                 "max_paths_requested": self.max_paths_requested,
                 "nworst_requested": self.nworst_requested,
@@ -200,6 +242,7 @@ class VivadoTimingTruthSnapshot:
     include_timing_summary: bool
     timing_summary: TimingTruthSummary | None
     paths: tuple[TimingTruthSeedPathRecord, ...]
+    query_strategy: str = SEED_POOL_STRATEGY_UNIQUE
 
     def to_dict(self) -> dict[str, Any]:
         return {
@@ -208,6 +251,7 @@ class VivadoTimingTruthSnapshot:
             "target_clock": self.target_clock,
             "query": {
                 "mode": self.query_mode,
+                "strategy": self.query_strategy,
                 "setup": self.setup,
                 "max_paths_requested": self.max_paths_requested,
                 "nworst_requested": self.nworst_requested,
@@ -235,6 +279,7 @@ class VivadoTimingTruthSnapshot:
         return VivadoPathGroupSeedPoolExport(
             target_clock=self.target_clock,
             query_mode=PATH_GROUP_SEED_POOL_MODE,
+            query_strategy=self.query_strategy,
             setup=self.setup,
             max_paths_requested=self.max_paths_requested,
             nworst_requested=self.nworst_requested,
@@ -257,8 +302,12 @@ def export_timing_truth_snapshot(
     *,
     seed_pool_size: int = PATH_GROUP_SEED_POOL_SIZE_DEFAULT,
     seed_pool_nworst: int = PATH_GROUP_SEED_POOL_NWORST_DEFAULT,
+    seed_pool_unique_pins: bool = True,
+    seed_pool_slack_lesser_than: float | None = None,
+    query_strategy: str = SEED_POOL_STRATEGY_UNIQUE,
     timing_path_max_ordered_pins: int = TIMING_PATH_MAX_ORDERED_PINS_DEFAULT,
     include_timing_summary: bool = True,
+    timeout_sec: int | float | None = None,
 ) -> VivadoTimingTruthSnapshot:
     if not isinstance(target_clock, str) or not target_clock.strip():
         raise VivadoTimingExportError("target_clock must be a non-empty string")
@@ -277,8 +326,23 @@ def export_timing_truth_snapshot(
         "timing_path_max_ordered_pins",
         exception_type=VivadoTimingExportError,
     )
+    if not isinstance(seed_pool_unique_pins, bool):
+        raise VivadoTimingExportError("seed_pool_unique_pins must be boolean")
+    if seed_pool_slack_lesser_than is not None:
+        if not isinstance(seed_pool_slack_lesser_than, (int, float)):
+            raise VivadoTimingExportError("seed_pool_slack_lesser_than must be numeric")
+        if not math.isfinite(float(seed_pool_slack_lesser_than)):
+            raise VivadoTimingExportError("seed_pool_slack_lesser_than must be finite")
+    if not isinstance(query_strategy, str) or not query_strategy.strip():
+        raise VivadoTimingExportError("query_strategy must be a non-empty string")
     tcl_path = Path(vivado_session.project_root) / "tcl" / "feature_extraction.tcl"
     include_summary = "true" if include_timing_summary else "false"
+    unique_pins = "true" if seed_pool_unique_pins else "false"
+    slack_lesser_than = (
+        "-"
+        if seed_pool_slack_lesser_than is None
+        else f"{float(seed_pool_slack_lesser_than):.6f}"
+    )
     script = "\n".join(
         [
             f"source {tcl_word(tcl_path)}",
@@ -286,12 +350,15 @@ def export_timing_truth_snapshot(
                 "fpl26_export_timing_truth_snapshot "
                 f"{tcl_word(target_clock.strip())} "
                 f"{seed_pool_size} {seed_pool_nworst} "
-                f"{timing_path_max_ordered_pins} {include_summary}"
+                f"{timing_path_max_ordered_pins} {include_summary} "
+                f"{unique_pins} {tcl_word(slack_lesser_than)} "
+                f"{tcl_word(query_strategy.strip())}"
             ),
         ]
     )
     output = vivado_session.run_tcl(
         script,
+        timeout_sec=timeout_sec,
         operation="export_timing_truth_snapshot",
     ).stdout
     return parse_timing_truth_snapshot_output(output)
@@ -381,10 +448,10 @@ def _parse_timing_truth_header(
         raise VivadoTimingExportError("Timing-truth snapshot must be setup analysis")
     queried_path_count = _non_negative_int_field(fields, "queried_path_count")
     failing_path_count = _non_negative_int_field(fields, "failing_path_count")
-    if failing_path_count != len(paths):
+    if queried_path_count != len(paths):
         raise VivadoTimingExportError(
-            "Timing-truth failing path count mismatch: "
-            f"header={failing_path_count} parsed={len(paths)}"
+            "Timing-truth queried path count mismatch: "
+            f"header={queried_path_count} parsed={len(paths)}"
         )
     if queried_path_count < failing_path_count:
         raise VivadoTimingExportError("queried_path_count must be >= failing_path_count")
@@ -410,6 +477,7 @@ def _parse_timing_truth_header(
     return VivadoTimingTruthSnapshot(
         target_clock=_require_field(fields, "target_clock"),
         query_mode=_require_field(fields, "mode"),
+        query_strategy=fields.get("strategy") or SEED_POOL_STRATEGY_UNIQUE,
         setup=setup,
         max_paths_requested=_positive_int_field(fields, "max_paths_requested"),
         nworst_requested=_positive_int_field(fields, "nworst_requested"),
@@ -444,16 +512,15 @@ def _parse_seed_pool_header(
     queried_path_count = _non_negative_int_field(fields, "queried_path_count")
     failing_path_count = _non_negative_int_field(fields, "failing_path_count")
     filtered = _non_negative_int_field(fields, "filtered_non_failing_path_count")
-    if failing_path_count != len(paths):
+    if queried_path_count != len(paths):
         raise VivadoTimingExportError(
-            "Path-group seed-pool count mismatch: "
-            f"header={failing_path_count} parsed={len(paths)}"
+            "Path-group seed-pool queried path count mismatch: "
+            f"header={queried_path_count} parsed={len(paths)}"
         )
-    if queried_path_count != failing_path_count + filtered:
-        raise VivadoTimingExportError(
-            "queried_path_count must equal failing_path_count plus "
-            "filtered_non_failing_path_count"
-        )
+    if queried_path_count < failing_path_count:
+        raise VivadoTimingExportError("queried_path_count must be >= failing_path_count")
+    if filtered > queried_path_count:
+        raise VivadoTimingExportError("filtered_non_failing_path_count too large")
     timing_path_max_ordered_pins = _positive_int_field(
         fields,
         "timing_path_max_ordered_pins",
@@ -463,6 +530,7 @@ def _parse_seed_pool_header(
     return VivadoPathGroupSeedPoolExport(
         target_clock=_require_field(fields, "target_clock"),
         query_mode=_require_field(fields, "mode"),
+        query_strategy=fields.get("strategy") or SEED_POOL_STRATEGY_UNIQUE,
         setup=setup,
         max_paths_requested=_positive_int_field(fields, "max_paths_requested"),
         nworst_requested=_positive_int_field(fields, "nworst_requested"),
@@ -499,10 +567,9 @@ def _validate_header_common(
 
 def _validate_seed_query(fields: Mapping[str, str]) -> None:
     checks = {
-        "unique_pins": _require_bool(fields, "unique_pins") is True,
         "sort_by": _require_field(fields, "sort_by") == "slack",
         "slack_filter_applied_in": _require_field(fields, "slack_filter_applied_in")
-        in {"vivado", "python"},
+        in {"vivado", "python", "none"},
         "no_report_unconstrained": _require_bool(fields, "no_report_unconstrained")
         is True,
     }
@@ -513,6 +580,8 @@ def _validate_seed_query(fields: Mapping[str, str]) -> None:
     if _require_field(fields, "slack_filter_applied_in") == "vivado":
         if slack_lesser_than is None or slack_lesser_than != 0.0:
             raise VivadoTimingExportError("Vivado seed-pool filter must use slack < 0.0")
+    if _require_field(fields, "slack_filter_applied_in") == "none" and slack_lesser_than is not None:
+        raise VivadoTimingExportError("Unfiltered seed-pool query must not report slack_lesser_than")
 
 
 def _parse_timing_truth_path(
@@ -610,8 +679,6 @@ def _validate_path_record(path: TimingTruthSeedPathRecord | VivadoPathGroupSeedR
         datapath_delay_ns=path.datapath_delay_ns,
         field="logic_delay_percent",
     )
-    if path.slack_ns >= 0.0:
-        raise VivadoTimingExportError("Path-group seed pool contains non-failing path")
 
 
 def _parse_timing_summary(fields: dict[str, str]) -> TimingTruthSummary:

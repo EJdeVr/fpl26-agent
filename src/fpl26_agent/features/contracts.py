@@ -99,8 +99,8 @@ def schema_contracts_summary() -> dict[str, Any]:
             ],
         },
         "path_group_creation": {
-            "source": "failing_seed_path_group_creation",
-            "membership": "covered paths come only from the failing seed pool",
+            "source": "setup_seed_path_group_creation",
+            "membership": "covered paths come only from the setup seed pool",
             "clustered_tcl": "group_path -from <seed startpoints> -through <emit object> -to <seed endpoints>",
             "fallback_tcl": "group_path -from <seed startpoint> -to <seed endpoint>",
         },

@@ -94,6 +94,7 @@ class FeatureProvider:
     config: "FeatureEvidenceExtractionConfig | Mapping[str, Any] | None" = None
     previous_attempts: Sequence[Mapping[str, Any]] = ()
     timeline: Any | None = None
+    seed_pool_strategy_state: Any | None = None
     extraction_fn: ExtractionFunction | None = field(default=None, repr=False)
     cache: FeatureStageCache | None = field(default=None, repr=False)
     lifecycle: Any | None = field(default=None, repr=False)
@@ -133,6 +134,9 @@ class FeatureProvider:
                         "benchmark_id": self.benchmark_id,
                         "iteration": self.iteration,
                         "config": self.config,
+                        "seed_pool_strategy": _seed_pool_strategy_cache_payload(
+                            self.seed_pool_strategy_state
+                        ),
                     },
                 )
                 assert self.cache is not None
@@ -494,6 +498,7 @@ class FeatureProvider:
             config=self.config,
             previous_attempts=(),
             timeline=self.timeline,
+            seed_pool_strategy_state=self.seed_pool_strategy_state,
             diagnostics_policy=self.diagnostics_policy,
         )
 
@@ -920,3 +925,13 @@ def _coerce_checkpoint_identity(value: Any) -> Any:
     if not isinstance(sha256, str) or not sha256:
         raise FeatureProviderCacheError("checkpoint_identity.sha256 missing")
     return CheckpointIdentity(path=Path(path), byte_count=byte_count, sha256=sha256)
+
+
+def _seed_pool_strategy_cache_payload(value: Any) -> Any:
+    if value is None:
+        return None
+    payload = getattr(value, "cache_fingerprint_payload", None)
+    if callable(payload):
+        return payload()
+    return value
+

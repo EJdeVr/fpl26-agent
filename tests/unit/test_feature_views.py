@@ -70,7 +70,7 @@ class FeatureViewModuleTests(unittest.TestCase):
         self.assertEqual(
             left["path_group_creation"],
             {
-                "source": "failing_seed_path_group_creation",
+                "source": "setup_seed_path_group_creation",
                 "status": "ok",
                 "requested_group_count": 5,
                 "generated_group_count": 1,
@@ -174,7 +174,7 @@ class FeatureViewModuleTests(unittest.TestCase):
             current_most_critical_group_id=None,
             candidate_path_groups=[],
             path_group_creation={
-                "source": "failing_seed_path_group_creation",
+                "source": "setup_seed_path_group_creation",
                 "status": "no_failing_seed_paths",
                 "requested_group_count": 5,
                 "generated_group_count": 0,

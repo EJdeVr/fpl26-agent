@@ -47,13 +47,23 @@ _LIMIT_SPECS: dict[str, FeatureExtractionLimitSpec] = {
     ),
     "path_group_seed_pool_size": FeatureExtractionLimitSpec(
         policy_name="path_group_seed_pool_size",
-        hard_max=512,
-        purpose="Path-group creation failing setup seed-pool size",
+        hard_max=2000,
+        purpose="Path-group creation setup seed-pool size",
     ),
     "path_group_seed_pool_nworst": FeatureExtractionLimitSpec(
         policy_name="path_group_seed_pool_nworst",
         hard_max=512,
         purpose="Path-group creation failing seed-pool nworst breadth",
+    ),
+    "path_group_seed_pool_fallback_size": FeatureExtractionLimitSpec(
+        policy_name="path_group_seed_pool_fallback_size",
+        hard_max=2000,
+        purpose="Fallback setup seed-pool size after unique-pins timeout",
+    ),
+    "path_group_seed_pool_fallback_nworst": FeatureExtractionLimitSpec(
+        policy_name="path_group_seed_pool_fallback_nworst",
+        hard_max=512,
+        purpose="Fallback setup seed-pool nworst breadth after unique-pins timeout",
     ),
     "timing_path_max_ordered_pins": FeatureExtractionLimitSpec(
         policy_name="timing_path_max_ordered_pins",
@@ -200,6 +210,8 @@ _METADATA_POLICY_NAMES: dict[str, str] = {
     "runtime_critical_path_count": "critical_path_count",
     "path_group_seed_pool_size": "path_group_seed_pool_size",
     "path_group_seed_pool_nworst": "path_group_seed_pool_nworst",
+    "path_group_seed_pool_fallback_size": "path_group_seed_pool_fallback_size",
+    "path_group_seed_pool_fallback_nworst": "path_group_seed_pool_fallback_nworst",
     "timing_path_max_ordered_pins": "timing_path_max_ordered_pins",
     "rw_mapping_max_representative_paths_per_group": (
         "rw_mapping_max_representative_paths_per_group"

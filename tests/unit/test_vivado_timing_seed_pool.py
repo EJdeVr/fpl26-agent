@@ -4,14 +4,22 @@ import unittest
 from pathlib import Path
 
 from fpl26_agent.feature_extraction_limits import feature_extraction_limit_hard_max
+from fpl26_agent.features.extraction import (
+    FeatureEvidenceExtractionConfig,
+    _export_timing_truth_snapshot_with_strategy,
+)
 from fpl26_agent.features.global_context import build_critical_sample_distribution
 from fpl26_agent.features.vivado_timing import (
     PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
+    SEED_POOL_STRATEGY_FALLBACK,
+    SEED_POOL_STRATEGY_UNIQUE,
     TIMING_TRUTH_SNAPSHOT_SCHEMA,
+    SeedPoolQueryStrategyState,
     VivadoTimingExportError,
     export_timing_truth_snapshot,
     parse_timing_truth_snapshot_output,
 )
+from fpl26_agent.sessions.vivado_session import TclRunResult, VivadoTclTimeoutError
 
 
 class VivadoTimingTruthSnapshotTests(unittest.TestCase):
@@ -81,7 +89,7 @@ class VivadoTimingTruthSnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(VivadoTimingExportError, "Duplicate"):
             parse_timing_truth_snapshot_output(duplicate)
 
-    def test_parser_rejects_count_mismatch_and_non_failing_seed(self) -> None:
+    def test_parser_rejects_count_mismatch_and_accepts_non_failing_seed(self) -> None:
         with self.assertRaisesRegex(VivadoTimingExportError, "count mismatch"):
             parse_timing_truth_snapshot_output(_snapshot_output(queried=3, failing=3))
 
@@ -89,10 +97,12 @@ class VivadoTimingTruthSnapshotTests(unittest.TestCase):
             path_lines=(
                 _path_record(1, -0.2, "top/dst1/D"),
                 _path_record(2, 0.01, "top/dst2/D"),
-            )
+            ),
+            failing=1,
         )
-        with self.assertRaisesRegex(VivadoTimingExportError, "non-failing"):
-            parse_timing_truth_snapshot_output(output)
+        snapshot = parse_timing_truth_snapshot_output(output)
+        self.assertEqual([path.slack_ns for path in snapshot.paths], [-0.2, 0.01])
+        self.assertEqual(snapshot.failing_path_count, 1)
 
     def test_parser_rejects_requested_missing_summary(self) -> None:
         output = "\n".join(
@@ -151,13 +161,14 @@ class VivadoTimingTruthSnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(VivadoTimingExportError, "must be positive"):
             export_timing_truth_snapshot(session, "clk_fpl26contest", seed_pool_size=0)
 
-    def test_tcl_timing_truth_proc_uses_read_only_failing_query_shape(self) -> None:
+    def test_tcl_timing_truth_proc_uses_parameterized_read_only_query_shape(self) -> None:
         body = _timing_truth_proc_body()
 
         self.assertIn("proc fpl26_export_timing_truth_snapshot", body)
         self.assertIn("-unique_pins", body)
         self.assertIn("-sort_by slack", body)
-        self.assertIn("-slack_lesser_than 0.0", body)
+        self.assertIn("if {$slack_filter_applied_in eq \"vivado\"}", body)
+        self.assertIn("slack_filter_applied_in none", body)
         self.assertIn("-no_report_unconstrained", body)
         self.assertIn("FPL26_TIMING_TRUTH_SNAPSHOT", body)
         self.assertNotIn("list_property $path", body)
@@ -179,6 +190,80 @@ class VivadoTimingTruthSnapshotTests(unittest.TestCase):
         self.assertNotIn("report_timing", body)
         self.assertNotIn("get_timing_paths", body)
 
+    def test_seed_pool_strategy_selects_unique_after_success(self) -> None:
+        session = _RecordingSession(
+            _snapshot_output(header_kwargs={"strategy": "unique_pins_500_500_probe"})
+        )
+        state = SeedPoolQueryStrategyState()
+
+        snapshot = _export_timing_truth_snapshot_with_strategy(
+            session,
+            "clk_fpl26contest",
+            checkpoint={"path": "best.dcp"},
+            extraction_config=FeatureEvidenceExtractionConfig(),
+            seed_pool_strategy_state=state,
+            timeline=None,
+            seed_pool_size=500,
+            seed_pool_nworst=500,
+            timing_path_max_ordered_pins=8,
+        )
+
+        self.assertEqual(state.selected_strategy, SEED_POOL_STRATEGY_UNIQUE)
+        self.assertTrue(state.unique_probe_attempted)
+        self.assertEqual(snapshot.query_strategy, "unique_pins_500_500_probe")
+        self.assertEqual(session.timeouts, [180])
+        self.assertEqual(session.opened_checkpoints, [])
+
+    def test_seed_pool_strategy_timeout_restarts_and_uses_fallback(self) -> None:
+        fallback_output = _snapshot_output(
+            queried=1,
+            failing=1,
+            header_kwargs={
+                "max_paths": 2000,
+                "nworst": 1,
+                "unique_pins": "false",
+                "strategy": SEED_POOL_STRATEGY_FALLBACK,
+            },
+            path_lines=(_path_record(1, -0.2, "top/dst1/D"),),
+        )
+        session = _TimeoutThenRecordingSession(fallback_output)
+        state = SeedPoolQueryStrategyState()
+
+        snapshot = _export_timing_truth_snapshot_with_strategy(
+            session,
+            "clk_fpl26contest",
+            checkpoint={"path": "best.dcp"},
+            extraction_config=FeatureEvidenceExtractionConfig(),
+            seed_pool_strategy_state=state,
+            timeline=None,
+            seed_pool_size=500,
+            seed_pool_nworst=500,
+            timing_path_max_ordered_pins=8,
+        )
+
+        self.assertEqual(state.selected_strategy, SEED_POOL_STRATEGY_FALLBACK)
+        self.assertEqual(snapshot.query_strategy, SEED_POOL_STRATEGY_FALLBACK)
+        self.assertEqual(snapshot.max_paths_requested, 2000)
+        self.assertFalse(snapshot.unique_pins)
+        self.assertEqual(session.terminated_reasons, ["seed_pool_unique_probe_timeout"])
+        self.assertEqual(session.started_count, 1)
+        self.assertEqual(session.opened_checkpoints, ["best.dcp"])
+
+        _export_timing_truth_snapshot_with_strategy(
+            session,
+            "clk_fpl26contest",
+            checkpoint={"path": "best.dcp"},
+            extraction_config=FeatureEvidenceExtractionConfig(),
+            seed_pool_strategy_state=state,
+            timeline=None,
+            seed_pool_size=500,
+            seed_pool_nworst=500,
+            timing_path_max_ordered_pins=8,
+        )
+        self.assertEqual(session.timeouts[-1], None)
+        self.assertIn("2000 1", session.scripts[-1])
+        self.assertIn("false {-} {nonunique_2000_1_after_unique_timeout}", session.scripts[-1])
+
 
 class _FailIfRunTclSession:
     project_root = "."
@@ -187,11 +272,56 @@ class _FailIfRunTclSession:
         raise AssertionError("run_tcl should not be called for invalid limits")
 
 
+class _RecordingSession:
+    project_root = "."
+
+    def __init__(self, output: str) -> None:
+        self.output = output
+        self.scripts: list[str] = []
+        self.timeouts: list[int | float | None] = []
+        self.opened_checkpoints: list[str] = []
+
+    def run_tcl(self, script: str, **kwargs):
+        self.scripts.append(script)
+        self.timeouts.append(kwargs.get("timeout_sec"))
+        return TclRunResult(stdout=self.output)
+
+
+class _TimeoutThenRecordingSession(_RecordingSession):
+    def __init__(self, output: str) -> None:
+        super().__init__(output)
+        self.terminated_reasons: list[str] = []
+        self.started_count = 0
+        self._timed_out = False
+
+    def run_tcl(self, script: str, **kwargs):
+        if not self._timed_out:
+            self._timed_out = True
+            self.scripts.append(script)
+            self.timeouts.append(kwargs.get("timeout_sec"))
+            raise VivadoTclTimeoutError(
+                "timeout",
+                diagnostics={"operation": "export_timing_truth_snapshot"},
+            )
+        return super().run_tcl(script, **kwargs)
+
+    def terminate_process_tree(self, *, reason: str):
+        self.terminated_reasons.append(reason)
+        return {"reason": reason, "pid": 1234, "was_running": True}
+
+    def start(self):
+        self.started_count += 1
+
+    def open_checkpoint(self, checkpoint: str):
+        self.opened_checkpoints.append(checkpoint)
+
+
 def _snapshot_output(
     *,
     path_lines: tuple[str, ...] | None = None,
     queried: int = 2,
     failing: int = 2,
+    header_kwargs: dict[str, object] | None = None,
 ) -> str:
     if path_lines is None:
         path_lines = (
@@ -200,7 +330,7 @@ def _snapshot_output(
         )
     return "\n".join(
         (
-            _snapshot_header(queried=queried, failing=failing),
+            _snapshot_header(queried=queried, failing=failing, **(header_kwargs or {})),
             *path_lines,
             _summary_record(),
         )
@@ -212,14 +342,19 @@ def _snapshot_header(
     queried: int,
     failing: int,
     include_summary: str = "true",
+    max_paths: int = 500,
+    nworst: int = 500,
+    unique_pins: str = "true",
+    strategy: str = "unique_pins_500_500",
 ) -> str:
     return (
         "FPL26_TIMING_TRUTH_SNAPSHOT "
         "schema_version=1 status=ok target_clock=clk_fpl26contest "
         "source=Vivado%20get_timing_paths mode=path_group_seed_pool "
-        "setup=true max_paths_requested=500 nworst_requested=500 "
-        "unique_pins=true sort_by=slack slack_lesser_than=0.0 "
-        "slack_filter_applied_in=vivado no_report_unconstrained=true "
+        f"setup=true max_paths_requested={max_paths} nworst_requested={nworst} "
+        f"strategy={strategy} unique_pins={unique_pins} sort_by=slack "
+        "slack_lesser_than=- slack_filter_applied_in=none "
+        "no_report_unconstrained=true "
         "timing_path_max_ordered_pins=8 "
         f"queried_path_count={queried} failing_path_count={failing} "
         "filtered_non_failing_path_count=0 clock_period_ns=1.570000 "

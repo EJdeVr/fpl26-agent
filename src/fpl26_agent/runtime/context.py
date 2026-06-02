@@ -162,6 +162,7 @@ class RunContext:
     feature_cache: Any | None = None
     measurement_provider_factory: Any | None = None
     timeline: Any | None = None
+    seed_pool_strategy_state: Any | None = None
     diagnostics_policy: RunDiagnosticsPolicy = field(
         default_factory=RunDiagnosticsPolicy.production,
     )
@@ -183,6 +184,7 @@ class RunContext:
         feature_cache: Any | None = None,
         measurement_provider_factory: Any | None = None,
         timeline: Any | None = None,
+        seed_pool_strategy_state: Any | None = None,
         diagnostics_policy: RunDiagnosticsPolicy | None = None,
         worker_home: str | Path | None = None,
         preserved_candidate_root: str | Path | None = None,
@@ -216,6 +218,7 @@ class RunContext:
             feature_cache=feature_cache,
             measurement_provider_factory=measurement_provider_factory,
             timeline=timeline,
+            seed_pool_strategy_state=seed_pool_strategy_state,
             diagnostics_policy=(
                 diagnostics_policy
                 if diagnostics_policy is not None
@@ -248,5 +251,6 @@ class RunContext:
                 self.measurement_provider_factory is not None
             ),
             "has_timeline": self.timeline is not None,
+            "has_seed_pool_strategy_state": self.seed_pool_strategy_state is not None,
             "diagnostics_policy": self.diagnostics_policy.to_dict(),
         }

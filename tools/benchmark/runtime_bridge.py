@@ -597,6 +597,7 @@ def run_one_scenario(
     runtime_planner = None
     dcp_cleanup = DcpCleanupResult()
     feature_artifact_paths: list[Path] = []
+    event_counts: dict[str, Any] = empty_tool_call_summary()
     artifacts: dict[str, Any] = {
         "recipe_provenance_artifact_paths": [],
         "movement_proof_artifact_paths": [],
@@ -1017,6 +1018,7 @@ def run_one_scenario(
             failure_dcp_preserver=failure_dcp_preserver,
             diagnostics_policy=diagnostics_policy,
         )
+        event_counts = _augment_event_counts_with_timeline(event_counts, timeline.events)
         tool_state = tool_state_evidence(event_counts, result=result)
         classification = classify_control_loop_safety(
             scenario=scenario,
@@ -1079,6 +1081,15 @@ def run_one_scenario(
             "conclusion": conclusion_for(classification),
         },
     )
+    event_counts = _augment_event_counts_with_timeline(
+        event_count_summary(
+            vivado_counter,
+            rw_counter,
+            failure_dcp_preserver=failure_dcp_preserver,
+            diagnostics_policy=diagnostics_policy,
+        ),
+        timeline.events,
+    )
     record = {
         "record_type": "dcp_scenario",
         "run_id": run_id,
@@ -1128,21 +1139,8 @@ def run_one_scenario(
         "candidate_count": 0 if result is None else result.candidate_count,
         "promoted_count": None if result is None else result.promoted_count,
         "stop_reason": None if result is None else result.stop_reason,
-        "event_counts": event_count_summary(
-            vivado_counter,
-            rw_counter,
-            failure_dcp_preserver=failure_dcp_preserver,
-            diagnostics_policy=diagnostics_policy,
-        ),
-        "tool_state_evidence": tool_state_evidence(
-            event_count_summary(
-                vivado_counter,
-                rw_counter,
-                failure_dcp_preserver=failure_dcp_preserver,
-                diagnostics_policy=diagnostics_policy,
-            ),
-            result=result,
-        ),
+        "event_counts": event_counts,
+        "tool_state_evidence": tool_state_evidence(event_counts, result=result),
         "resources": resource_plan_record(resource_plan, vivado_counter),
         "surviving_scratch_paths": [str(path) for path in surviving_scratch_dcps(paths.scratch_root)],
         "preserved_candidate_paths": [
@@ -1327,6 +1325,27 @@ def collect_artifacts(
     return artifacts
 
 
+def _seed_pool_fallback_restart_count(events: list[dict[str, Any]]) -> int:
+    return sum(
+        1
+        for event in events
+        if event.get("event_type")
+        == "feature_extraction.seed_pool.vivado_restarted_for_fallback"
+        and event.get("status") == "succeeded"
+    )
+
+
+def _augment_event_counts_with_timeline(
+    event_counts: dict[str, Any],
+    events: list[dict[str, Any]],
+) -> dict[str, Any]:
+    augmented = dict(event_counts)
+    augmented["feature_seed_pool_fallback_restart_count"] = (
+        _seed_pool_fallback_restart_count(events)
+    )
+    return augmented
+
+
 def classify_control_loop_safety(
     *,
     scenario: str,
@@ -1450,7 +1469,16 @@ def classify_control_loop_safety(
             and c.get("action_id") in MOVEMENT_ACTION_IDS
         ]
     )
-    expected_max_vivado_opens = 1 + rejected_count + failed_recipe_count + route_repair_count
+    seed_pool_fallback_restart_count = int(
+        event_counts.get("feature_seed_pool_fallback_restart_count") or 0
+    )
+    expected_max_vivado_opens = (
+        1
+        + rejected_count
+        + failed_recipe_count
+        + route_repair_count
+        + seed_pool_fallback_restart_count
+    )
     if event_counts.get("vivado_open_checkpoint_count", 0) > expected_max_vivado_opens:
         failures.append(
             "unexpected_vivado_open_count:"

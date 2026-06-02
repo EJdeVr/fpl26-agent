@@ -81,7 +81,7 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
                 "relationships": [],
             },
             path_group_creation={
-                "source": "failing_seed_path_group_creation",
+                "source": "setup_seed_path_group_creation",
                 "status": "no_failing_seed_paths",
                 "requested_group_count": 5,
                 "generated_group_count": 0,
@@ -105,7 +105,7 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
             current_most_critical_group_id=group["candidate_group_id"],
             candidate_path_groups=[group],
             path_group_creation={
-                "source": "failing_seed_path_group_creation",
+                "source": "setup_seed_path_group_creation",
                 "status": "ok",
                 "requested_group_count": 5,
                 "generated_group_count": 1,
