@@ -46,7 +46,7 @@ class FeatureViewModuleTests(unittest.TestCase):
         view = build_global_feature_view(
             global_context(),
             design_size={
-                "schema_version": "rapidwright_design_size_features_v1",
+                "schema_version": "rapidwright_design_size_features_v2",
                 "checkpoint_identity": {
                     "path": "design.dcp",
                     "byte_count": 10,
@@ -61,11 +61,11 @@ class FeatureViewModuleTests(unittest.TestCase):
                     "dsp": 12,
                     "uram": 0,
                 },
-                "utilization_percent": {
-                    "lut": 84.59,
-                    "ff": 56.39,
-                    "bram": 57.14,
-                    "dsp": 54.55,
+                "utilization_fraction": {
+                    "lut": 0.8459,
+                    "ff": 0.5639,
+                    "bram": 0.5714,
+                    "dsp": 0.5455,
                     "uram": None,
                 },
             },

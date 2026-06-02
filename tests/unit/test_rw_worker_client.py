@@ -191,7 +191,7 @@ class RwWorkerClientUnitTests(unittest.TestCase):
             )()
             response = client.compute_design_size_features(checkpoint=checkpoint)
 
-        self.assertEqual(response.result["schema_version"], "rapidwright_design_size_features_v1")
+        self.assertEqual(response.result["schema_version"], "rapidwright_design_size_features_v2")
         self.assertEqual(request.call_args.args[0], "compute_design_size_features")
         self.assertEqual(request.call_args.kwargs["timeout_sec"], 66)
         params = request.call_args.kwargs["params"]
@@ -1818,7 +1818,7 @@ def complete_route_pressure_features_report(checkpoint: CheckpointIdentity):
 
 def complete_design_size_features_report(checkpoint: CheckpointIdentity):
     return {
-        "schema_version": "rapidwright_design_size_features_v1",
+        "schema_version": "rapidwright_design_size_features_v2",
         "checkpoint_identity": checkpoint.to_dict(),
         "cell_count": 120,
         "net_count": 180,
@@ -1829,11 +1829,11 @@ def complete_design_size_features_report(checkpoint: CheckpointIdentity):
             "dsp": 12,
             "uram": 0,
         },
-        "utilization_percent": {
-            "lut": 84.59,
-            "ff": 56.39,
-            "bram": 57.14,
-            "dsp": 54.55,
+        "utilization_fraction": {
+            "lut": 0.8459,
+            "ff": 0.5639,
+            "bram": 0.5714,
+            "dsp": 0.5455,
             "uram": None,
         },
     }

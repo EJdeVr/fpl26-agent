@@ -132,7 +132,7 @@ class FakeRwWorker:
     def compute_design_size_features(self, *, checkpoint):
         return SimpleNamespace(
             result={
-                "schema_version": "rapidwright_design_size_features_v1",
+                "schema_version": "rapidwright_design_size_features_v2",
                 "checkpoint_identity": checkpoint.to_dict(),
                 "cell_count": 120,
                 "net_count": 180,
@@ -143,11 +143,11 @@ class FakeRwWorker:
                     "dsp": 12,
                     "uram": 0,
                 },
-                "utilization_percent": {
-                    "lut": 84.59,
-                    "ff": 56.39,
-                    "bram": 57.14,
-                    "dsp": 54.55,
+                "utilization_fraction": {
+                    "lut": 0.8459,
+                    "ff": 0.5639,
+                    "bram": 0.5714,
+                    "dsp": 0.5455,
                     "uram": None,
                 },
             }

@@ -11,7 +11,7 @@ from fpl26_agent.features.views.common import (
 )
 
 
-LLM_GLOBAL_CONTEXT_SCHEMA_VERSION = "llm_physopt_global_context_v5"
+LLM_GLOBAL_CONTEXT_SCHEMA_VERSION = "llm_physopt_global_context_v6"
 
 
 def build_global_feature_view(
@@ -98,6 +98,6 @@ def _project_design_size(value: Mapping[str, Any]) -> dict[str, Any]:
     design_size = mapping(value, "design_size")
     projected = project_mapping_fields(
         design_size,
-        ("cell_count", "net_count", "used", "utilization_percent"),
+        ("cell_count", "net_count", "used", "utilization_fraction"),
     )
     return copy_json_like(projected)

@@ -193,7 +193,10 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("site.getBELs()", service_source)
         self.assertIn("bel.isLUT()", service_source)
         self.assertIn("bel.isFF()", service_source)
-        self.assertIn('"utilization_percent"', service_source)
+        self.assertIn('"utilization_fraction"', service_source)
+        self.assertIn("(double) used / (double) available", service_source)
+        self.assertIn('"%.6f"', service_source)
+        self.assertNotIn("* 100.0", service_source)
         self.assertNotIn('"available"', service_source)
 
     def test_path_group_branch_extraction_rpc_derives_seed_segments_from_ordered_pins(self) -> None:

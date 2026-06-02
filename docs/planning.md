@@ -77,18 +77,18 @@ Default runtime planner requests include compact global, group-index, most-criti
       "dsp": 120,
       "uram": 0
     },
-    "utilization_percent": {
-      "lut": 84.59,
-      "ff": 56.39,
-      "bram": 57.14,
-      "dsp": 54.55,
+    "utilization_fraction": {
+      "lut": 0.8459,
+      "ff": 0.5639,
+      "bram": 0.5714,
+      "dsp": 0.5455,
       "uram": null
     }
   }
 }
 ```
 
-The `design_size` block is lazy provider data: it is requested from the RapidWright worker only when `get_global_features()` is called, validated against the current checkpoint identity, and cached by lifecycle-derived design state. Full device resource counts are not exposed to the planner; only utilization percentages are.
+The `design_size` block is lazy provider data: it is requested from the RapidWright worker only when `get_global_features()` is called, validated against the current checkpoint identity, and cached by lifecycle-derived design state. Full device resource counts are not exposed to the planner; only utilization fractions are. A utilization value of `0.0042` means 0.42% of that resource class is used.
 
 Previous attempts are planner history data, not global design facts. Rejected and no-design-change attempts can update `PlanningRequest.previous_attempts` and `planning_context.previous_attempts` without invalidating or overlaying the cached current-design feature views. A future planner-boundary method may expose previous-attempt history separately.
 

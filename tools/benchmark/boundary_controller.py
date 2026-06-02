@@ -31,7 +31,7 @@ from fpl26_agent.planning import PlannerDecision, PlanningRequest
 
 BOUNDARY_CONTROLLER = "planner_boundary"
 BOUNDARY_PLANNER = "boundary"
-PLANNER_BOUNDARY_GET_ALL_FEATURES_SCHEMA_VERSION = "planner_boundary_get_all_features_v1"
+PLANNER_BOUNDARY_GET_ALL_FEATURES_SCHEMA_VERSION = "planner_boundary_get_all_features_v2"
 PLANNER_BOUNDARY_GET_ALL_FEATURES_PRODUCER = "tools.benchmark.boundary_controller"
 
 _REQUEST_KIND_ALIASES = {

@@ -9,7 +9,7 @@ import java.nio.file.Path;
 import java.util.Locale;
 
 public final class DesignSizeFeatureService {
-    private static final String SCHEMA_VERSION = "rapidwright_design_size_features_v1";
+    private static final String SCHEMA_VERSION = "rapidwright_design_size_features_v2";
 
     private final DcpStore store;
 
@@ -46,8 +46,8 @@ public final class DesignSizeFeatureService {
         appendLongField(builder, "net_count", used.netCount);
         appendFieldName(builder, "used");
         appendResourceCounts(builder, used);
-        appendFieldName(builder, "utilization_percent");
-        appendUtilizationPercent(builder, used, available);
+        appendFieldName(builder, "utilization_fraction");
+        appendUtilizationFraction(builder, used, available);
         return builder.toString();
     }
 
@@ -135,21 +135,21 @@ public final class DesignSizeFeatureService {
         builder.append("}");
     }
 
-    private static void appendUtilizationPercent(
+    private static void appendUtilizationFraction(
         StringBuilder builder,
         Counts used,
         Counts available
     ) {
         builder.append("{");
-        appendPercentField(builder, "lut", used.lut, available.lut);
-        appendPercentField(builder, "ff", used.ff, available.ff);
-        appendPercentField(builder, "bram", used.bram, available.bram);
-        appendPercentField(builder, "dsp", used.dsp, available.dsp);
-        appendPercentField(builder, "uram", used.uram, available.uram);
+        appendFractionField(builder, "lut", used.lut, available.lut);
+        appendFractionField(builder, "ff", used.ff, available.ff);
+        appendFractionField(builder, "bram", used.bram, available.bram);
+        appendFractionField(builder, "dsp", used.dsp, available.dsp);
+        appendFractionField(builder, "uram", used.uram, available.uram);
         builder.append("}");
     }
 
-    private static void appendPercentField(
+    private static void appendFractionField(
         StringBuilder builder,
         String name,
         long used,
@@ -160,8 +160,8 @@ public final class DesignSizeFeatureService {
             builder.append("null");
             return;
         }
-        double percentage = ((double) used / (double) available) * 100.0;
-        builder.append(String.format(Locale.ROOT, "%.2f", percentage));
+        double fraction = (double) used / (double) available;
+        builder.append(String.format(Locale.ROOT, "%.6f", fraction));
     }
 
     private static void appendFieldName(StringBuilder builder, String name) {

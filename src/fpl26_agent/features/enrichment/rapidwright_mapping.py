@@ -24,7 +24,7 @@ from fpl26_agent.types import CheckpointIdentity
 RAPIDWRIGHT_MAPPING_REPORT_SCHEMA = "rapidwright_mapping_report_v1"
 RAPIDWRIGHT_ENRICHMENT_SCHEMA = "rapidwright_enrichment_v1"
 RAPIDWRIGHT_ROUTE_PRESSURE_FEATURES_SCHEMA = "rapidwright_route_pressure_features_v1"
-RAPIDWRIGHT_DESIGN_SIZE_FEATURES_SCHEMA = "rapidwright_design_size_features_v1"
+RAPIDWRIGHT_DESIGN_SIZE_FEATURES_SCHEMA = "rapidwright_design_size_features_v2"
 RAPIDWRIGHT_MAPPING_REPORT_SOURCE = "RapidWright routed DCP"
 PATH_GROUP_BRANCH_EXTRACTION_SCHEMA = "rapidwright_path_group_branch_extraction_v1"
 PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_SCHEMA = (
@@ -976,20 +976,20 @@ def validate_design_size_features_report(
     used = report.get("used")
     if not isinstance(used, Mapping):
         raise RapidWrightMappingError("RapidWright design size used must be an object")
-    utilization = report.get("utilization_percent")
+    utilization = report.get("utilization_fraction")
     if not isinstance(utilization, Mapping):
         raise RapidWrightMappingError(
-            "RapidWright design size utilization_percent must be an object"
+            "RapidWright design size utilization_fraction must be an object"
         )
     for resource in ("lut", "ff", "bram", "dsp", "uram"):
         _non_negative_int(used.get(resource), f"used.{resource}")
-        percentage = utilization.get(resource)
-        if percentage is None:
+        fraction = utilization.get(resource)
+        if fraction is None:
             continue
-        value = _finite_number(percentage, f"utilization_percent.{resource}")
+        value = _finite_number(fraction, f"utilization_fraction.{resource}")
         if value < 0.0:
             raise RapidWrightMappingError(
-                f"utilization_percent.{resource} must be non-negative or null"
+                f"utilization_fraction.{resource} must be non-negative or null"
             )
     _validate_finite_json(report)
 

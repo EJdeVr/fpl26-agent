@@ -152,7 +152,7 @@ class BenchmarkRuntimeBridgeTests(unittest.TestCase):
 
         self.assertEqual(
             artifact["schema_version"],
-            "planner_boundary_get_all_features_v1",
+            "planner_boundary_get_all_features_v2",
         )
         responses = artifact["responses"]
         self.assertEqual(
@@ -301,11 +301,11 @@ class _FakeBoundaryFeatureProvider:
                     "dsp": 12,
                     "uram": 0,
                 },
-                "utilization_percent": {
-                    "lut": 84.59,
-                    "ff": 56.39,
-                    "bram": 57.14,
-                    "dsp": 54.55,
+                "utilization_fraction": {
+                    "lut": 0.8459,
+                    "ff": 0.5639,
+                    "bram": 0.5714,
+                    "dsp": 0.5455,
                     "uram": None,
                 },
             },
