@@ -106,6 +106,11 @@ def normalize_legacy_result(
         for record in candidate_records
         if record.get("promoted") is True
     )
+    accepted_neutral_candidate_ids = tuple(
+        str(record.get("candidate_id"))
+        for record in candidate_records
+        if str(record.get("outcome") or "").upper() == "ACCEPTED_NEUTRAL"
+    )
     rejected_count = len(
         [
             record
@@ -145,6 +150,8 @@ def normalize_legacy_result(
             promoted_count=int(getattr(legacy_result, "promoted_count", len(promoted_candidate_ids))),
             rejected_count=rejected_count,
             promoted_candidate_ids=promoted_candidate_ids,
+            accepted_neutral_count=len(accepted_neutral_candidate_ids),
+            accepted_neutral_candidate_ids=accepted_neutral_candidate_ids,
         ),
         tool_calls=ToolCallSummary(),
         artifacts=_legacy_artifacts(legacy_result),

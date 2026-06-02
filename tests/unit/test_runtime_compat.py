@@ -86,6 +86,17 @@ class RuntimeCompatTests(unittest.TestCase):
                             "rejection_reason": "no_improvement",
                         }
                     ),
+                    _dict_like(
+                        {
+                            "candidate_id": "0003_physopt-runtime",
+                            "iteration": 3,
+                            "action_id": ActionId.PHYSOPT_RUNTIME.value,
+                            "action_params": {},
+                            "outcome": CandidateOutcome.ACCEPTED_NEUTRAL.value,
+                            "promoted": False,
+                            "rejection_reason": None,
+                        }
+                    ),
                 ),
                 promoted_count=1,
                 stop_reason="max_iterations",
@@ -104,7 +115,8 @@ class RuntimeCompatTests(unittest.TestCase):
             self.assertEqual(summary.stop_reason, "max_iterations")
             self.assertEqual(summary.promoted_count, 1)
             self.assertEqual(summary.rejected_count, 1)
-            self.assertEqual(summary.candidate_count, 2)
+            self.assertEqual(summary.accepted_neutral_count, 1)
+            self.assertEqual(summary.candidate_count, 3)
             self.assertEqual(summary.action_attempts[0].action_id, ActionId.PHYSOPT_RUNTIME.value)
             self.assertEqual(summary.iterations[1].rejection_reason, "no_improvement")
             payload = summary.to_json_dict()

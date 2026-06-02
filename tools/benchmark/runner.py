@@ -212,6 +212,7 @@ def print_scenario_record(record: dict[str, Any]) -> None:
     print(f"Elapsed: {record['elapsed_sec']:.3f}s")
     print(f"Candidates: {record['candidate_count']}")
     print(f"Promoted: {record['promoted_count'] if record['promoted_count'] is not None else ''}")
+    print(f"Accepted neutral: {record.get('accepted_neutral_count') if record.get('accepted_neutral_count') is not None else ''}")
     print(f"Stop reason: {record['stop_reason'] or ''}")
     print(f"Vivado opens: {record['event_counts']['vivado_open_checkpoint_count']}")
     print(f"RW reloads: {record['event_counts']['rw_reload_count']}")

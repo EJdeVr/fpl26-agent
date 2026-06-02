@@ -277,8 +277,12 @@ def run_optimizer_loop(
                 )
                 if result.equivalence_artifact_path is not None:
                     equivalence_artifact_paths.append(result.equivalence_artifact_path)
-                if result.promoted or result.previous_attempt_record is not None:
-                    if result.promoted:
+                accepted_checkpoint = result.outcome in {
+                    CandidateOutcome.PROMOTED,
+                    CandidateOutcome.ACCEPTED_NEUTRAL,
+                }
+                if accepted_checkpoint or result.previous_attempt_record is not None:
+                    if accepted_checkpoint:
                         _refresh_design_state(current_feature_provider)
                     measured = _measure(
                         context=context,
@@ -297,8 +301,8 @@ def run_optimizer_loop(
                     tool_state_snapshots.append(
                         _tool_state_record(
                             (
-                                "after_promoted_remeasurement"
-                                if result.promoted
+                                "after_accepted_checkpoint_remeasurement"
+                                if accepted_checkpoint
                                 else "after_attempt_history_remeasurement"
                             ),
                             tool_state,
@@ -314,6 +318,11 @@ def run_optimizer_loop(
         str(record["candidate_id"])
         for record in candidate_records
         if record.get("promoted") is True
+    )
+    accepted_neutral_ids = tuple(
+        str(record["candidate_id"])
+        for record in candidate_records
+        if record.get("outcome") == CandidateOutcome.ACCEPTED_NEUTRAL.value
     )
     rejected_count = len(
         [
@@ -363,6 +372,8 @@ def run_optimizer_loop(
             promoted_count=len(promoted_ids),
             rejected_count=rejected_count,
             promoted_candidate_ids=promoted_ids,
+            accepted_neutral_count=len(accepted_neutral_ids),
+            accepted_neutral_candidate_ids=accepted_neutral_ids,
         ),
         tool_calls=ToolCallSummary(),
         artifacts=artifacts,

@@ -81,6 +81,12 @@ class CandidateResultSchemaTests(unittest.TestCase):
 
         validator.validate(_promoted_candidate_fixture().to_dict())
 
+    def test_accepted_neutral_candidate_result_validates_against_schema(self) -> None:
+        schema = read_json(repo_root() / "schemas" / "candidate_result.schema.json")
+        validator = Draft202012Validator(schema)
+
+        validator.validate(_accepted_neutral_candidate_fixture().to_dict())
+
     def test_equivalence_result_schema_validates_exact_hash_pass_and_fail(self) -> None:
         schema = read_json(repo_root() / "schemas" / "equivalence_result.schema.json")
         validator = Draft202012Validator(schema)
@@ -183,6 +189,18 @@ class CandidateResultSchemaTests(unittest.TestCase):
         validator = _candidate_validator()
         invalid = _no_gain_rejected_candidate_fixture().to_dict()
         invalid["rejection_reason"] = None
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+    def test_accepted_neutral_rejects_rejection_reason_and_promoted_true(self) -> None:
+        validator = _candidate_validator()
+        invalid = _accepted_neutral_candidate_fixture().to_dict()
+        invalid["rejection_reason"] = "no_contest_fmax_gain"
+
+        self.assertTrue(list(validator.iter_errors(invalid)))
+
+        invalid = _accepted_neutral_candidate_fixture().to_dict()
+        invalid["promoted"] = True
 
         self.assertTrue(list(validator.iter_errors(invalid)))
 
@@ -401,6 +419,35 @@ def _promoted_candidate_fixture() -> CandidateResult:
             "equivalence_outcome": EquivalenceOutcome.PASS,
             "equivalence_artifact_path": Path(
                 "artifacts/equivalence/bench/run/candidate-0001.json"
+            ),
+        }
+    )
+
+
+def _accepted_neutral_candidate_fixture() -> CandidateResult:
+    result = _promoted_candidate_fixture()
+    neutral_metrics = ContestClockMetrics(
+        clock_name="clk_fpl26contest",
+        period_ns=4.0,
+        wns_ns=-0.25,
+        fmax_mhz=235.294118,
+        path_group="clk_fpl26contest",
+    )
+    return CandidateResult(
+        **{
+            **result.__dict__,
+            "candidate_id": "candidate-neutral",
+            "iteration": 4,
+            "contest_before": neutral_metrics,
+            "contest_after": neutral_metrics,
+            "delta_fmax_mhz": 0.0,
+            "delta_wns_ns": 0.0,
+            "outcome": CandidateOutcome.ACCEPTED_NEUTRAL,
+            "promoted": False,
+            "rejection_reason": None,
+            "rollback_source": None,
+            "equivalence_artifact_path": Path(
+                "artifacts/equivalence/bench/run/candidate-neutral.json"
             ),
         }
     )

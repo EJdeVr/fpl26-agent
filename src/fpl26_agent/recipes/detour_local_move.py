@@ -61,56 +61,7 @@ VIVADO_SAVE_FAILED = "vivado_save_failed"
 MOVEMENT_PROOF_WRITE_FAILED = "movement_proof_write_failed"
 DETOUR_MOVE_CLEANUP_FAILED = "detour_move_cleanup_failed"
 
-MAX_CANDIDATE_CELLS_CAPPED = "max_candidate_cells_capped"
-MAX_MOVED_CELLS_CAPPED = "max_moved_cells_capped"
-MAX_CANDIDATE_SITES_PER_CELL_CAPPED = "max_candidate_sites_per_cell_capped"
-SEARCH_RADIUS_TILES_CAPPED = "search_radius_tiles_capped"
-MAX_IMPACTED_NETS_CAPPED = "max_impacted_nets_capped"
-MAX_ROUTE_REPAIR_NETS_CAPPED = "max_route_repair_nets_capped"
-MAX_BOUNDARY_ROUTE_COST_CAPPED = "max_boundary_route_cost_capped"
-FENCE_MARGIN_TILES_CAPPED = "fence_margin_tiles_capped"
-TIMEOUT_SEC_CAPPED = "timeout_sec_capped"
-
-
-@dataclass(frozen=True)
-class DetourMoveHardCaps:
-    max_candidate_cells: int
-    max_moved_cells: int
-    max_candidate_sites_per_cell: int
-    search_radius_tiles: int
-    max_impacted_nets: int
-    max_route_repair_nets: int
-    max_boundary_route_cost: float
-    fence_margin_tiles: int
-    timeout_sec: int
-
-
-DETOUR_MOVE_HARD_CAPS_BY_ACTION = {
-    MOVE_DETOUR_GUIDED: DetourMoveHardCaps(
-        max_candidate_cells=16,
-        max_moved_cells=1,
-        max_candidate_sites_per_cell=16,
-        search_radius_tiles=16,
-        max_impacted_nets=12,
-        max_route_repair_nets=12,
-        max_boundary_route_cost=8.0,
-        fence_margin_tiles=0,
-        timeout_sec=240,
-    ),
-    MOVE_DETOUR_GUIDED_FENCE_AWARE: DetourMoveHardCaps(
-        max_candidate_cells=32,
-        max_moved_cells=1,
-        max_candidate_sites_per_cell=32,
-        search_radius_tiles=30,
-        max_impacted_nets=24,
-        max_route_repair_nets=24,
-        max_boundary_route_cost=12.0,
-        fence_margin_tiles=12,
-        timeout_sec=300,
-    ),
-}
-
-_CAP_FIELDS = (
+_PLANNER_COUNT_FIELDS = (
     "max_candidate_cells",
     "max_moved_cells",
     "max_candidate_sites_per_cell",
@@ -121,18 +72,7 @@ _CAP_FIELDS = (
     "fence_margin_tiles",
     "timeout_sec",
 )
-_CAP_REASON_BY_FIELD = {
-    "max_candidate_cells": MAX_CANDIDATE_CELLS_CAPPED,
-    "max_moved_cells": MAX_MOVED_CELLS_CAPPED,
-    "max_candidate_sites_per_cell": MAX_CANDIDATE_SITES_PER_CELL_CAPPED,
-    "search_radius_tiles": SEARCH_RADIUS_TILES_CAPPED,
-    "max_impacted_nets": MAX_IMPACTED_NETS_CAPPED,
-    "max_route_repair_nets": MAX_ROUTE_REPAIR_NETS_CAPPED,
-    "max_boundary_route_cost": MAX_BOUNDARY_ROUTE_COST_CAPPED,
-    "fence_margin_tiles": FENCE_MARGIN_TILES_CAPPED,
-    "timeout_sec": TIMEOUT_SEC_CAPPED,
-}
-_INT_CAP_FIELDS = (
+_INT_PLANNER_COUNT_FIELDS = (
     "max_candidate_cells",
     "max_moved_cells",
     "max_candidate_sites_per_cell",
@@ -170,15 +110,6 @@ class DetourMoveNormalizedParams:
     timeout_sec: int
     preserve_unaffected_route_claims: bool
     action_id: str
-    requested_caps: Mapping[str, int | float]
-
-    @property
-    def cap_profile(self) -> str:
-        if self.action_id == MOVE_DETOUR_GUIDED:
-            return "detour_guided"
-        if self.action_id == MOVE_DETOUR_GUIDED_FENCE_AWARE:
-            return "detour_guided_fence_aware"
-        return "unknown"
 
     @property
     def plan_kind(self) -> str:
@@ -210,15 +141,6 @@ class DetourMoveNormalizedParams:
             "timeout_sec": self.timeout_sec,
             "preserve_unaffected_route_claims": self.preserve_unaffected_route_claims,
         }
-
-    def cap_reason_tags(self) -> tuple[str, ...]:
-        tags: list[str] = []
-        for field in _CAP_FIELDS:
-            requested = self.requested_caps.get(field)
-            if requested is not None and requested != getattr(self, field):
-                tags.append(_CAP_REASON_BY_FIELD[field])
-        return tuple(tags)
-
 
 @dataclass(frozen=True)
 class DetourMovePlan:
@@ -946,30 +868,17 @@ def normalize_detour_move_params(
     if set(params) - allowed_fields:
         raise ValueError(UNSUPPORTED_DETOUR_MOVE_PARAM)
 
-    requested_caps: dict[str, int | float] = {
+    requested_counts: dict[str, int | float] = {
         field: _positive_int(params.get(field), INVALID_DETOUR_MOVE_LIMIT)
-        for field in _INT_CAP_FIELDS
+        for field in _INT_PLANNER_COUNT_FIELDS
     }
-    requested_caps["fence_margin_tiles"] = _nonnegative_int(
+    requested_counts["fence_margin_tiles"] = _nonnegative_int(
         params.get("fence_margin_tiles"),
         INVALID_DETOUR_MOVE_LIMIT,
     )
-    requested_caps["max_boundary_route_cost"] = _finite_nonnegative_number(
+    requested_counts["max_boundary_route_cost"] = _finite_nonnegative_number(
         params.get("max_boundary_route_cost"),
         INVALID_DETOUR_MOVE_LIMIT,
-    )
-    hard_caps = DETOUR_MOVE_HARD_CAPS_BY_ACTION[action_id]
-    normalized_caps: dict[str, int | float] = {
-        field: min(requested_caps[field], getattr(hard_caps, field))
-        for field in _CAP_FIELDS
-    }
-    normalized_caps["max_moved_cells"] = min(
-        int(normalized_caps["max_moved_cells"]),
-        int(normalized_caps["max_candidate_cells"]),
-    )
-    normalized_caps["max_route_repair_nets"] = min(
-        int(normalized_caps["max_route_repair_nets"]),
-        int(normalized_caps["max_impacted_nets"]),
     )
 
     allow_occupied_site_free_bel = _required_bool(
@@ -1016,16 +925,17 @@ def normalize_detour_move_params(
             UNSUPPORTED_DETOUR_MOVE_PARAM,
         ),
         action_id=action_id,
-        requested_caps=requested_caps,
-        max_candidate_cells=int(normalized_caps["max_candidate_cells"]),
-        max_moved_cells=int(normalized_caps["max_moved_cells"]),
-        max_candidate_sites_per_cell=int(normalized_caps["max_candidate_sites_per_cell"]),
-        search_radius_tiles=int(normalized_caps["search_radius_tiles"]),
-        max_impacted_nets=int(normalized_caps["max_impacted_nets"]),
-        max_route_repair_nets=int(normalized_caps["max_route_repair_nets"]),
-        max_boundary_route_cost=float(normalized_caps["max_boundary_route_cost"]),
-        fence_margin_tiles=int(normalized_caps["fence_margin_tiles"]),
-        timeout_sec=int(normalized_caps["timeout_sec"]),
+        max_candidate_cells=int(requested_counts["max_candidate_cells"]),
+        max_moved_cells=int(requested_counts["max_moved_cells"]),
+        max_candidate_sites_per_cell=int(
+            requested_counts["max_candidate_sites_per_cell"]
+        ),
+        search_radius_tiles=int(requested_counts["search_radius_tiles"]),
+        max_impacted_nets=int(requested_counts["max_impacted_nets"]),
+        max_route_repair_nets=int(requested_counts["max_route_repair_nets"]),
+        max_boundary_route_cost=float(requested_counts["max_boundary_route_cost"]),
+        fence_margin_tiles=int(requested_counts["fence_margin_tiles"]),
+        timeout_sec=int(requested_counts["timeout_sec"]),
     )
 
 

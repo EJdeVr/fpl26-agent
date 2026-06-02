@@ -44,8 +44,8 @@ The primary runtime loop is `fpl26_agent.runtime.loop.run_optimizer_loop(...)`.
 7. Validate the selected action and params through `ActionRegistry`.
 8. Prepare and execute the registered action object.
 9. Send mutated candidates to the promotion gate.
-10. Restore or synchronize tool state after rejection or promotion.
-11. Remeasure after promotion.
+10. Restore or synchronize tool state after rejection, promotion, or accepted-neutral checkpoint transition.
+11. Remeasure after any accepted checkpoint.
 12. Return a `RuntimeRunResult` and write benchmark artifacts when run through the benchmark harness.
 
 `MeasurementProvider` is the runtime-facing measurement facade. It owns current-best feature extraction access, derives contest-clock metrics and critical paths from the evidence-first Vivado critical-path export, runs the fast gate, and exposes the underlying `FeatureProvider` to the runtime loop. `runtime.measurement.measure_current_best(...)` remains as a public compatibility API and injection seam, but the default loop path constructs `MeasurementProvider` directly.
@@ -58,7 +58,7 @@ The primary runtime loop is `fpl26_agent.runtime.loop.run_optimizer_loop(...)`.
 
 Vivado is the only authority for signoff timing and legality. RapidWright evidence can guide action choice or generate a candidate, but it is never final proof that a candidate is legal or faster.
 
-The promotion gate is the only path that may make a candidate durable as the official output. Improvement without equivalence is failure, and equivalence without contest-clock Fmax improvement is also not a promoted optimization.
+The promotion gate is the only path that may make a candidate durable as the official output. Improvement without equivalence is failure. A legal, equivalent candidate with unchanged contest-clock Fmax may be accepted as a neutral checkpoint transition, but it is accounted separately from score-improving promotions.
 
 ## Planner Boundary Status
 

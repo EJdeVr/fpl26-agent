@@ -95,12 +95,18 @@ class PromotionSummary:
     promoted_count: int
     rejected_count: int
     promoted_candidate_ids: tuple[str, ...] = ()
+    accepted_neutral_count: int = 0
+    accepted_neutral_candidate_ids: tuple[str, ...] = ()
 
     def to_json_dict(self) -> dict[str, Any]:
         return {
             "promoted_count": self.promoted_count,
             "rejected_count": self.rejected_count,
             "promoted_candidate_ids": list(self.promoted_candidate_ids),
+            "accepted_neutral_count": self.accepted_neutral_count,
+            "accepted_neutral_candidate_ids": list(
+                self.accepted_neutral_candidate_ids
+            ),
         }
 
 
@@ -162,6 +168,10 @@ class RuntimeRunResult:
         return self.promotion.rejected_count
 
     @property
+    def accepted_neutral_count(self) -> int:
+        return self.promotion.accepted_neutral_count
+
+    @property
     def candidate_count(self) -> int:
         return len(self.candidate_records)
 
@@ -193,6 +203,7 @@ class RuntimeRunResult:
                 "promotion": self.promotion.to_json_dict(),
                 "promoted_count": self.promoted_count,
                 "rejected_count": self.rejected_count,
+                "accepted_neutral_count": self.accepted_neutral_count,
                 "tool_calls": self.tool_calls.to_json_dict(),
                 "artifacts": dict(self.artifacts),
                 "artifact_index": (

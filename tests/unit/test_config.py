@@ -4,7 +4,6 @@ import tempfile
 import unittest
 from pathlib import Path
 
-from fpl26_agent.feature_extraction_limits import feature_extraction_limit_hard_max
 from fpl26_agent.config import load_config, repo_root, resolve_path
 
 
@@ -121,27 +120,21 @@ class ConfigTests(unittest.TestCase):
         with self.assertRaisesRegex(ValueError, "high_fanout_min"):
             load_config(FIXTURES / "invalid_config_inf_feature_threshold.yaml")
 
-    def test_feature_extraction_critical_path_count_has_hard_maximum(self) -> None:
-        hard_max = feature_extraction_limit_hard_max("critical_path_count")
+    def test_feature_extraction_critical_path_count_accepts_configured_value(self) -> None:
         default_text = (repo_root() / "configs" / "default.yaml").read_text(
             encoding="utf-8"
         )
         oversized_text = default_text.replace(
             "critical_path_count: 128",
-            f"critical_path_count: {hard_max + 1}",
+            "critical_path_count: 5000",
         )
         with tempfile.TemporaryDirectory() as tmpdir:
-            path = Path(tmpdir) / "oversized_feature_extraction.yaml"
+            path = Path(tmpdir) / "configured_feature_extraction.yaml"
             path.write_text(oversized_text, encoding="utf-8")
 
-            with self.assertRaisesRegex(
-                ValueError,
-                (
-                    "feature_extraction.critical_path_count requested value "
-                    f"{hard_max + 1} exceeds production hard maximum {hard_max}"
-                ),
-            ):
-                load_config(path)
+            config = load_config(path)
+
+        self.assertEqual(config.feature_extraction.critical_path_count, 5000)
 
     def test_resolve_path_uses_repo_root_for_relative_paths(self) -> None:
         resolved = resolve_path("configs/default.yaml")

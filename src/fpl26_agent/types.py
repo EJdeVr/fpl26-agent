@@ -40,6 +40,7 @@ class ActionId(str, Enum):
 class CandidateOutcome(str, Enum):
     BASELINE = "BASELINE"
     PROMOTED = "PROMOTED"
+    ACCEPTED_NEUTRAL = "ACCEPTED_NEUTRAL"
     REJECTED = "REJECTED"
     ROLLED_BACK = "ROLLED_BACK"
 

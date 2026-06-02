@@ -17,17 +17,39 @@ class PromotionMetricsTests(unittest.TestCase):
         )
 
         self.assertTrue(delta.improved)
+        self.assertFalse(delta.neutral)
         self.assertAlmostEqual(delta.delta_fmax_mhz, 8.608321, places=6)
         self.assertAlmostEqual(delta.delta_wns_ns, 0.15, places=6)
         self.assertIsNone(delta.rejection_reason)
 
-    def test_no_gain_uses_stable_reason_code(self) -> None:
+    def test_exact_no_gain_is_neutral_without_rejection_reason(self) -> None:
         delta = compare_promotion_metrics(
             contest_before=_metrics(wns=-0.25, fmax=235.294118),
             contest_after=_metrics(wns=-0.25, fmax=235.294118),
         )
 
         self.assertFalse(delta.improved)
+        self.assertTrue(delta.neutral)
+        self.assertIsNone(delta.rejection_reason)
+
+    def test_sub_micro_mhz_rounding_delta_is_neutral(self) -> None:
+        delta = compare_promotion_metrics(
+            contest_before=_metrics(wns=-14.453, fmax=62.53517603652055),
+            contest_after=_metrics(wns=-14.453, fmax=62.535176),
+        )
+
+        self.assertFalse(delta.improved)
+        self.assertTrue(delta.neutral)
+        self.assertIsNone(delta.rejection_reason)
+
+    def test_regression_uses_stable_reason_code(self) -> None:
+        delta = compare_promotion_metrics(
+            contest_before=_metrics(wns=-0.25, fmax=235.294118),
+            contest_after=_metrics(wns=-0.26, fmax=234.741784),
+        )
+
+        self.assertFalse(delta.improved)
+        self.assertFalse(delta.neutral)
         self.assertEqual(delta.rejection_reason, NO_CONTEST_FMAX_GAIN)
 
     def test_rejects_different_contest_clock_names(self) -> None:

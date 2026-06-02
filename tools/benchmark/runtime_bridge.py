@@ -284,6 +284,7 @@ def _project_timeline_details(
         "operation",
         "planner",
         "producer",
+        "accepted_neutral_count",
         "promoted_count",
         "requested_segment_count",
         "runtime",
@@ -842,6 +843,7 @@ def run_one_scenario(
                 "stop_reason": result.stop_reason,
                 "candidate_count": result.candidate_count,
                 "promoted_count": result.promoted_count,
+                "accepted_neutral_count": result.accepted_neutral_count,
                 "recipe_provenance_count": len(result.artifacts["recipe_provenance_artifact_paths"]),
                 "movement_proof_count": len(result.artifacts["movement_proof_artifact_paths"]),
                 "catalog_mode": result.catalog_mode,
@@ -1044,6 +1046,7 @@ def run_one_scenario(
                 "final_official": final_identity.to_dict(),
                 "candidate_count": len(candidate_records),
                 "promoted_count": result.promoted_count,
+                "accepted_neutral_count": result.accepted_neutral_count,
                 "rejected_count": len([c for c in candidate_records if c.get("outcome") == CandidateOutcome.REJECTED.value]),
                 "artifact_counts": {key: len(value) if isinstance(value, list) else value for key, value in artifacts.items()},
                 "event_counts": event_counts,
@@ -1138,6 +1141,9 @@ def run_one_scenario(
         "final_official": None if final_identity is None else final_identity.to_dict(),
         "candidate_count": 0 if result is None else result.candidate_count,
         "promoted_count": None if result is None else result.promoted_count,
+        "accepted_neutral_count": (
+            None if result is None else result.accepted_neutral_count
+        ),
         "stop_reason": None if result is None else result.stop_reason,
         "event_counts": event_counts,
         "tool_state_evidence": tool_state_evidence(event_counts, result=result),
@@ -1412,9 +1418,10 @@ def classify_control_loop_safety(
                     "planner_rejection_without_fpga_evidence:"
                     f"{candidate.get('candidate_id')}"
                 )
-    if result.promoted_count == 0:
+    accepted_neutral_count = int(getattr(result, "accepted_neutral_count", 0))
+    if result.promoted_count + accepted_neutral_count == 0:
         if input_before_sha256 != final_official_sha256:
-            failures.append("official_hash_changed_without_promotion")
+            failures.append("official_hash_changed_without_accepted_checkpoint")
     if len(artifacts["candidate_artifact_paths"]) < len(candidate_records):
         failures.append("missing_candidate_artifact")
     if len(artifacts["movement_proof_artifact_paths"]) < len(movement_proof_records):
@@ -1425,7 +1432,7 @@ def classify_control_loop_safety(
         [
             candidate
             for candidate in candidate_records
-            if candidate.get("outcome") != CandidateOutcome.PROMOTED.value
+            if candidate.get("outcome") == CandidateOutcome.REJECTED.value
         ]
     )
     if rejected_candidate_count and not artifacts["regression_log_exists"]:
@@ -1487,6 +1494,7 @@ def classify_control_loop_safety(
     expected_max_rw_reloads = (
         1
         + int(result.promoted_count)
+        + accepted_neutral_count
         + rejected_count
         + len(failed_movement_mutations)
         + promotion_failed_vivado_only_count
@@ -1589,6 +1597,7 @@ def tool_state_evidence(
         "source": "benchmark_tool_call_counters",
     }
     promoted_count = 0 if result is None else result.promoted_count
+    accepted_neutral_count = 0 if result is None else result.accepted_neutral_count
     restore_count = _tool_state_counter(snapshots, "restore_count")
     return {
         "before_action_state": _tool_state_snapshot(snapshots, "before_action"),
@@ -1603,6 +1612,11 @@ def tool_state_evidence(
         "promote_count": {
             "available": result is not None,
             "value": promoted_count,
+            "source": "normalized_runtime_result",
+        },
+        "accepted_neutral_count": {
+            "available": result is not None,
+            "value": accepted_neutral_count,
             "source": "normalized_runtime_result",
         },
     }
@@ -1942,6 +1956,7 @@ def print_scenario_record(record: dict[str, Any]) -> None:
     print(f"Elapsed: {record['elapsed_sec']:.3f}s")
     print(f"Candidates: {record['candidate_count']}")
     print(f"Promoted: {record['promoted_count'] if record['promoted_count'] is not None else ''}")
+    print(f"Accepted neutral: {record.get('accepted_neutral_count') if record.get('accepted_neutral_count') is not None else ''}")
     print(f"Stop reason: {record['stop_reason'] or ''}")
     print(f"Vivado opens: {record['event_counts']['vivado_open_checkpoint_count']}")
     print(f"RW reloads: {record['event_counts']['rw_reload_count']}")

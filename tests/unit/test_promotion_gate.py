@@ -101,11 +101,11 @@ class PromotionGateTests(unittest.TestCase):
         self.assertTrue(_candidate_records(self.artifact_root))
         self.assertTrue((self.artifact_root / "runs" / "bench" / "run-001" / "regressions.jsonl").exists())
 
-    def test_no_gain_rejects_before_equivalence_and_rolls_back(self) -> None:
+    def test_fmax_regression_rejects_before_equivalence_and_rolls_back(self) -> None:
         scratch = self.manager.create_scratch(2)
         session = FakePromotionSession(
             fast_gate=_fast_gate(),
-            contest_after=_metrics(wns=-0.25, fmax=235.294118),
+            contest_after=_metrics(wns=-0.26, fmax=234.741784),
         )
 
         gate_result = run_promotion_gate(
@@ -121,7 +121,39 @@ class PromotionGateTests(unittest.TestCase):
         self.assertEqual(session.opened[-1], self.official.resolve())
         self.assertFalse(scratch.path.exists())
 
-    def test_no_gain_uses_replication_certificate_physical_diagnosis(self) -> None:
+    def test_exact_neutral_candidate_accepts_and_promotes_checkpoint(self) -> None:
+        scratch = self.manager.create_scratch(3)
+        scratch.path.write_text("candidate", encoding="utf-8")
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.25, fmax=235.294118),
+            logical_content={
+                self.official.resolve(): "same_logical_netlist",
+                scratch.path.resolve(): "same_logical_netlist",
+            },
+        )
+        rw_worker = FakeRwWorker()
+
+        gate_result = run_promotion_gate(
+            request=self._request(scratch.path),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=rw_worker,
+        )
+        result = gate_result.candidate_result
+
+        self.assertEqual(result.outcome, CandidateOutcome.ACCEPTED_NEUTRAL)
+        self.assertFalse(result.promoted)
+        self.assertIsNone(result.rejection_reason)
+        self.assertIsNone(result.rollback_source)
+        self.assertEqual(result.delta_fmax_mhz, 0.0)
+        self.assertEqual(result.equivalence_outcome, EquivalenceOutcome.PASS)
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate")
+        self.assertEqual(session.opened[-1], self.official.resolve())
+        self.assertEqual(rw_worker.reloaded[-1], self.official.resolve())
+        self.assertFalse(scratch.path.exists())
+
+    def test_fmax_regression_uses_replication_certificate_physical_diagnosis(self) -> None:
         scratch = self.manager.create_scratch(22)
         certificate = WORK / "ff_replication_certificate.json"
         certificate.write_text(
@@ -142,7 +174,7 @@ class PromotionGateTests(unittest.TestCase):
         )
         session = FakePromotionSession(
             fast_gate=_fast_gate(),
-            contest_after=_metrics(wns=-0.25, fmax=235.294118),
+            contest_after=_metrics(wns=-0.26, fmax=234.741784),
         )
 
         gate_result = run_promotion_gate(
@@ -158,7 +190,7 @@ class PromotionGateTests(unittest.TestCase):
         )
         self.assertIsNone(gate_result.equivalence_result)
 
-    def test_no_gain_diagnoses_large_fanout_boundary_cost(self) -> None:
+    def test_fmax_regression_diagnoses_large_fanout_boundary_cost(self) -> None:
         scratch = self.manager.create_scratch(32)
         certificate = WORK / "ff_replication_large_fanout_certificate.json"
         certificate.write_text(
@@ -202,7 +234,7 @@ class PromotionGateTests(unittest.TestCase):
         )
         self.assertIsNone(gate_result.equivalence_result)
 
-    def test_no_gain_diagnoses_large_fanout_noncritical_split(self) -> None:
+    def test_fmax_regression_diagnoses_large_fanout_noncritical_split(self) -> None:
         scratch = self.manager.create_scratch(33)
         certificate = WORK / "ff_replication_large_fanout_noncritical_certificate.json"
         certificate.write_text(
@@ -231,7 +263,7 @@ class PromotionGateTests(unittest.TestCase):
         )
         session = FakePromotionSession(
             fast_gate=_fast_gate(),
-            contest_after=_metrics(wns=-0.25, fmax=235.294118),
+            contest_after=_metrics(wns=-0.26, fmax=234.741784),
         )
 
         gate_result = run_promotion_gate(
@@ -247,7 +279,7 @@ class PromotionGateTests(unittest.TestCase):
         )
         self.assertIsNone(gate_result.equivalence_result)
 
-    def test_no_gain_uses_lut_replication_certificate_physical_diagnosis(self) -> None:
+    def test_fmax_regression_uses_lut_replication_certificate_physical_diagnosis(self) -> None:
         scratch = self.manager.create_scratch(34)
         certificate = WORK / "lut_replication_certificate.json"
         certificate.write_text(
@@ -295,7 +327,7 @@ class PromotionGateTests(unittest.TestCase):
         )
         self.assertIsNone(gate_result.equivalence_result)
 
-    def test_no_gain_uses_short_cone_replication_certificate_diagnosis(self) -> None:
+    def test_fmax_regression_uses_short_cone_replication_certificate_diagnosis(self) -> None:
         scratch = self.manager.create_scratch(35)
         certificate = WORK / "short_cone_replication_certificate.json"
         certificate.write_text(
@@ -352,7 +384,7 @@ class PromotionGateTests(unittest.TestCase):
         )
         self.assertIsNone(gate_result.equivalence_result)
 
-    def test_no_gain_uses_equivalent_driver_certificate_diagnosis(self) -> None:
+    def test_fmax_regression_uses_equivalent_driver_certificate_diagnosis(self) -> None:
         scratch = self.manager.create_scratch(36)
         certificate = WORK / "equivalent_driver_rewire_certificate.json"
         certificate.write_text(
@@ -564,6 +596,67 @@ class PromotionGateTests(unittest.TestCase):
         self.assertEqual([call[0] for call in session.logical_edif_exports], [self.official.resolve()])
         self.assertEqual(len(session.current_logical_edif_exports), 1)
 
+    def test_loaded_neutral_candidate_accepts_and_reconciles_like_promotion(self) -> None:
+        lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
+        session = FakePromotionSession(
+            fast_gate=_fast_gate(),
+            contest_after=_metrics(wns=-0.25, fmax=235.294118),
+            logical_content={
+                self.official.resolve(): "same_logical_netlist",
+            },
+            current_logical_content="same_logical_netlist",
+        )
+        rw_worker = FakeRwWorker()
+        lifecycle.load_initial_working_best(
+            vivado_session=session,
+            rw_worker=rw_worker,
+        )
+        cache = OfficialLogicalFingerprintCache()
+        cache.store(
+            identity=fingerprint_checkpoint(self.official),
+            fingerprint=build_logical_fingerprint(
+                vivado_session=session,
+                checkpoint_path=self.official,
+                artifact_dir=self.artifact_root / "equivalence" / "bench" / "run-001",
+                label="generation_0000_current_best_before",
+            ),
+        )
+        candidate_id = "candidate-loaded-neutral"
+        lifecycle.mark_vivado_dirty(candidate_id=candidate_id, reason="physopt")
+        scratch = self.manager.scratch_path(25).resolve()
+        scratch.parent.mkdir(parents=True, exist_ok=True)
+        scratch.write_text("candidate-neutral", encoding="utf-8")
+        lifecycle.record_saved_candidate(
+            candidate_id=candidate_id,
+            candidate_path=scratch,
+            source_engine=EngineName.VIVADO,
+            output_source=CandidateOutputSource.VIVADO_CURRENT,
+        )
+
+        gate_result = run_promotion_gate(
+            request=self._request(scratch, candidate_id=candidate_id),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=rw_worker,
+            official_fingerprint_cache=cache,
+            checkpoint_lifecycle=lifecycle,
+        )
+        result = gate_result.candidate_result
+
+        self.assertEqual(result.outcome, CandidateOutcome.ACCEPTED_NEUTRAL)
+        self.assertFalse(result.promoted)
+        self.assertIsNone(result.rejection_reason)
+        self.assertIsNone(result.rollback_source)
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate-neutral")
+        self.assertEqual(lifecycle.generation_id, 1)
+        self.assertTrue(lifecycle.current_vivado_clean_best_valid())
+        self.assertEqual(lifecycle.feature_checkpoint_identity().path, self.official.resolve())
+        self.assertEqual(session.opened, [lifecycle.working_best_path(0)])
+        self.assertEqual(
+            rw_worker.reloaded,
+            [lifecycle.working_best_path(0), self.official.resolve()],
+        )
+
     def test_loaded_candidate_persistence_failure_preserves_promoted_lifecycle_state(self) -> None:
         lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
         session = FakePromotionSession(
@@ -735,11 +828,11 @@ class PromotionGateTests(unittest.TestCase):
             ],
         )
 
-    def test_lifecycle_path_fallback_no_gain_reconciles_clean_best(self) -> None:
+    def test_lifecycle_path_fallback_regression_reconciles_clean_best(self) -> None:
         lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
         session = FakePromotionSession(
             fast_gate=_fast_gate(),
-            contest_after=_metrics(wns=-0.25, fmax=235.294118),
+            contest_after=_metrics(wns=-0.26, fmax=234.741784),
         )
         initial_rw = FakeRwWorker()
         lifecycle.load_initial_working_best(
@@ -820,7 +913,7 @@ class PromotionGateTests(unittest.TestCase):
         lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
         session = FakePromotionSession(
             fast_gate=_fast_gate(),
-            contest_after=_metrics(wns=-0.25, fmax=235.294118),
+            contest_after=_metrics(wns=-0.26, fmax=234.741784),
         )
         lifecycle.load_initial_working_best(
             vivado_session=session,
@@ -850,7 +943,7 @@ class PromotionGateTests(unittest.TestCase):
         lifecycle = CheckpointLifecycle(checkpoint_manager=self.manager)
         session = FakePromotionSession(
             fast_gate=_fast_gate(),
-            contest_after=_metrics(wns=-0.25, fmax=235.294118),
+            contest_after=_metrics(wns=-0.26, fmax=234.741784),
         )
         lifecycle.load_initial_working_best(
             vivado_session=session,
@@ -1087,11 +1180,11 @@ class PromotionGateTests(unittest.TestCase):
 
         self.assertFalse(scratch.path.exists())
 
-    def test_no_gain_rejection_surfaces_vivado_rollback_reload_failure(self) -> None:
+    def test_regression_rejection_surfaces_vivado_rollback_reload_failure(self) -> None:
         scratch = self.manager.create_scratch(12)
         session = FakePromotionSession(
             fast_gate=_fast_gate(),
-            contest_after=_metrics(wns=-0.25, fmax=235.294118),
+            contest_after=_metrics(wns=-0.26, fmax=234.741784),
             fail_open_for={self.official.resolve()},
         )
 

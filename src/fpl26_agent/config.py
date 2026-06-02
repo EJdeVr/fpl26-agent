@@ -58,6 +58,11 @@ class FeatureExtractionConfig:
     high_fanout_min: int
     nworst: int = 20
     top_k_candidate_groups: int = 8
+    path_group_seed_pool_size: int = 500
+    path_group_seed_pool_nworst: int = 500
+    path_group_seed_pool_unique_probe_timeout_sec: int = 180
+    path_group_seed_pool_fallback_size: int = 1000
+    path_group_seed_pool_fallback_nworst: int = 1
     timing_path_max_ordered_pins: int = 4096
     rw_mapping_max_representative_paths_per_group: int = 256
     rw_mapping_max_ordered_pins_per_group: int = 8192
@@ -99,6 +104,16 @@ class FeatureExtractionConfig:
         for field_name, policy_name in (
             ("nworst", "nworst"),
             ("top_k_candidate_groups", "top_k_candidate_groups"),
+            ("path_group_seed_pool_size", "path_group_seed_pool_size"),
+            ("path_group_seed_pool_nworst", "path_group_seed_pool_nworst"),
+            (
+                "path_group_seed_pool_fallback_size",
+                "path_group_seed_pool_fallback_size",
+            ),
+            (
+                "path_group_seed_pool_fallback_nworst",
+                "path_group_seed_pool_fallback_nworst",
+            ),
             ("timing_path_max_ordered_pins", "timing_path_max_ordered_pins"),
             (
                 "rw_mapping_max_representative_paths_per_group",
@@ -147,12 +162,32 @@ class FeatureExtractionConfig:
                 f"feature_extraction.{field_name}",
                 policy_name=policy_name,
             )
+        if (
+            not isinstance(self.path_group_seed_pool_unique_probe_timeout_sec, int)
+            or isinstance(self.path_group_seed_pool_unique_probe_timeout_sec, bool)
+            or self.path_group_seed_pool_unique_probe_timeout_sec <= 0
+        ):
+            raise ValueError(
+                "feature_extraction.path_group_seed_pool.unique_probe_timeout_sec "
+                "must be positive"
+            )
     def to_dict(self) -> dict[str, Any]:
         return {
             "critical_path_count": self.critical_path_count,
             "high_fanout_min": self.high_fanout_min,
             "nworst": self.nworst,
             "top_k_candidate_groups": self.top_k_candidate_groups,
+            "path_group_seed_pool": {
+                "size": self.path_group_seed_pool_size,
+                "nworst": self.path_group_seed_pool_nworst,
+                "unique_probe_timeout_sec": (
+                    self.path_group_seed_pool_unique_probe_timeout_sec
+                ),
+                "fallback": {
+                    "size": self.path_group_seed_pool_fallback_size,
+                    "nworst": self.path_group_seed_pool_fallback_nworst,
+                },
+            },
             "timing_path_object_export": {
                 "max_ordered_pins": self.timing_path_max_ordered_pins,
             },
@@ -307,6 +342,14 @@ def load_config(
     vivado_raw = _require_mapping(raw, "vivado")
     rw_worker_raw = _require_mapping(raw, "rw_worker")
     feature_extraction_raw = _require_mapping(raw, "feature_extraction")
+    path_group_seed_pool_raw = _optional_mapping(
+        feature_extraction_raw,
+        "path_group_seed_pool",
+    )
+    path_group_seed_pool_fallback_raw = _optional_mapping(
+        path_group_seed_pool_raw,
+        "fallback",
+    )
     timing_path_object_export_raw = _optional_mapping(
         feature_extraction_raw,
         "timing_path_object_export",
@@ -401,6 +444,51 @@ def load_config(
                 feature_extraction_raw,
                 "top_k_candidate_groups",
                 default=8,
+            ),
+            path_group_seed_pool_size=_optional_positive_int(
+                path_group_seed_pool_raw,
+                "size",
+                default=_optional_positive_int(
+                    feature_extraction_raw,
+                    "path_group_seed_pool_size",
+                    default=500,
+                ),
+            ),
+            path_group_seed_pool_nworst=_optional_positive_int(
+                path_group_seed_pool_raw,
+                "nworst",
+                default=_optional_positive_int(
+                    feature_extraction_raw,
+                    "path_group_seed_pool_nworst",
+                    default=500,
+                ),
+            ),
+            path_group_seed_pool_unique_probe_timeout_sec=_optional_positive_int(
+                path_group_seed_pool_raw,
+                "unique_probe_timeout_sec",
+                default=_optional_positive_int(
+                    feature_extraction_raw,
+                    "path_group_seed_pool_unique_probe_timeout_sec",
+                    default=180,
+                ),
+            ),
+            path_group_seed_pool_fallback_size=_optional_positive_int(
+                path_group_seed_pool_fallback_raw,
+                "size",
+                default=_optional_positive_int(
+                    feature_extraction_raw,
+                    "path_group_seed_pool_fallback_size",
+                    default=1000,
+                ),
+            ),
+            path_group_seed_pool_fallback_nworst=_optional_positive_int(
+                path_group_seed_pool_fallback_raw,
+                "nworst",
+                default=_optional_positive_int(
+                    feature_extraction_raw,
+                    "path_group_seed_pool_fallback_nworst",
+                    default=1,
+                ),
             ),
             timing_path_max_ordered_pins=_optional_positive_int(
                 timing_path_object_export_raw,
@@ -642,6 +730,7 @@ _FEATURE_OVERRIDE_KEYS = {
     "global_fanout_top_net_limit",
     "high_fanout_min",
     "nworst",
+    "path_group_seed_pool",
     "rapidwright_fanout",
     "rapidwright_geometry",
     "rapidwright_mapping_payload",

@@ -3,7 +3,6 @@ from __future__ import annotations
 import unittest
 from pathlib import Path
 
-from fpl26_agent.feature_extraction_limits import feature_extraction_limit_hard_max
 from fpl26_agent.features.extraction import (
     FeatureEvidenceExtractionConfig,
     _export_timing_truth_snapshot_with_strategy,
@@ -131,33 +130,9 @@ class VivadoTimingTruthSnapshotTests(unittest.TestCase):
         with self.assertRaisesRegex(VivadoTimingExportError, "setup_clock_skew_ns"):
             parse_timing_truth_snapshot_output(output)
 
-    def test_export_function_rejects_invalid_limits_before_running_tcl(self) -> None:
+    def test_export_function_rejects_malformed_counts_before_running_tcl(self) -> None:
         session = _FailIfRunTclSession()
 
-        with self.assertRaisesRegex(
-            VivadoTimingExportError,
-            "path_group_seed_pool_size requested value",
-        ):
-            export_timing_truth_snapshot(
-                session,
-                "clk_fpl26contest",
-                seed_pool_size=feature_extraction_limit_hard_max(
-                    "path_group_seed_pool_size"
-                )
-                + 1,
-            )
-        with self.assertRaisesRegex(
-            VivadoTimingExportError,
-            "path_group_seed_pool_nworst requested value",
-        ):
-            export_timing_truth_snapshot(
-                session,
-                "clk_fpl26contest",
-                seed_pool_nworst=feature_extraction_limit_hard_max(
-                    "path_group_seed_pool_nworst"
-                )
-                + 1,
-            )
         with self.assertRaisesRegex(VivadoTimingExportError, "must be positive"):
             export_timing_truth_snapshot(session, "clk_fpl26contest", seed_pool_size=0)
 
@@ -219,7 +194,7 @@ class VivadoTimingTruthSnapshotTests(unittest.TestCase):
             queried=1,
             failing=1,
             header_kwargs={
-                "max_paths": 2000,
+                "max_paths": 1000,
                 "nworst": 1,
                 "unique_pins": "false",
                 "strategy": SEED_POOL_STRATEGY_FALLBACK,
@@ -243,7 +218,7 @@ class VivadoTimingTruthSnapshotTests(unittest.TestCase):
 
         self.assertEqual(state.selected_strategy, SEED_POOL_STRATEGY_FALLBACK)
         self.assertEqual(snapshot.query_strategy, SEED_POOL_STRATEGY_FALLBACK)
-        self.assertEqual(snapshot.max_paths_requested, 2000)
+        self.assertEqual(snapshot.max_paths_requested, 1000)
         self.assertFalse(snapshot.unique_pins)
         self.assertEqual(session.terminated_reasons, ["seed_pool_unique_probe_timeout"])
         self.assertEqual(session.started_count, 1)
@@ -261,8 +236,8 @@ class VivadoTimingTruthSnapshotTests(unittest.TestCase):
             timing_path_max_ordered_pins=8,
         )
         self.assertEqual(session.timeouts[-1], None)
-        self.assertIn("2000 1", session.scripts[-1])
-        self.assertIn("false {-} {nonunique_2000_1_after_unique_timeout}", session.scripts[-1])
+        self.assertIn("1000 1", session.scripts[-1])
+        self.assertIn("false {-} {nonunique_after_unique_timeout}", session.scripts[-1])
 
 
 class _FailIfRunTclSession:

@@ -93,81 +93,7 @@ VIVADO_SAVE_FAILED = "vivado_save_failed"
 REPLICATION_CERTIFICATE_WRITE_FAILED = "replication_certificate_write_failed"
 REPLICATION_CLEANUP_FAILED = "replication_cleanup_failed"
 
-MAX_CANDIDATE_OBJECTS_CAPPED = "max_candidate_objects_capped"
-MAX_PATHS_SCANNED_CAPPED = "max_paths_scanned_capped"
-MAX_CANDIDATE_SINKS_CAPPED = "max_candidate_sinks_capped"
-MAX_SINK_GROUPS_CAPPED = "max_sink_groups_capped"
-MAX_REPLICAS_CAPPED = "max_replicas_capped"
-MAX_CONE_CELLS_CAPPED = "max_cone_cells_capped"
-MAX_CONE_DEPTH_CAPPED = "max_cone_depth_capped"
-MAX_CHANGED_CELLS_CAPPED = "max_changed_cells_capped"
-MAX_CHANGED_NETS_CAPPED = "max_changed_nets_capped"
-PLACEMENT_SEARCH_RADIUS_CAPPED = "placement_search_radius_tiles_capped"
-TIMEOUT_SEC_CAPPED = "timeout_sec_capped"
-CLUSTERED_SANDBOX_WORKER_COUNT_CAPPED = "clustered_sandbox_worker_count_capped"
-CLUSTERED_SANDBOX_GLOBAL_CANDIDATE_CAP_CAPPED = (
-    "clustered_sandbox_global_candidate_cap_capped"
-)
-CLUSTERED_SANDBOX_PROBE_BUDGET_CAPPED = "clustered_sandbox_probe_budget_capped"
-
-
-@dataclass(frozen=True)
-class ClusteredReplicationHardCaps:
-    max_candidate_objects: int
-    max_paths_scanned: int
-    max_candidate_sinks: int
-    max_sink_groups: int
-    max_replicas: int
-    max_cone_cells: int
-    max_cone_depth: int
-    max_changed_cells: int
-    max_changed_nets: int
-    placement_search_radius_tiles: int
-    timeout_sec: int
-    clustered_sandbox_worker_count: int
-    clustered_sandbox_global_candidate_cap: int
-    clustered_sandbox_probe_budget: int
-
-
-# Presets are the policy surface. These code constants are hard safety caps so
-# accidentally broad YAML cannot expand the first replication planner into an
-# implementation-wide rewrite.
-CLUSTERED_REPLICATION_HARD_CAPS_BY_ACTION = {
-    REPLICATE_CLUSTERED_SMALL: ClusteredReplicationHardCaps(
-        max_candidate_objects=24,
-        max_paths_scanned=16,
-        max_candidate_sinks=64,
-        max_sink_groups=2,
-        max_replicas=1,
-        max_cone_cells=6,
-        max_cone_depth=3,
-        max_changed_cells=8,
-        max_changed_nets=10,
-        placement_search_radius_tiles=16,
-        timeout_sec=240,
-        clustered_sandbox_worker_count=8,
-        clustered_sandbox_global_candidate_cap=5,
-        clustered_sandbox_probe_budget=512,
-    ),
-    REPLICATE_CLUSTERED_MEDIUM: ClusteredReplicationHardCaps(
-        max_candidate_objects=48,
-        max_paths_scanned=64,
-        max_candidate_sinks=160,
-        max_sink_groups=33,
-        max_replicas=32,
-        max_cone_cells=16,
-        max_cone_depth=5,
-        max_changed_cells=32,
-        max_changed_nets=40,
-        placement_search_radius_tiles=40,
-        timeout_sec=420,
-        clustered_sandbox_worker_count=8,
-        clustered_sandbox_global_candidate_cap=5,
-        clustered_sandbox_probe_budget=1024,
-    ),
-}
-
-_CAP_FIELDS = (
+_PLANNER_COUNT_FIELDS = (
     "max_candidate_objects",
     "max_paths_scanned",
     "max_candidate_sinks",
@@ -183,24 +109,6 @@ _CAP_FIELDS = (
     "clustered_sandbox_global_candidate_cap",
     "clustered_sandbox_probe_budget",
 )
-_CAP_REASON_BY_FIELD = {
-    "max_candidate_objects": MAX_CANDIDATE_OBJECTS_CAPPED,
-    "max_paths_scanned": MAX_PATHS_SCANNED_CAPPED,
-    "max_candidate_sinks": MAX_CANDIDATE_SINKS_CAPPED,
-    "max_sink_groups": MAX_SINK_GROUPS_CAPPED,
-    "max_replicas": MAX_REPLICAS_CAPPED,
-    "max_cone_cells": MAX_CONE_CELLS_CAPPED,
-    "max_cone_depth": MAX_CONE_DEPTH_CAPPED,
-    "max_changed_cells": MAX_CHANGED_CELLS_CAPPED,
-    "max_changed_nets": MAX_CHANGED_NETS_CAPPED,
-    "placement_search_radius_tiles": PLACEMENT_SEARCH_RADIUS_CAPPED,
-    "timeout_sec": TIMEOUT_SEC_CAPPED,
-    "clustered_sandbox_worker_count": CLUSTERED_SANDBOX_WORKER_COUNT_CAPPED,
-    "clustered_sandbox_global_candidate_cap": (
-        CLUSTERED_SANDBOX_GLOBAL_CANDIDATE_CAP_CAPPED
-    ),
-    "clustered_sandbox_probe_budget": CLUSTERED_SANDBOX_PROBE_BUDGET_CAPPED,
-}
 
 _TIMING_ESTIMATE_FIELDS = (
     "timing_estimate_enabled",
@@ -289,15 +197,6 @@ class ClusteredReplicationNormalizedParams:
     short_cone_model_positive_cap_bump_min_benefit_ps: float
     short_cone_model_positive_cap_bump_max_candidates: int
     action_id: str
-    requested_caps: Mapping[str, int]
-
-    @property
-    def cap_profile(self) -> str:
-        if self.action_id == REPLICATE_CLUSTERED_SMALL:
-            return "small"
-        if self.action_id == REPLICATE_CLUSTERED_MEDIUM:
-            return "medium"
-        return "unknown"
 
     @property
     def planner_algorithm(self) -> str:
@@ -387,15 +286,6 @@ class ClusteredReplicationNormalizedParams:
                 self.short_cone_model_positive_cap_bump_max_candidates
             ),
         }
-
-    def cap_reason_tags(self) -> tuple[str, ...]:
-        tags: list[str] = []
-        for field in _CAP_FIELDS:
-            requested = self.requested_caps.get(field)
-            if requested is not None and requested != getattr(self, field):
-                tags.append(_CAP_REASON_BY_FIELD[field])
-        return tuple(tags)
-
 
 @dataclass(frozen=True)
 class ClusteredReplicationPlan:
@@ -528,7 +418,6 @@ class ClusteredReplicationPlan:
             "certificate_kind": CLUSTERED_REPLICATION_CERTIFICATE_KIND,
             "action_id": self.action_id,
             "preset_ref": self.preset_ref,
-            "cap_profile": self.normalized_params.cap_profile,
             "normalized_action_params": self.normalized_params.to_action_params(),
             "selected_planner_caps": self.normalized_params.selected_planner_caps(),
             "source_checkpoint_identity": dict(self.source_checkpoint_identity),
@@ -607,31 +496,12 @@ def normalize_clustered_replication_params(
     if set(params) - allowed_fields:
         raise ValueError(UNSUPPORTED_REPLICATION_PARAM)
     allowed_types = _normalize_replication_types(params.get("allowed_replication_types"))
-    requested_caps = {
+    normalized_counts = {
         field: _positive_int(params.get(field), INVALID_REPLICATION_LIMIT)
-        for field in _CAP_FIELDS
+        for field in _PLANNER_COUNT_FIELDS
     }
-    hard_caps = CLUSTERED_REPLICATION_HARD_CAPS_BY_ACTION[action_id]
-    normalized_caps = {
-        field: min(requested_caps[field], int(getattr(hard_caps, field)))
-        for field in _CAP_FIELDS
-    }
-    if normalized_caps["max_sink_groups"] < 2:
+    if normalized_counts["max_sink_groups"] < 2:
         raise ValueError(INVALID_REPLICATION_LIMIT)
-    # Replica count is not an independent medium/small magic number.  It is a
-    # topology capacity derived from the number of sink groups and from the
-    # broad changed-object budget: a controlled FF clone consumes at least one
-    # new cell and one new Q net, and certificates must keep every group exact.
-    replica_group_cap = normalized_caps["max_sink_groups"] - 1
-    replica_topology_cap = min(
-        replica_group_cap,
-        normalized_caps["max_changed_cells"],
-        max(1, normalized_caps["max_changed_nets"] - 1),
-    )
-    normalized_caps["max_replicas"] = min(
-        normalized_caps["max_replicas"],
-        replica_topology_cap,
-    )
     cluster_policy = str(params.get("cluster_policy") or "")
     if cluster_policy not in SUPPORTED_CLUSTER_POLICIES:
         raise ValueError(INVALID_CLUSTER_POLICY)
@@ -813,8 +683,7 @@ def normalize_clustered_replication_params(
             short_cone_model_positive_cap_bump_max_candidates
         ),
         action_id=action_id,
-        requested_caps=requested_caps,
-        **normalized_caps,
+        **normalized_counts,
     )
 
 
@@ -860,7 +729,6 @@ def build_clustered_replication_plan_request(
         "certificate_kind": CLUSTERED_REPLICATION_CERTIFICATE_KIND,
         "action_id": action_id,
         "preset_ref": preset_ref,
-        "cap_profile": normalized.cap_profile,
         "action_params": normalized.to_action_params(),
         "selected_planner_caps": normalized.selected_planner_caps(),
         "source_checkpoint_identity": source_identity,
@@ -869,7 +737,6 @@ def build_clustered_replication_plan_request(
         "reason_tags": [
             "fresh_contest_critical_paths",
             "rw_current_design_identity_required",
-            *normalized.cap_reason_tags(),
         ],
     }
 

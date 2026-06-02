@@ -98,6 +98,45 @@ class CandidateResultTests(unittest.TestCase):
         self.assertEqual(serialized["contest_after"]["wns_ns"], -0.10)
         self.assertEqual(serialized["equivalence_outcome"], "PASS")
 
+    def test_accepted_neutral_candidate_serializes_without_rejection(self) -> None:
+        metrics = ContestClockMetrics(
+            clock_name="clk_fpl26contest",
+            period_ns=4.0,
+            wns_ns=-0.25,
+            fmax_mhz=235.294118,
+            path_group="clk_fpl26contest",
+        )
+        result = CandidateResult(
+            candidate_id="candidate-neutral",
+            iteration=2,
+            action_id="test.validation_action",
+            action_params={},
+            checkpoint_path=Path("scratch_2.dcp"),
+            scratch_dcp=Path("scratch_2.dcp"),
+            official_output=Path("official_output.dcp"),
+            contest_before=metrics,
+            contest_after=metrics,
+            delta_fmax_mhz=0.0,
+            delta_wns_ns=0.0,
+            fast_gate=_fast_gate(route_ok=True),
+            outcome=CandidateOutcome.ACCEPTED_NEUTRAL,
+            promoted=False,
+            rejection_reason=None,
+            rollback_source=None,
+            equivalence_required=True,
+            equivalence_mode=EquivalenceMode.EXACT_LOGICAL_HASH,
+            equivalence_ok=True,
+            equivalence_outcome=EquivalenceOutcome.PASS,
+            equivalence_artifact_path=Path("artifacts/equivalence/bench/run/neutral.json"),
+        )
+
+        serialized = result.to_dict()
+
+        self.assertEqual(serialized["outcome"], "ACCEPTED_NEUTRAL")
+        self.assertFalse(serialized["promoted"])
+        self.assertIsNone(serialized["rejection_reason"])
+        self.assertIsNone(serialized["rollback_source"])
+
 
 def _fast_gate(*, route_ok: bool) -> FastGateResult:
     return FastGateResult(

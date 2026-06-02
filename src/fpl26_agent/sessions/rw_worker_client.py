@@ -210,32 +210,6 @@ _DETOUR_MOVE_NUMBER_PARAM_FIELDS = (
     "min_predicted_route_span_reduction",
     "max_boundary_route_cost",
 )
-_DETOUR_MOVE_HARD_CAPS_BY_ACTION: dict[str, dict[str, int | float]] = {
-    "move.detour_guided": {
-        "max_candidate_cells": 16,
-        "max_moved_cells": 1,
-        "max_candidate_sites_per_cell": 16,
-        "search_radius_tiles": 16,
-        "max_impacted_nets": 12,
-        "max_route_repair_nets": 12,
-        "max_boundary_route_cost": 8.0,
-        "fence_margin_tiles": 0,
-        "timeout_sec": 240,
-    },
-    "move.detour_guided_fence_aware": {
-        "max_candidate_cells": 32,
-        "max_moved_cells": 1,
-        "max_candidate_sites_per_cell": 32,
-        "search_radius_tiles": 30,
-        "max_impacted_nets": 24,
-        "max_route_repair_nets": 24,
-        "max_boundary_route_cost": 12.0,
-        "fence_margin_tiles": 12,
-        "timeout_sec": 300,
-    },
-}
-
-
 @dataclass(frozen=True)
 class RwWorkerResponse:
     request_id: str
@@ -2084,12 +2058,6 @@ def _validate_detour_move_action_params(
         )
     if float(values["max_boundary_route_cost"]) < 0.0:
         raise RwWorkerClientError(f"{context}.max_boundary_route_cost must be non-negative")
-    hard_caps = _DETOUR_MOVE_HARD_CAPS_BY_ACTION[action_id]
-    for field_name, cap in hard_caps.items():
-        if float(values[field_name]) > float(cap):
-            raise RwWorkerClientError(
-                f"{context}.{field_name} exceeds action hard cap {cap}"
-            )
     if values["allow_occupied_site_free_bel"]:
         raise RwWorkerClientError(f"{context}.allow_occupied_site_free_bel is blocked")
     if values["fence_mode"] not in {"none", "critical_path_window"}:

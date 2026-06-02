@@ -164,6 +164,9 @@ def _record(*, candidate_results: list[dict]) -> dict:
         "timeline_md": "logs/timeline.md",
         "candidate_count": len(candidate_results),
         "promoted_count": sum(1 for item in candidate_results if item["outcome"] == "promoted"),
+        "accepted_neutral_count": sum(
+            1 for item in candidate_results if item["outcome"] == "accepted_neutral"
+        ),
         "failures": [],
         "warnings": [],
         "candidate_results": candidate_results,

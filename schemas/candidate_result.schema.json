@@ -43,7 +43,7 @@
     "delta_wns_ns": { "type": "number" },
     "fast_gate": { "$ref": "#/$defs/fast_gate" },
     "outcome": {
-      "enum": ["BASELINE", "PROMOTED", "REJECTED", "ROLLED_BACK"]
+      "enum": ["BASELINE", "PROMOTED", "ACCEPTED_NEUTRAL", "REJECTED", "ROLLED_BACK"]
     },
     "promoted": { "type": "boolean" },
     "rejection_reason": { "type": ["string", "null"] },
@@ -94,6 +94,19 @@
     {
       "if": {
         "required": ["outcome"],
+        "properties": { "outcome": { "const": "ACCEPTED_NEUTRAL" } }
+      },
+      "then": {
+        "properties": {
+          "promoted": { "const": false },
+          "rejection_reason": { "type": "null" },
+          "rollback_source": { "type": "null" }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["outcome"],
         "properties": { "outcome": { "const": "REJECTED" } }
       },
       "then": {
@@ -139,9 +152,11 @@
     },
     {
       "if": {
-        "required": ["promoted", "equivalence_required"],
+        "required": ["outcome", "equivalence_required"],
         "properties": {
-          "promoted": { "const": true },
+          "outcome": {
+            "enum": ["PROMOTED", "ACCEPTED_NEUTRAL"]
+          },
           "equivalence_required": { "const": true }
         }
       },

@@ -573,8 +573,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("movement_plan", detour_source)
         self.assertIn("detour-move-plan-sha256", detour_source)
         self.assertIn("detour-move-scope-sha256", detour_source)
-        self.assertIn("DETOUR_MOVE_HARD_CAPS", detour_source)
-        self.assertIn("detour_move_hard_cap_exceeded", detour_source)
+        self.assertNotIn("DETOUR_MOVE_HARD_CAPS", detour_source)
+        self.assertNotIn("detour_move_hard_cap_exceeded", detour_source)
         self.assertIn("read_only", detour_source)
         self.assertIn("no_candidate_dcp_written", detour_source)
         self.assertNotIn("writeCurrent", service_plan_source)
@@ -588,10 +588,8 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         params_source = detour_source[
             detour_source.index("private static DetourMoveActionParams fromJson"):
         ]
-        self.assertLess(
-            params_source.index("hardCaps.requireAtMost(\"search_radius_tiles\""),
-            params_source.index("return new DetourMoveActionParams"),
-        )
+        self.assertIn("requiredPositiveInt(json, \"search_radius_tiles\")", params_source)
+        self.assertNotIn("requireAtMost", params_source)
         self.assertLess(
             service_plan_source.index("EvidenceSnapshotContext.fromJson"),
             service_plan_source.index("requireCurrentForIdentity"),

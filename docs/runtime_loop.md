@@ -38,8 +38,8 @@ If no planner is supplied, the loop uses `NullPlanner`.
 13. If no mutation occurred, restore dirty tool state and record a rejected candidate.
 14. If mutation occurred, record the saved candidate, write recipe provenance, and run the promotion gate.
 15. On rejection, the promotion gate and tool-state lifecycle restore clean best.
-16. On promotion, the official output is updated and engines are synchronized.
-17. Remeasure after promotion, and also after a physopt attempt that produced compact stable-ID attempt history.
+16. On promotion or accepted-neutral outcome, the official output is updated and engines are synchronized.
+17. Remeasure after any accepted checkpoint, and also after a physopt attempt that produced compact stable-ID attempt history.
 18. Return `RuntimeRunResult`.
 
 ## Measurement
@@ -54,7 +54,7 @@ The evidence extractor uses Vivado for timing export, failing-seed path evidence
 
 Measurement is deliberately independent of planners, actions, recipes, benchmarks, and controller compatibility. The runtime may pass compact `previous_attempts` records into the extractor after physopt attempts; those records use stable `target_candidate_group_ids` and appear under `global_context.previous_attempts`.
 
-Previous-attempt records are planner overlay data. They are not part of the feature stage cache key. After a rejected or no-design-change attempt returns to the same lifecycle-derived clean best, the provider reuses cached design facts and applies the updated previous-attempt list as a copied overlay for measurement/planning compatibility. Promotions advance lifecycle generation/checkpoint identity, so provider-backed measurement naturally misses the old cache entry and recomputes for the new design.
+Previous-attempt records are planner overlay data. They are not part of the feature stage cache key. After a rejected or no-design-change attempt returns to the same lifecycle-derived clean best, the provider reuses cached design facts and applies the updated previous-attempt list as a copied overlay for measurement/planning compatibility. Promotions and accepted-neutral candidates advance lifecycle generation/checkpoint identity, so provider-backed measurement naturally misses the old cache entry and recomputes for the new design.
 
 ## Diagnostics Policy
 
@@ -78,7 +78,7 @@ The default planner request now includes a compact provider-backed `planning_con
 
 ## Candidate Authority
 
-Actions may produce candidates, but they do not promote them. Promotion goes only through `validation.promotion_gate.run_promotion_gate(...)`, which checks fast legality, contest-clock gain, equivalence, persistence, and checkpoint synchronization.
+Actions may produce candidates, but they do not promote them. Promotion and accepted-neutral checkpoint transitions go only through `validation.promotion_gate.run_promotion_gate(...)`, which checks fast legality, contest-clock Fmax, equivalence, persistence, and checkpoint synchronization.
 
 The durable contest-facing checkpoint is `official_output.dcp`. Candidates are scratch files until the promotion gate accepts them.
 

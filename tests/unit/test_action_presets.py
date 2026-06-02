@@ -31,7 +31,7 @@ class ActionPresetConfigTests(unittest.TestCase):
             self.assertGreater(preset["estimated_runtime_sec"], 0)
             self.assertIn(preset["estimated_risk"], {"low", "medium", "high"})
 
-    def test_clustered_replication_presets_are_shared_planner_cap_profiles(self) -> None:
+    def test_clustered_replication_presets_are_shared_planner_config_profiles(self) -> None:
         path = repo_root() / "configs" / "action_presets.yaml"
         data = yaml.safe_load(path.read_text(encoding="utf-8"))
         by_id = {preset["action_id"]: preset for preset in data["presets"]}

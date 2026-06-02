@@ -202,7 +202,7 @@ def run_promotion_gate(
         )
         return result
 
-    if not metric_delta.improved:
+    if not metric_delta.improved and not metric_delta.neutral:
         rejection_reason = _diagnose_no_gain_rejection_reason(
             default_reason=metric_delta.rejection_reason,
             certificate_path=request.certificate_path,
@@ -336,6 +336,7 @@ def run_promotion_gate(
             official_checkpoint=official,
         )
 
+    accepted_neutral = metric_delta.neutral
     result = _candidate_result(
         request=request,
         checkpoint_path=scratch,
@@ -344,8 +345,12 @@ def run_promotion_gate(
         delta_fmax_mhz=metric_delta.delta_fmax_mhz,
         delta_wns_ns=metric_delta.delta_wns_ns,
         fast_gate=fast_decision.fast_gate,
-        outcome=CandidateOutcome.PROMOTED,
-        promoted=True,
+        outcome=(
+            CandidateOutcome.ACCEPTED_NEUTRAL
+            if accepted_neutral
+            else CandidateOutcome.PROMOTED
+        ),
+        promoted=not accepted_neutral,
         rejection_reason=None,
         rollback_source=None,
         equivalence_result=equivalence_result,
@@ -502,7 +507,8 @@ def _candidate_result(
         ),
         previous_attempt_record=_previous_attempt_record(
             request=request,
-            accepted=promoted,
+            accepted=outcome
+            in {CandidateOutcome.PROMOTED, CandidateOutcome.ACCEPTED_NEUTRAL},
         ),
     )
 
@@ -1113,5 +1119,5 @@ def _persist(
         if equivalence_result is not None:
             candidate_store.write_equivalence_result(equivalence_result)
         candidate_store.write_candidate(result)
-    if regression_log is not None and result.outcome != CandidateOutcome.PROMOTED:
+    if regression_log is not None and result.outcome == CandidateOutcome.REJECTED:
         regression_log.append_candidate(result)

@@ -40,13 +40,6 @@ public final class DetourMoveService {
     private static final String TARGETED_NETS_DELAY = "targeted_nets_delay";
     private static final String EVIDENCE_SNAPSHOT_CONTRACT =
         "detour_move_evidence_snapshot_v2";
-    private static final Map<String, DetourMoveHardCaps> DETOUR_MOVE_HARD_CAPS = Map.of(
-        MOVE_DETOUR_GUIDED,
-        new DetourMoveHardCaps(16, 1, 16, 16, 12, 12, 8.0, 0, 240),
-        MOVE_DETOUR_GUIDED_FENCE_AWARE,
-        new DetourMoveHardCaps(32, 1, 32, 30, 24, 24, 12.0, 12, 300)
-    );
-
     private final DcpStore store;
 
     public DetourMoveService(DcpStore store) {
@@ -2089,21 +2082,17 @@ public final class DetourMoveService {
         }
 
         private static DetourMoveActionParams fromJson(String actionId, String json) {
-            DetourMoveHardCaps hardCaps = DETOUR_MOVE_HARD_CAPS.get(actionId);
-            if (hardCaps == null) {
+            if (!MOVE_DETOUR_GUIDED.equals(actionId)
+                && !MOVE_DETOUR_GUIDED_FENCE_AWARE.equals(actionId)) {
                 throw new DetourMoveParamException("unsupported_detour_move_action");
             }
             int maxCandidateCells = requiredPositiveInt(json, "max_candidate_cells");
-            hardCaps.requireAtMost("max_candidate_cells", maxCandidateCells);
             int maxMovedCells = requiredPositiveInt(json, "max_moved_cells");
-            hardCaps.requireAtMost("max_moved_cells", maxMovedCells);
             int maxCandidateSitesPerCell = requiredPositiveInt(
                 json,
                 "max_candidate_sites_per_cell"
             );
-            hardCaps.requireAtMost("max_candidate_sites_per_cell", maxCandidateSitesPerCell);
             int searchRadiusTiles = requiredPositiveInt(json, "search_radius_tiles");
-            hardCaps.requireAtMost("search_radius_tiles", searchRadiusTiles);
             boolean sameClockRegionRequired = JsonSupport.requiredBooleanField(
                 json,
                 "same_clock_region_required"
@@ -2120,9 +2109,7 @@ public final class DetourMoveService {
                 throw new DetourMoveParamException("occupied_site_move_blocked");
             }
             int maxImpactedNets = requiredPositiveInt(json, "max_impacted_nets");
-            hardCaps.requireAtMost("max_impacted_nets", maxImpactedNets);
             int maxRouteRepairNets = requiredPositiveInt(json, "max_route_repair_nets");
-            hardCaps.requireAtMost("max_route_repair_nets", maxRouteRepairNets);
             double minDetourRatio = requiredPositiveDouble(json, "min_detour_ratio");
             double minPredictedRouteSpanReduction = requiredNonNegativeDouble(
                 json,
@@ -2132,7 +2119,6 @@ public final class DetourMoveService {
                 json,
                 "max_boundary_route_cost"
             );
-            hardCaps.requireAtMost("max_boundary_route_cost", maxBoundaryRouteCost);
             String fenceMode = JsonSupport.requiredStringField(json, "fence_mode");
             if (!"none".equals(fenceMode) && !"critical_path_window".equals(fenceMode)) {
                 throw new DetourMoveParamException("invalid_detour_move_fence_mode");
@@ -2141,7 +2127,6 @@ public final class DetourMoveService {
                 throw new DetourMoveParamException("invalid_detour_move_fence_mode");
             }
             int fenceMarginTiles = requiredNonNegativeInt(json, "fence_margin_tiles");
-            hardCaps.requireAtMost("fence_margin_tiles", fenceMarginTiles);
             boolean avoidHardBlockColumns = JsonSupport.requiredBooleanField(
                 json,
                 "avoid_hard_block_columns"
@@ -2151,7 +2136,6 @@ public final class DetourMoveService {
                 throw new DetourMoveParamException("invalid_detour_move_repair_mode");
             }
             int timeoutSec = requiredPositiveInt(json, "timeout_sec");
-            hardCaps.requireAtMost("timeout_sec", timeoutSec);
             boolean preserveUnaffectedRouteClaims = JsonSupport.requiredBooleanField(
                 json,
                 "preserve_unaffected_route_claims"
@@ -2199,41 +2183,6 @@ public final class DetourMoveService {
             values.put("timeout_sec", timeoutSec);
             values.put("preserve_unaffected_route_claims", preserveUnaffectedRouteClaims);
             return values;
-        }
-    }
-
-    private static final class DetourMoveHardCaps {
-        private final Map<String, Double> caps;
-
-        private DetourMoveHardCaps(
-            int maxCandidateCells,
-            int maxMovedCells,
-            int maxCandidateSitesPerCell,
-            int searchRadiusTiles,
-            int maxImpactedNets,
-            int maxRouteRepairNets,
-            double maxBoundaryRouteCost,
-            int fenceMarginTiles,
-            int timeoutSec
-        ) {
-            Map<String, Double> values = new LinkedHashMap<>();
-            values.put("max_candidate_cells", (double) maxCandidateCells);
-            values.put("max_moved_cells", (double) maxMovedCells);
-            values.put("max_candidate_sites_per_cell", (double) maxCandidateSitesPerCell);
-            values.put("search_radius_tiles", (double) searchRadiusTiles);
-            values.put("max_impacted_nets", (double) maxImpactedNets);
-            values.put("max_route_repair_nets", (double) maxRouteRepairNets);
-            values.put("max_boundary_route_cost", maxBoundaryRouteCost);
-            values.put("fence_margin_tiles", (double) fenceMarginTiles);
-            values.put("timeout_sec", (double) timeoutSec);
-            this.caps = Map.copyOf(values);
-        }
-
-        private void requireAtMost(String fieldName, double value) {
-            Double cap = caps.get(fieldName);
-            if (cap != null && value > cap) {
-                throw new DetourMoveParamException("detour_move_hard_cap_exceeded");
-            }
         }
     }
 

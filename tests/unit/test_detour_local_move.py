@@ -61,7 +61,7 @@ class DetourLocalMoveContractTests(unittest.TestCase):
             guided.to_action_params(),
         )
 
-    def test_param_normalization_clamps_hard_caps(self) -> None:
+    def test_param_normalization_preserves_configured_counts(self) -> None:
         params = {
             **_guided_params(),
             "max_candidate_cells": 999,
@@ -79,12 +79,10 @@ class DetourLocalMoveContractTests(unittest.TestCase):
             params=params,
         )
 
-        self.assertEqual(normalized.max_moved_cells, 1)
-        self.assertEqual(normalized.max_candidate_cells, 16)
-        self.assertEqual(normalized.max_route_repair_nets, 12)
-        self.assertEqual(normalized.timeout_sec, 240)
-        self.assertIn("max_candidate_cells_capped", normalized.cap_reason_tags())
-        self.assertIn("timeout_sec_capped", normalized.cap_reason_tags())
+        self.assertEqual(normalized.max_moved_cells, 999)
+        self.assertEqual(normalized.max_candidate_cells, 999)
+        self.assertEqual(normalized.max_route_repair_nets, 999)
+        self.assertEqual(normalized.timeout_sec, 999)
 
     def test_invalid_params_fail_closed(self) -> None:
         with self.assertRaisesRegex(ValueError, "unsupported_detour_move_param"):

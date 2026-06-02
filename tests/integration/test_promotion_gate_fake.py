@@ -107,6 +107,33 @@ class PromotionGateFakeIntegrationTests(unittest.TestCase):
         self.assertEqual(session.opened[-1], self.official.resolve())
         self.assertEqual(rw_worker.reloaded[-1], self.official.resolve())
 
+    def test_legal_neutral_and_equivalent_candidate_accepts_and_reloads_engines(self) -> None:
+        scratch = self.manager.create_scratch(3)
+        scratch.path.write_text("candidate-neutral", encoding="utf-8")
+        session = FakeSession(
+            logical_content={
+                self.official.resolve(): "same_logical",
+                scratch.path.resolve(): "same_logical",
+            },
+            contest_after=_metrics(wns=-0.25, fmax=235.294118),
+        )
+        rw_worker = FakeRwWorker()
+
+        gate_result = run_promotion_gate(
+            request=self._request(scratch.path),
+            vivado_session=session,
+            checkpoint_manager=self.manager,
+            rw_worker=rw_worker,
+        )
+
+        result = gate_result.candidate_result
+        self.assertEqual(result.outcome, CandidateOutcome.ACCEPTED_NEUTRAL)
+        self.assertFalse(result.promoted)
+        self.assertIsNone(result.rejection_reason)
+        self.assertEqual(self.official.read_text(encoding="utf-8"), "candidate-neutral")
+        self.assertEqual(session.opened[-1], self.official.resolve())
+        self.assertEqual(rw_worker.reloaded[-1], self.official.resolve())
+
     def _request(self, scratch: Path) -> PromotionGateRequest:
         return PromotionGateRequest(
             candidate_id=f"candidate-{scratch.stem}",
@@ -123,8 +150,14 @@ class PromotionGateFakeIntegrationTests(unittest.TestCase):
 
 
 class FakeSession:
-    def __init__(self, *, logical_content: dict[Path, str]) -> None:
+    def __init__(
+        self,
+        *,
+        logical_content: dict[Path, str],
+        contest_after: ContestClockMetrics | None = None,
+    ) -> None:
         self.logical_content = logical_content
+        self.contest_after = contest_after or _metrics(wns=-0.10, fmax=243.902439)
         self.opened: list[Path] = []
 
     def open_checkpoint(self, dcp_path: str | Path) -> None:
@@ -143,7 +176,7 @@ class FakeSession:
         )
 
     def query_contest_clock(self, clock_name: str) -> ContestClockMetrics:
-        return _metrics(wns=-0.10, fmax=243.902439)
+        return self.contest_after
 
     def write_logical_edif(self, checkpoint_path: str | Path, edif_path: str | Path) -> object:
         checkpoint = Path(checkpoint_path).resolve()

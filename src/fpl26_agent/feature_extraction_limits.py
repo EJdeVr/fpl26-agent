@@ -6,199 +6,160 @@ from typing import Any
 
 
 class FeatureExtractionLimitError(ValueError):
-    """Raised when a feature-extraction count exceeds production policy."""
+    """Raised when a feature-extraction count value is malformed."""
 
 
 @dataclass(frozen=True)
-class FeatureExtractionLimitSpec:
+class FeatureExtractionCountSpec:
     policy_name: str
-    hard_max: int
     purpose: str
     minimum: int = 1
 
 
-FEATURE_EXTRACTION_LIMIT_POLICY_ID = "feature_extraction_count_hard_max_v1"
+FEATURE_EXTRACTION_LIMIT_POLICY_ID = "feature_extraction_configured_counts_v2"
 FEATURE_EXTRACTION_LIMIT_POLICY = (
-    "Oversized feature-extraction count values fail fast. No silent clamping is "
-    "performed; any future clamp path must record requested, effective, and "
-    "hard_max values in LLM-facing evidence."
+    "Feature-extraction count values come directly from configuration. The "
+    "runtime validates integer shape and minimum values only; it does not apply "
+    "hidden hard maxima or silently clamp requested counts."
 )
 
-_LIMIT_SPECS: dict[str, FeatureExtractionLimitSpec] = {
-    "max_paths": FeatureExtractionLimitSpec(
+_COUNT_SPECS: dict[str, FeatureExtractionCountSpec] = {
+    "max_paths": FeatureExtractionCountSpec(
         policy_name="max_paths",
-        hard_max=512,
-        purpose="Vivado setup timing path export count",
+        purpose="Legacy feature extraction path-count configuration value",
     ),
-    "nworst": FeatureExtractionLimitSpec(
+    "nworst": FeatureExtractionCountSpec(
         policy_name="nworst",
-        hard_max=64,
-        purpose="Vivado get_timing_paths nworst breadth",
+        purpose="Legacy feature extraction nworst configuration value",
     ),
-    "top_k_candidate_groups": FeatureExtractionLimitSpec(
+    "top_k_candidate_groups": FeatureExtractionCountSpec(
         policy_name="top_k_candidate_groups",
-        hard_max=8,
         purpose="Candidate path groups emitted for validation and enrichment",
     ),
-    "critical_path_count": FeatureExtractionLimitSpec(
+    "critical_path_count": FeatureExtractionCountSpec(
         policy_name="critical_path_count",
-        hard_max=512,
         purpose="Runtime contest critical-path collection count",
     ),
-    "path_group_seed_pool_size": FeatureExtractionLimitSpec(
+    "path_group_seed_pool_size": FeatureExtractionCountSpec(
         policy_name="path_group_seed_pool_size",
-        hard_max=2000,
         purpose="Path-group creation setup seed-pool size",
     ),
-    "path_group_seed_pool_nworst": FeatureExtractionLimitSpec(
+    "path_group_seed_pool_nworst": FeatureExtractionCountSpec(
         policy_name="path_group_seed_pool_nworst",
-        hard_max=512,
-        purpose="Path-group creation failing seed-pool nworst breadth",
+        purpose="Path-group creation setup seed-pool nworst breadth",
     ),
-    "path_group_seed_pool_fallback_size": FeatureExtractionLimitSpec(
+    "path_group_seed_pool_fallback_size": FeatureExtractionCountSpec(
         policy_name="path_group_seed_pool_fallback_size",
-        hard_max=2000,
         purpose="Fallback setup seed-pool size after unique-pins timeout",
     ),
-    "path_group_seed_pool_fallback_nworst": FeatureExtractionLimitSpec(
+    "path_group_seed_pool_fallback_nworst": FeatureExtractionCountSpec(
         policy_name="path_group_seed_pool_fallback_nworst",
-        hard_max=512,
         purpose="Fallback setup seed-pool nworst breadth after unique-pins timeout",
     ),
-    "timing_path_max_ordered_pins": FeatureExtractionLimitSpec(
+    "timing_path_max_ordered_pins": FeatureExtractionCountSpec(
         policy_name="timing_path_max_ordered_pins",
-        hard_max=4096,
         purpose="Per-path Vivado ordered pin evidence emitted to feature extraction",
     ),
-    "rw_mapping_max_representative_paths_per_group": FeatureExtractionLimitSpec(
+    "rw_mapping_max_representative_paths_per_group": FeatureExtractionCountSpec(
         policy_name="rw_mapping_max_representative_paths_per_group",
-        hard_max=512,
         purpose="RapidWright mapping representative Vivado paths sent per candidate group",
     ),
-    "rw_mapping_max_ordered_pins_per_group": FeatureExtractionLimitSpec(
+    "rw_mapping_max_ordered_pins_per_group": FeatureExtractionCountSpec(
         policy_name="rw_mapping_max_ordered_pins_per_group",
-        hard_max=8192,
         purpose="RapidWright mapping ordered pin names sent per candidate group",
     ),
-    "rw_mapping_max_ordered_cells_per_group": FeatureExtractionLimitSpec(
+    "rw_mapping_max_ordered_cells_per_group": FeatureExtractionCountSpec(
         policy_name="rw_mapping_max_ordered_cells_per_group",
-        hard_max=8192,
         purpose="RapidWright mapping ordered cell names sent per candidate group",
     ),
-    "rw_mapping_max_ordered_nets_per_group": FeatureExtractionLimitSpec(
+    "rw_mapping_max_ordered_nets_per_group": FeatureExtractionCountSpec(
         policy_name="rw_mapping_max_ordered_nets_per_group",
-        hard_max=8192,
         purpose="RapidWright mapping ordered net names sent per candidate group",
     ),
-    "rw_mapping_max_route_branch_observations_per_group": FeatureExtractionLimitSpec(
+    "rw_mapping_max_route_branch_observations_per_group": FeatureExtractionCountSpec(
         policy_name="rw_mapping_max_route_branch_observations_per_group",
-        hard_max=8192,
         purpose="RapidWright mapping route branch observations sent per candidate group",
     ),
-    "rw_route_branch_candidate_evaluation_limit": FeatureExtractionLimitSpec(
+    "rw_route_branch_candidate_evaluation_limit": FeatureExtractionCountSpec(
         policy_name="rw_route_branch_candidate_evaluation_limit",
-        hard_max=8192,
         purpose=(
             "RapidWright route branch candidates selected for expensive route "
             "evidence evaluation per candidate group"
         ),
     ),
-    "rw_max_emitted_route_branches_per_group": FeatureExtractionLimitSpec(
+    "rw_max_emitted_route_branches_per_group": FeatureExtractionCountSpec(
         policy_name="rw_max_emitted_route_branches_per_group",
-        hard_max=512,
         purpose="RapidWright route branch evidence objects emitted per candidate group",
     ),
-    "rw_route_branch_diagnostic_emit_limit": FeatureExtractionLimitSpec(
+    "rw_route_branch_diagnostic_emit_limit": FeatureExtractionCountSpec(
         policy_name="rw_route_branch_diagnostic_emit_limit",
-        hard_max=8192,
         purpose="Route-branch diagnostic records emitted per candidate group",
     ),
-    "rw_max_net_pips_for_branch_geometry": FeatureExtractionLimitSpec(
+    "rw_max_net_pips_for_branch_geometry": FeatureExtractionCountSpec(
         policy_name="rw_max_net_pips_for_branch_geometry",
-        hard_max=131072,
         purpose=(
             "Maximum routed PIPs in a net before RapidWright branch geometry "
             "uses bounded direct-distance fallback"
         ),
     ),
-    "rw_max_branch_walk_pips": FeatureExtractionLimitSpec(
+    "rw_max_branch_walk_pips": FeatureExtractionCountSpec(
         policy_name="rw_max_branch_walk_pips",
-        hard_max=65536,
         purpose=(
             "Maximum PIPs walked while tracing one RapidWright route branch "
             "before bounded direct-distance fallback"
         ),
     ),
-    "rw_hot_net_evaluation_limit": FeatureExtractionLimitSpec(
+    "rw_hot_net_evaluation_limit": FeatureExtractionCountSpec(
         policy_name="rw_hot_net_evaluation_limit",
-        hard_max=8192,
-        purpose=(
-            "RapidWright high-fanout net candidates selected for sink geometry "
-            "evaluation per candidate group"
-        ),
+        purpose="RapidWright high-fanout net candidates selected for sink geometry evaluation",
     ),
-    "rw_max_emitted_hot_nets_per_group": FeatureExtractionLimitSpec(
+    "rw_max_emitted_hot_nets_per_group": FeatureExtractionCountSpec(
         policy_name="rw_max_emitted_hot_nets_per_group",
-        hard_max=512,
         purpose="RapidWright hot-net fanout evidence objects emitted per candidate group",
     ),
-    "rw_max_hot_net_sink_pins": FeatureExtractionLimitSpec(
+    "rw_max_hot_net_sink_pins": FeatureExtractionCountSpec(
         policy_name="rw_max_hot_net_sink_pins",
-        hard_max=65536,
-        purpose=(
-            "Maximum sink pins inspected for sampled RapidWright hot-net load "
-            "geometry per evaluated net"
-        ),
+        purpose="Maximum sink pins inspected for sampled RapidWright hot-net load geometry",
     ),
-    "rw_fanout_diagnostic_emit_limit": FeatureExtractionLimitSpec(
+    "rw_fanout_diagnostic_emit_limit": FeatureExtractionCountSpec(
         policy_name="rw_fanout_diagnostic_emit_limit",
-        hard_max=8192,
         purpose="Fanout diagnostic records emitted per candidate group",
     ),
-    "global_fanout_top_net_limit": FeatureExtractionLimitSpec(
+    "global_fanout_top_net_limit": FeatureExtractionCountSpec(
         policy_name="global_fanout_top_net_limit",
-        hard_max=1024,
         purpose="Hot-net summaries emitted in global fanout context",
     ),
-    "rw_route_pressure_window_width_tiles": FeatureExtractionLimitSpec(
+    "rw_route_pressure_window_width_tiles": FeatureExtractionCountSpec(
         policy_name="rw_route_pressure_window_width_tiles",
-        hard_max=256,
         purpose="RapidWright route-pressure sliding window width in tiles",
     ),
-    "rw_route_pressure_window_height_tiles": FeatureExtractionLimitSpec(
+    "rw_route_pressure_window_height_tiles": FeatureExtractionCountSpec(
         policy_name="rw_route_pressure_window_height_tiles",
-        hard_max=256,
         purpose="RapidWright route-pressure sliding window height in tiles",
     ),
-    "rw_max_route_pressure_regions": FeatureExtractionLimitSpec(
+    "rw_max_route_pressure_regions": FeatureExtractionCountSpec(
         policy_name="rw_max_route_pressure_regions",
-        hard_max=1024,
         purpose="Global RapidWright route-pressure regions emitted to final evidence",
     ),
-    "rw_max_overlap_regions_per_group": FeatureExtractionLimitSpec(
+    "rw_max_overlap_regions_per_group": FeatureExtractionCountSpec(
         policy_name="rw_max_overlap_regions_per_group",
-        hard_max=1024,
         purpose="RapidWright pressure overlap regions emitted per candidate group",
     ),
-    "rw_clb_headroom_expansion_tiles": FeatureExtractionLimitSpec(
+    "rw_clb_headroom_expansion_tiles": FeatureExtractionCountSpec(
         policy_name="rw_clb_headroom_expansion_tiles",
-        hard_max=128,
         purpose="Placement-headroom bbox expansion radius around candidate-group cells",
         minimum=0,
     ),
-    "cross_group_max_shared_nets": FeatureExtractionLimitSpec(
+    "cross_group_max_shared_nets": FeatureExtractionCountSpec(
         policy_name="cross_group_max_shared_nets",
-        hard_max=1024,
         purpose="Shared net names emitted per cross-group relationship",
     ),
-    "cross_group_max_diagnostic_net_samples": FeatureExtractionLimitSpec(
+    "cross_group_max_diagnostic_net_samples": FeatureExtractionCountSpec(
         policy_name="cross_group_max_diagnostic_net_samples",
-        hard_max=1024,
         purpose="Shared-net diagnostic samples emitted per cross-group relationship",
     ),
-    "derived_evidence_flag_trigger_sample_limit": FeatureExtractionLimitSpec(
+    "derived_evidence_flag_trigger_sample_limit": FeatureExtractionCountSpec(
         policy_name="derived_evidence_flag_trigger_sample_limit",
-        hard_max=1024,
         purpose="Per-flag trigger evidence samples emitted in derived-evidence diagnostics",
     ),
 }
@@ -255,14 +216,6 @@ FEATURE_EXTRACTION_LIMIT_METADATA_KEYS: tuple[str, ...] = tuple(
 )
 
 
-def feature_extraction_limit_hard_max(policy_name: str) -> int:
-    return _limit_spec(policy_name).hard_max
-
-
-def feature_extraction_limit_hard_maxes() -> dict[str, int]:
-    return {name: spec.hard_max for name, spec in _LIMIT_SPECS.items()}
-
-
 def validate_feature_extraction_limit(
     value: Any,
     field_name: str,
@@ -270,24 +223,15 @@ def validate_feature_extraction_limit(
     policy_name: str | None = None,
     exception_type: type[Exception] = FeatureExtractionLimitError,
 ) -> int:
-    """Validate one user-facing feature-extraction count against hard maxima."""
+    """Validate one feature-extraction count without applying hidden maxima."""
 
-    spec = _limit_spec(policy_name or field_name)
+    spec = _count_spec(policy_name or field_name)
     if not isinstance(value, int) or isinstance(value, bool):
-        raise exception_type(
-            f"{field_name} must be an integer; production hard maximum is "
-            f"{spec.hard_max}"
-        )
+        raise exception_type(f"{field_name} must be an integer")
     if value < spec.minimum:
         minimum_label = "positive" if spec.minimum == 1 else f">= {spec.minimum}"
         raise exception_type(
-            f"{field_name} must be {minimum_label}; requested value {value}, "
-            f"production hard maximum {spec.hard_max}"
-        )
-    if value > spec.hard_max:
-        raise exception_type(
-            f"{field_name} requested value {value} exceeds production hard "
-            f"maximum {spec.hard_max}"
+            f"{field_name} must be {minimum_label}; requested value {value}"
         )
     return value
 
@@ -297,19 +241,17 @@ def feature_extraction_limits_metadata(
     *,
     source: str,
 ) -> dict[str, Any]:
-    """Return deterministic LLM-facing requested/effective/hard-limit evidence."""
+    """Return deterministic evidence for configured feature-extraction counts."""
 
     limits: dict[str, dict[str, Any]] = {}
     for metadata_name in FEATURE_EXTRACTION_LIMIT_METADATA_KEYS:
         policy_name = _METADATA_POLICY_NAMES[metadata_name]
-        spec = _limit_spec(policy_name)
+        spec = _count_spec(policy_name)
         raw_value = values.get(metadata_name)
         if raw_value is None:
             limits[metadata_name] = {
                 "requested": None,
                 "effective": None,
-                "hard_max": spec.hard_max,
-                "clamped": False,
                 "status": "not_applicable",
                 "purpose": spec.purpose,
             }
@@ -322,24 +264,22 @@ def feature_extraction_limits_metadata(
         limits[metadata_name] = {
             "requested": effective,
             "effective": effective,
-            "hard_max": spec.hard_max,
-            "clamped": False,
-            "status": "within_hard_limit",
+            "status": "configured_value",
             "purpose": spec.purpose,
         }
     return {
         "source": source,
         "policy_id": FEATURE_EXTRACTION_LIMIT_POLICY_ID,
-        "status": "within_hard_limits",
+        "status": "configured_values",
         "policy": FEATURE_EXTRACTION_LIMIT_POLICY,
         "limits": limits,
     }
 
 
-def _limit_spec(policy_name: str) -> FeatureExtractionLimitSpec:
+def _count_spec(policy_name: str) -> FeatureExtractionCountSpec:
     try:
-        return _LIMIT_SPECS[policy_name]
+        return _COUNT_SPECS[policy_name]
     except KeyError as exc:
         raise FeatureExtractionLimitError(
-            f"Unknown feature extraction limit policy field: {policy_name}"
+            f"Unknown feature extraction count policy field: {policy_name}"
         ) from exc

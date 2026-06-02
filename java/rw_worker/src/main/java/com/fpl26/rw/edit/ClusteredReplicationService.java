@@ -4782,11 +4782,7 @@ public final class ClusteredReplicationService {
         Map<String, Integer> skippedByCapCounts = plannerSkippedByCapCounts(diagnostics);
         summary.put(
             "budget_policy",
-            "hard_caps_reported_no_allocator_bypass_v1"
-        );
-        summary.put(
-            "hard_cap_policy",
-            "hard_caps_reject_before_timing_budget_no_allocator_bypass_v1"
+            "configured_budget_reported_no_allocator_bypass_v1"
         );
         summary.put(
             "candidate_survival_policy",

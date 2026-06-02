@@ -15,6 +15,7 @@ class BenchmarkSummaryTests(unittest.TestCase):
         self.assertEqual(row["scenario"], "physopt.runtime")
         self.assertEqual(row["vivado_open_checkpoint_count"], 1)
         self.assertEqual(row["rw_reload_count"], 2)
+        self.assertEqual(row["accepted_neutral_count"], 1)
 
     def test_write_summary_stays_inside_run_root(self) -> None:
         with tempfile.TemporaryDirectory() as tmp:
@@ -43,6 +44,7 @@ def _record() -> dict:
         "elapsed_sec": 1.25,
         "candidate_count": 1,
         "promoted_count": 1,
+        "accepted_neutral_count": 1,
         "stop_reason": "max_iterations",
         "error": None,
         "input_dcp": "input.dcp",

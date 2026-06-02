@@ -1039,7 +1039,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
                         );
                         check(
                             !resolveCounts.containsKey("late_never_resolved"),
-                            "lazy pool builder should stop resolving after the hard cap is filled"
+                            "lazy pool builder should stop resolving after the requested pool is filled"
                         );
 
                         FinalConsiderationSetBuilder.Result capResult =
@@ -1158,7 +1158,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             text=True,
         )
 
-    def test_normalized_params_are_deterministic_explicit_cap_profiles(self) -> None:
+    def test_normalized_params_are_deterministic_explicit_presets(self) -> None:
         small = normalize_clustered_replication_params(
             action_id=ActionId.REPLICATE_CLUSTERED_SMALL.value,
             params={
@@ -1232,7 +1232,7 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         self.assertEqual(small.clustered_sandbox_probe_budget, 512)
         self.assertEqual(medium.clustered_sandbox_probe_budget, 1024)
 
-    def test_param_normalization_clamps_profile_hard_caps(self) -> None:
+    def test_param_normalization_preserves_configured_counts(self) -> None:
         params = {
             **_base_params(),
             "max_candidate_objects": 4096,
@@ -1260,29 +1260,18 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
             params=params,
         )
 
-        self.assertEqual(small.max_replicas, 1)
-        self.assertEqual(small.max_sink_groups, 2)
-        self.assertEqual(small.timeout_sec, 240)
-        self.assertEqual(small.clustered_sandbox_worker_count, 8)
-        self.assertEqual(small.clustered_sandbox_global_candidate_cap, 5)
-        self.assertEqual(small.clustered_sandbox_probe_budget, 512)
-        self.assertEqual(medium.max_replicas, 32)
-        self.assertEqual(medium.max_sink_groups, 33)
-        self.assertEqual(medium.timeout_sec, 420)
-        self.assertEqual(medium.clustered_sandbox_worker_count, 8)
-        self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 5)
-        self.assertEqual(medium.clustered_sandbox_probe_budget, 1024)
-        self.assertIn("max_replicas_capped", small.cap_reason_tags())
-        self.assertIn("timeout_sec_capped", medium.cap_reason_tags())
-        self.assertIn("clustered_sandbox_worker_count_capped", small.cap_reason_tags())
-        self.assertIn(
-            "clustered_sandbox_global_candidate_cap_capped",
-            small.cap_reason_tags(),
-        )
-        self.assertIn(
-            "clustered_sandbox_probe_budget_capped",
-            small.cap_reason_tags(),
-        )
+        self.assertEqual(small.max_replicas, 4096)
+        self.assertEqual(small.max_sink_groups, 4096)
+        self.assertEqual(small.timeout_sec, 4096)
+        self.assertEqual(small.clustered_sandbox_worker_count, 4096)
+        self.assertEqual(small.clustered_sandbox_global_candidate_cap, 4096)
+        self.assertEqual(small.clustered_sandbox_probe_budget, 4096)
+        self.assertEqual(medium.max_replicas, 4096)
+        self.assertEqual(medium.max_sink_groups, 4096)
+        self.assertEqual(medium.timeout_sec, 4096)
+        self.assertEqual(medium.clustered_sandbox_worker_count, 4096)
+        self.assertEqual(medium.clustered_sandbox_global_candidate_cap, 4096)
+        self.assertEqual(medium.clustered_sandbox_probe_budget, 4096)
 
     def test_sandbox_worker_count_can_request_bounded_parallelism(self) -> None:
         params = {**_base_params(), "clustered_sandbox_worker_count": 2}
@@ -1293,10 +1282,6 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         )
 
         self.assertEqual(medium.clustered_sandbox_worker_count, 2)
-        self.assertNotIn(
-            "clustered_sandbox_worker_count_capped",
-            medium.cap_reason_tags(),
-        )
 
         six_worker_params = {**_base_params(), "clustered_sandbox_worker_count": 6}
         six_worker_medium = normalize_clustered_replication_params(
@@ -1305,10 +1290,6 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         )
 
         self.assertEqual(six_worker_medium.clustered_sandbox_worker_count, 6)
-        self.assertNotIn(
-            "clustered_sandbox_worker_count_capped",
-            six_worker_medium.cap_reason_tags(),
-        )
 
         eight_worker_params = {**_base_params(), "clustered_sandbox_worker_count": 8}
         eight_worker_medium = normalize_clustered_replication_params(
@@ -1317,10 +1298,6 @@ class ClusteredReplicationPlanningTests(unittest.TestCase):
         )
 
         self.assertEqual(eight_worker_medium.clustered_sandbox_worker_count, 8)
-        self.assertNotIn(
-            "clustered_sandbox_worker_count_capped",
-            eight_worker_medium.cap_reason_tags(),
-        )
 
     def test_invalid_params_fail_closed(self) -> None:
         with self.assertRaisesRegex(ValueError, "unsupported_replication_type"):

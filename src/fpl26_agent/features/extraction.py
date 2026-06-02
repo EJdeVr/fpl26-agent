@@ -367,8 +367,31 @@ class FeatureEvidenceExtractionConfig:
             max_paths=max_paths,
             nworst=feature_extraction.nworst,
             top_k_candidate_groups=feature_extraction.top_k_candidate_groups,
-            path_group_seed_pool_size=PATH_GROUP_SEED_POOL_SIZE_DEFAULT,
-            path_group_seed_pool_nworst=PATH_GROUP_SEED_POOL_NWORST_DEFAULT,
+            path_group_seed_pool_size=getattr(
+                feature_extraction,
+                "path_group_seed_pool_size",
+                PATH_GROUP_SEED_POOL_SIZE_DEFAULT,
+            ),
+            path_group_seed_pool_nworst=getattr(
+                feature_extraction,
+                "path_group_seed_pool_nworst",
+                PATH_GROUP_SEED_POOL_NWORST_DEFAULT,
+            ),
+            path_group_seed_pool_unique_probe_timeout_sec=getattr(
+                feature_extraction,
+                "path_group_seed_pool_unique_probe_timeout_sec",
+                PATH_GROUP_SEED_POOL_UNIQUE_PROBE_TIMEOUT_SEC_DEFAULT,
+            ),
+            path_group_seed_pool_fallback_size=getattr(
+                feature_extraction,
+                "path_group_seed_pool_fallback_size",
+                PATH_GROUP_SEED_POOL_FALLBACK_SIZE_DEFAULT,
+            ),
+            path_group_seed_pool_fallback_nworst=getattr(
+                feature_extraction,
+                "path_group_seed_pool_fallback_nworst",
+                PATH_GROUP_SEED_POOL_FALLBACK_NWORST_DEFAULT,
+            ),
             timing_path_max_ordered_pins=feature_extraction.timing_path_max_ordered_pins,
             rw_mapping_max_representative_paths_per_group=(
                 feature_extraction.rw_mapping_max_representative_paths_per_group
@@ -1989,13 +2012,13 @@ def _coerce_config(
         )
     )
     return FeatureEvidenceExtractionConfig(
-        max_paths=_limit_config_value(config.get("max_paths", 200), "max_paths"),
-        nworst=_limit_config_value(config.get("nworst", 20), "nworst"),
-        top_k_candidate_groups=_limit_config_value(
+        max_paths=_configured_count_value(config.get("max_paths", 200), "max_paths"),
+        nworst=_configured_count_value(config.get("nworst", 20), "nworst"),
+        top_k_candidate_groups=_configured_count_value(
             config.get("top_k_candidate_groups", 8),
             "top_k_candidate_groups",
         ),
-        path_group_seed_pool_size=_limit_config_value(
+        path_group_seed_pool_size=_configured_count_value(
             _nested_config_value(
                 config,
                 "path_group_seed_pool",
@@ -2007,7 +2030,7 @@ def _coerce_config(
             ),
             "path_group_seed_pool_size",
         ),
-        path_group_seed_pool_nworst=_limit_config_value(
+        path_group_seed_pool_nworst=_configured_count_value(
             _nested_config_value(
                 config,
                 "path_group_seed_pool",
@@ -2030,7 +2053,7 @@ def _coerce_config(
                 ),
             )
         ),
-        path_group_seed_pool_fallback_size=_limit_config_value(
+        path_group_seed_pool_fallback_size=_configured_count_value(
             _seed_pool_fallback_config_value(
                 config,
                 "size",
@@ -2041,7 +2064,7 @@ def _coerce_config(
             ),
             "path_group_seed_pool_fallback_size",
         ),
-        path_group_seed_pool_fallback_nworst=_limit_config_value(
+        path_group_seed_pool_fallback_nworst=_configured_count_value(
             _seed_pool_fallback_config_value(
                 config,
                 "nworst",
@@ -2052,7 +2075,7 @@ def _coerce_config(
             ),
             "path_group_seed_pool_fallback_nworst",
         ),
-        timing_path_max_ordered_pins=_limit_config_value(
+        timing_path_max_ordered_pins=_configured_count_value(
             _nested_config_value(
                 config,
                 "timing_path_object_export",
@@ -2064,7 +2087,7 @@ def _coerce_config(
             ),
             "timing_path_max_ordered_pins",
         ),
-        rw_mapping_max_representative_paths_per_group=_limit_config_value(
+        rw_mapping_max_representative_paths_per_group=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_mapping_payload",
@@ -2076,7 +2099,7 @@ def _coerce_config(
             ),
             "rw_mapping_max_representative_paths_per_group",
         ),
-        rw_mapping_max_ordered_pins_per_group=_limit_config_value(
+        rw_mapping_max_ordered_pins_per_group=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_mapping_payload",
@@ -2088,7 +2111,7 @@ def _coerce_config(
             ),
             "rw_mapping_max_ordered_pins_per_group",
         ),
-        rw_mapping_max_ordered_cells_per_group=_limit_config_value(
+        rw_mapping_max_ordered_cells_per_group=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_mapping_payload",
@@ -2100,7 +2123,7 @@ def _coerce_config(
             ),
             "rw_mapping_max_ordered_cells_per_group",
         ),
-        rw_mapping_max_ordered_nets_per_group=_limit_config_value(
+        rw_mapping_max_ordered_nets_per_group=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_mapping_payload",
@@ -2112,7 +2135,7 @@ def _coerce_config(
             ),
             "rw_mapping_max_ordered_nets_per_group",
         ),
-        rw_mapping_max_route_branch_observations_per_group=_limit_config_value(
+        rw_mapping_max_route_branch_observations_per_group=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_mapping_payload",
@@ -2124,7 +2147,7 @@ def _coerce_config(
             ),
             "rw_mapping_max_route_branch_observations_per_group",
         ),
-        rw_route_branch_candidate_evaluation_limit=_limit_config_value(
+        rw_route_branch_candidate_evaluation_limit=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_route_branch_evaluation",
@@ -2136,7 +2159,7 @@ def _coerce_config(
             ),
             "rw_route_branch_candidate_evaluation_limit",
         ),
-        rw_max_emitted_route_branches_per_group=_limit_config_value(
+        rw_max_emitted_route_branches_per_group=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_route_branch_evaluation",
@@ -2148,7 +2171,7 @@ def _coerce_config(
             ),
             "rw_max_emitted_route_branches_per_group",
         ),
-        rw_route_branch_diagnostic_emit_limit=_limit_config_value(
+        rw_route_branch_diagnostic_emit_limit=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_route_branch_evaluation",
@@ -2160,7 +2183,7 @@ def _coerce_config(
             ),
             "rw_route_branch_diagnostic_emit_limit",
         ),
-        rw_max_net_pips_for_branch_geometry=_limit_config_value(
+        rw_max_net_pips_for_branch_geometry=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_route_geometry",
@@ -2172,7 +2195,7 @@ def _coerce_config(
             ),
             "rw_max_net_pips_for_branch_geometry",
         ),
-        rw_max_branch_walk_pips=_limit_config_value(
+        rw_max_branch_walk_pips=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_route_geometry",
@@ -2184,7 +2207,7 @@ def _coerce_config(
             ),
             "rw_max_branch_walk_pips",
         ),
-        rw_hot_net_evaluation_limit=_limit_config_value(
+        rw_hot_net_evaluation_limit=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_fanout",
@@ -2196,7 +2219,7 @@ def _coerce_config(
             ),
             "rw_hot_net_evaluation_limit",
         ),
-        rw_max_emitted_hot_nets_per_group=_limit_config_value(
+        rw_max_emitted_hot_nets_per_group=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_fanout",
@@ -2208,7 +2231,7 @@ def _coerce_config(
             ),
             "rw_max_emitted_hot_nets_per_group",
         ),
-        rw_max_hot_net_sink_pins=_limit_config_value(
+        rw_max_hot_net_sink_pins=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_fanout",
@@ -2220,7 +2243,7 @@ def _coerce_config(
             ),
             "rw_max_hot_net_sink_pins",
         ),
-        rw_fanout_diagnostic_emit_limit=_limit_config_value(
+        rw_fanout_diagnostic_emit_limit=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_fanout",
@@ -2232,7 +2255,7 @@ def _coerce_config(
             ),
             "rw_fanout_diagnostic_emit_limit",
         ),
-        global_fanout_top_net_limit=_limit_config_value(
+        global_fanout_top_net_limit=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_fanout",
@@ -2249,7 +2272,7 @@ def _coerce_config(
             ),
             "global_fanout_top_net_limit",
         ),
-        rw_route_pressure_window_width_tiles=_limit_config_value(
+        rw_route_pressure_window_width_tiles=_configured_count_value(
             _route_pressure_window_dimension(
                 config,
                 index=0,
@@ -2257,7 +2280,7 @@ def _coerce_config(
             ),
             "rw_route_pressure_window_width_tiles",
         ),
-        rw_route_pressure_window_height_tiles=_limit_config_value(
+        rw_route_pressure_window_height_tiles=_configured_count_value(
             _route_pressure_window_dimension(
                 config,
                 index=1,
@@ -2265,7 +2288,7 @@ def _coerce_config(
             ),
             "rw_route_pressure_window_height_tiles",
         ),
-        rw_max_route_pressure_regions=_limit_config_value(
+        rw_max_route_pressure_regions=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_route_pressure",
@@ -2277,7 +2300,7 @@ def _coerce_config(
             ),
             "rw_max_route_pressure_regions",
         ),
-        rw_max_overlap_regions_per_group=_limit_config_value(
+        rw_max_overlap_regions_per_group=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_route_pressure",
@@ -2289,7 +2312,7 @@ def _coerce_config(
             ),
             "rw_max_overlap_regions_per_group",
         ),
-        rw_clb_headroom_expansion_tiles=_limit_config_value(
+        rw_clb_headroom_expansion_tiles=_configured_count_value(
             _nested_config_value(
                 config,
                 "rapidwright_geometry",
@@ -2302,7 +2325,7 @@ def _coerce_config(
             "rw_clb_headroom_expansion_tiles",
         ),
         cross_group=CrossGroupContextConfig(
-            max_shared_nets=_limit_config_value(
+            max_shared_nets=_configured_count_value(
                 _nested_config_value(
                     config,
                     "cross_group",
@@ -2314,7 +2337,7 @@ def _coerce_config(
                 ),
                 "cross_group_max_shared_nets",
             ),
-            max_diagnostic_net_samples=_limit_config_value(
+            max_diagnostic_net_samples=_configured_count_value(
                 _nested_config_value(
                     config,
                     "cross_group",
@@ -2327,7 +2350,7 @@ def _coerce_config(
                 "cross_group_max_diagnostic_net_samples",
             ),
         ),
-        runtime_critical_path_count=_optional_limit_config_value(
+        runtime_critical_path_count=_optional_configured_count_value(
             config.get("runtime_critical_path_count", config.get("critical_path_count")),
             "runtime_critical_path_count",
             policy_name="critical_path_count",
@@ -2390,7 +2413,7 @@ def _mapping_value(payload: Any, key: str) -> Any:
     return payload.get(key) if isinstance(payload, Mapping) else None
 
 
-def _limit_config_value(
+def _configured_count_value(
     value: Any,
     field_name: str,
     *,
@@ -2404,7 +2427,7 @@ def _limit_config_value(
     )
 
 
-def _optional_limit_config_value(
+def _optional_configured_count_value(
     value: Any,
     field_name: str,
     *,
@@ -2412,7 +2435,7 @@ def _optional_limit_config_value(
 ) -> int | None:
     if value is None:
         return None
-    return _limit_config_value(value, field_name, policy_name=policy_name)
+    return _configured_count_value(value, field_name, policy_name=policy_name)
 
 
 def _optional_positive_int(
@@ -3050,9 +3073,9 @@ def _validate_feature_extraction_limits_payload(
         raise FeatureEvidenceExtractionError(
             "global_context.analysis_scope.feature_extraction_limits missing"
         )
-    if limits_payload.get("status") != "within_hard_limits":
+    if limits_payload.get("status") != "configured_values":
         raise FeatureEvidenceExtractionError(
-            "feature_extraction_limits.status must be within_hard_limits"
+            "feature_extraction_limits.status must be configured_values"
         )
     limits = limits_payload.get("limits")
     if not isinstance(limits, Mapping):
@@ -3092,15 +3115,6 @@ def _validate_feature_extraction_limits_payload(
             raise FeatureEvidenceExtractionError(
                 f"feature_extraction_limits.{field_name} missing"
             )
-        hard_max = entry.get("hard_max")
-        if not isinstance(hard_max, int) or isinstance(hard_max, bool) or hard_max < 1:
-            raise FeatureEvidenceExtractionError(
-                f"feature_extraction_limits.{field_name}.hard_max invalid"
-            )
-        if entry.get("clamped") is not False:
-            raise FeatureEvidenceExtractionError(
-                f"feature_extraction_limits.{field_name}.clamped must be false"
-            )
         requested = entry.get("requested")
         effective = entry.get("effective")
         if requested is None or effective is None:
@@ -3117,10 +3131,6 @@ def _validate_feature_extraction_limits_payload(
         if effective != requested:
             raise FeatureEvidenceExtractionError(
                 f"feature_extraction_limits.{field_name} silently changed value"
-            )
-        if effective > hard_max:
-            raise FeatureEvidenceExtractionError(
-                f"feature_extraction_limits.{field_name}.effective exceeds hard_max"
             )
 
 

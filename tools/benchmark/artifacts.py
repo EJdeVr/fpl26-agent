@@ -162,6 +162,7 @@ def write_scenario_summary(
         handle.write(f"- Timeline: `{record['timeline_md']}`\n")
         handle.write(f"- Candidates: `{record['candidate_count']}`\n")
         handle.write(f"- Promoted: `{record['promoted_count'] if record['promoted_count'] is not None else ''}`\n")
+        handle.write(f"- Accepted neutral: `{record.get('accepted_neutral_count') if record.get('accepted_neutral_count') is not None else ''}`\n")
         handle.write(f"- Detour plan calls: `{record['event_counts']['rw_detour_move_plan_call_count']}`\n")
         handle.write(f"- Detour apply calls: `{record['event_counts']['rw_detour_move_apply_call_count']}`\n")
         if record["failures"]:
@@ -178,6 +179,7 @@ def write_scenario_summary(
                 "reload_counts",
                 "restore_count",
                 "promote_count",
+                "accepted_neutral_count",
             ):
                 handle.write(f"- `{key}`: `{json.dumps(json_ready(tool_state.get(key)), sort_keys=True)}`\n")
         boundary_trace = record.get("boundary_request_trace") or []
@@ -333,6 +335,7 @@ def compact_planner_trace_records(
             "trace_type": "runtime_result_summary",
             "candidate_count": result.candidate_count,
             "promoted_count": result.promoted_count,
+            "accepted_neutral_count": result.accepted_neutral_count,
             "stop_reason": result.stop_reason,
             "catalog_mode": result.catalog_mode,
         }

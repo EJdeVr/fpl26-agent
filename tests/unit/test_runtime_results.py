@@ -73,6 +73,8 @@ class RuntimeResultsTests(unittest.TestCase):
                 promoted_count=1,
                 rejected_count=0,
                 promoted_candidate_ids=("cand_001",),
+                accepted_neutral_count=1,
+                accepted_neutral_candidate_ids=("cand_002",),
             ),
             tool_calls=ToolCallSummary({"vivado_open_checkpoint_count": 1}),
             artifacts={"run_artifact_dir": Path("artifacts/run")},
@@ -86,6 +88,7 @@ class RuntimeResultsTests(unittest.TestCase):
 
         self.assertEqual(result.promoted_count, 1)
         self.assertEqual(result.rejected_count, 0)
+        self.assertEqual(result.accepted_neutral_count, 1)
         self.assertEqual(result.candidate_count, 1)
         self.assertEqual(payload["run_id"], "run_001")
         self.assertEqual(payload["benchmark_id"], "vexriscv_re-place_2025.1")
@@ -94,6 +97,11 @@ class RuntimeResultsTests(unittest.TestCase):
         self.assertEqual(payload["action_attempts"][0]["candidate_id"], "cand_001")
         self.assertEqual(payload["artifacts"]["run_artifact_dir"], str(Path("artifacts/run")))
         self.assertEqual(payload["artifact_index"]["summary_json"], "summary.json")
+        self.assertEqual(payload["accepted_neutral_count"], 1)
+        self.assertEqual(
+            payload["promotion"]["accepted_neutral_candidate_ids"],
+            ["cand_002"],
+        )
 
 
 if __name__ == "__main__":

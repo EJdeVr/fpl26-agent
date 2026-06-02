@@ -65,18 +65,9 @@ CANDIDATE_CHECKPOINT_IDENTITY_MISMATCH = "candidate_checkpoint_identity_mismatch
 VIVADO_REPAIR_FAILED = "vivado_repair_failed"
 
 
-# Production guardrails for the first serious reroute attempt. These keep
-# caller-provided experimental values from turning a local recipe into a broad
-# route search while preserving the current preset values.
-MAX_BRANCHES_CAP = 2
-MAX_SUBPATHS_CAP = 16
 MAX_HOT_PATHS_SCANNED = 20
 MAX_CANDIDATE_BRANCHES = 512
 
-MAX_BRANCHES_CAPPED = "max_branches_capped"
-MAX_SUBPATHS_CAPPED = "max_subpaths_capped"
-MAX_PATHS_SCANNED_CAPPED = "max_paths_scanned_capped"
-MAX_CANDIDATE_BRANCHES_CAPPED = "max_candidate_branches_capped"
 CANDIDATE_SCAN_TRUNCATED = "candidate_scan_truncated"
 BOUNDED_CANDIDATE_SCAN = "bounded_candidate_scan"
 RANKED_BRANCH_SELECTION = "ranked_branch_selection"
@@ -91,10 +82,6 @@ class SelectiveRerouteNormalizedParams:
     max_subpaths: int | None = None
     max_paths_scanned: int = MAX_HOT_PATHS_SCANNED
     max_candidate_branches: int = MAX_CANDIDATE_BRANCHES
-    requested_max_branches: int | None = None
-    requested_max_subpaths: int | None = None
-    requested_max_paths_scanned: int | None = None
-    requested_max_candidate_branches: int | None = None
 
     def to_action_params(self) -> dict[str, Any]:
         params: dict[str, Any] = {
@@ -106,31 +93,6 @@ class SelectiveRerouteNormalizedParams:
         if self.max_subpaths is not None:
             params["max_subpaths"] = self.max_subpaths
         return params
-
-    def cap_reason_tags(self) -> tuple[str, ...]:
-        tags: list[str] = []
-        if (
-            self.requested_max_branches is not None
-            and self.requested_max_branches != self.max_branches
-        ):
-            tags.append(MAX_BRANCHES_CAPPED)
-        if (
-            self.requested_max_subpaths is not None
-            and self.requested_max_subpaths != self.max_subpaths
-        ):
-            tags.append(MAX_SUBPATHS_CAPPED)
-        if (
-            self.requested_max_paths_scanned is not None
-            and self.requested_max_paths_scanned != self.max_paths_scanned
-        ):
-            tags.append(MAX_PATHS_SCANNED_CAPPED)
-        if (
-            self.requested_max_candidate_branches is not None
-            and self.requested_max_candidate_branches != self.max_candidate_branches
-        ):
-            tags.append(MAX_CANDIDATE_BRANCHES_CAPPED)
-        return tuple(tags)
-
 
 @dataclass(frozen=True)
 class RerouteBranchEvidence:
@@ -458,7 +420,6 @@ def plan_selective_reroute_scope(
                 "worst_contest_path_branch",
                 "rw_branch_subtree_request",
                 *selection_tags,
-                *normalized.cap_reason_tags(),
             ),
         )
     if action_id == REROUTE_SHARED_SUBPATH:
@@ -496,7 +457,6 @@ def plan_selective_reroute_scope(
                 BOUNDED_CANDIDATE_SCAN,
                 RANKED_BRANCH_SELECTION,
                 *(() if not collection.truncated else (CANDIDATE_SCAN_TRUNCATED,)),
-                *normalized.cap_reason_tags(),
             ),
         )
     raise ValueError(UNSUPPORTED_REROUTE_ACTION)
@@ -525,7 +485,7 @@ def normalize_selective_reroute_params(
         params.get("max_branches"),
         INVALID_REROUTE_LIMIT,
     )
-    max_branches = min(requested_max_branches, MAX_BRANCHES_CAP)
+    max_branches = requested_max_branches
     damage_mode = str(params.get("damage_mode", DAMAGE_MODE_BRANCH_SUBTREE))
     if damage_mode not in SUPPORTED_DAMAGE_MODES:
         raise ValueError(INVALID_DAMAGE_MODE)
@@ -536,15 +496,12 @@ def normalize_selective_reroute_params(
         params.get("max_paths_scanned", MAX_HOT_PATHS_SCANNED),
         INVALID_REROUTE_LIMIT,
     )
-    max_paths_scanned = min(requested_max_paths_scanned, MAX_HOT_PATHS_SCANNED)
+    max_paths_scanned = requested_max_paths_scanned
     requested_max_candidate_branches = _positive_int(
         params.get("max_candidate_branches", MAX_CANDIDATE_BRANCHES),
         INVALID_REROUTE_LIMIT,
     )
-    max_candidate_branches = min(
-        requested_max_candidate_branches,
-        MAX_CANDIDATE_BRANCHES,
-    )
+    max_candidate_branches = requested_max_candidate_branches
     max_subpaths = None
     requested_max_subpaths = None
     if action_id == REROUTE_SHARED_SUBPATH:
@@ -552,7 +509,7 @@ def normalize_selective_reroute_params(
             params.get("max_subpaths"),
             INVALID_REROUTE_LIMIT,
         )
-        max_subpaths = min(requested_max_subpaths, MAX_SUBPATHS_CAP)
+        max_subpaths = requested_max_subpaths
     return SelectiveRerouteNormalizedParams(
         max_branches=max_branches,
         max_subpaths=max_subpaths,
@@ -561,10 +518,6 @@ def normalize_selective_reroute_params(
         timeout_sec=_positive_int(estimated_runtime_sec, INVALID_REROUTE_LIMIT),
         max_paths_scanned=max_paths_scanned,
         max_candidate_branches=max_candidate_branches,
-        requested_max_branches=requested_max_branches,
-        requested_max_subpaths=requested_max_subpaths,
-        requested_max_paths_scanned=requested_max_paths_scanned,
-        requested_max_candidate_branches=requested_max_candidate_branches,
     )
 
 

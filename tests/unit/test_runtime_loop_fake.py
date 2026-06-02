@@ -292,6 +292,29 @@ class RuntimeLoopFakeTests(unittest.TestCase):
         self.assertEqual(result.promoted_count, 1)
         self.assertEqual(result.final_metrics["fmax_mhz"], 102.0)
 
+    def test_accepted_neutral_candidate_triggers_remeasurement_without_promoted_count(self) -> None:
+        measure = _measurement_factory()
+
+        result = run_optimizer_loop(
+            self._context(
+                planner=ScriptedPlanner(
+                    [PlannedAction("physopt.runtime", rationale="neutral")]
+                )
+            ),
+            measure_fn=measure,
+            promotion_gate_fn=_neutral_promotion_gate(),
+        )
+
+        self.assertEqual(measure.calls, 2)
+        self.assertEqual(result.promoted_count, 0)
+        self.assertEqual(result.accepted_neutral_count, 1)
+        self.assertEqual(result.rejected_count, 0)
+        self.assertEqual(
+            result.candidate_records[0]["outcome"],
+            CandidateOutcome.ACCEPTED_NEUTRAL.value,
+        )
+        self.assertEqual(result.final_metrics["fmax_mhz"], 102.0)
+
     def _context(
         self,
         *,
@@ -426,6 +449,54 @@ def _promotion_gate(*, promoted: bool):
         return PromotionGateResult(candidate_result=result, equivalence_result=None)
 
     return promote
+
+
+def _neutral_promotion_gate():
+    def accept_neutral(**kwargs):
+        request = kwargs["request"]
+        lifecycle = kwargs["checkpoint_lifecycle"]
+        checkpoint_manager = kwargs["checkpoint_manager"]
+        rw_worker = kwargs["rw_worker"]
+        lifecycle.promote_saved_candidate(
+            candidate_id=request.candidate_id,
+            rw_worker=rw_worker,
+        )
+        result = CandidateResult(
+            candidate_id=request.candidate_id,
+            iteration=request.iteration,
+            action_id=request.action_id,
+            action_params=dict(request.action_params),
+            checkpoint_path=request.scratch_checkpoint,
+            scratch_dcp=request.scratch_checkpoint,
+            official_output=checkpoint_manager.official_output,
+            contest_before=request.current_best_metrics,
+            contest_after=request.current_best_metrics,
+            delta_fmax_mhz=0.0,
+            delta_wns_ns=0.0,
+            fast_gate=FastGateResult(
+                route_ok=True,
+                hold_pulse=HoldPulseResult(
+                    hold_ok=True,
+                    pulse_width_ok=True,
+                    hold_wns_ns=0.1,
+                    pulse_width_violations=0,
+                ),
+                raw_line="fake",
+            ),
+            outcome=CandidateOutcome.ACCEPTED_NEUTRAL,
+            promoted=False,
+            rejection_reason=None,
+            rollback_source=None,
+            equivalence_required=True,
+            equivalence_mode=EquivalenceMode.RECIPE_CERTIFICATE,
+            equivalence_ok=True,
+            equivalence_outcome=EquivalenceOutcome.PASS,
+            equivalence_artifact_path=None,
+        )
+        kwargs["candidate_store"].write_candidate(result)
+        return PromotionGateResult(candidate_result=result, equivalence_result=None)
+
+    return accept_neutral
 
 
 if __name__ == "__main__":

@@ -2,7 +2,6 @@ from __future__ import annotations
 
 import unittest
 
-from fpl26_agent.feature_extraction_limits import feature_extraction_limit_hard_max
 from fpl26_agent.features.extraction import (
     FeatureEvidenceExtractionConfig,
     FeatureEvidenceExtractionError,
@@ -17,114 +16,72 @@ from fpl26_agent.features.vivado_timing import (
 from tests.evidence_fixtures import candidate_path_group_snapshot, global_context
 
 
-class FeatureExtractionLimitTests(unittest.TestCase):
-    def test_extraction_config_exposes_hard_limit_metadata(self) -> None:
-        config = FeatureEvidenceExtractionConfig(runtime_critical_path_count=64)
+class FeatureExtractionConfiguredCountTests(unittest.TestCase):
+    def test_extraction_config_exposes_configured_count_metadata(self) -> None:
+        config = FeatureEvidenceExtractionConfig(
+            max_paths=5000,
+            nworst=1000,
+            path_group_seed_pool_size=5000,
+            path_group_seed_pool_nworst=1000,
+            runtime_critical_path_count=4096,
+        )
 
         metadata = config.limits_metadata()
 
-        self.assertEqual(metadata["status"], "within_hard_limits")
+        self.assertEqual(metadata["status"], "configured_values")
         limits = metadata["limits"]
-        self.assertEqual(limits["max_paths"]["requested"], 200)
-        self.assertEqual(limits["max_paths"]["effective"], 200)
+        self.assertEqual(limits["max_paths"]["requested"], 5000)
+        self.assertEqual(limits["max_paths"]["effective"], 5000)
+        self.assertNotIn("hard_max", limits["max_paths"])
+        self.assertNotIn("clamped", limits["max_paths"])
+        self.assertEqual(limits["nworst"]["requested"], 1000)
+        self.assertEqual(limits["runtime_critical_path_count"]["requested"], 4096)
+        self.assertEqual(limits["path_group_seed_pool_size"]["effective"], 5000)
         self.assertEqual(
-            limits["max_paths"]["hard_max"],
-            feature_extraction_limit_hard_max("max_paths"),
+            limits["path_group_seed_pool_nworst"]["effective"],
+            1000,
         )
-        self.assertFalse(limits["max_paths"]["clamped"])
-        self.assertEqual(limits["runtime_critical_path_count"]["requested"], 64)
-        self.assertEqual(limits["timing_path_max_ordered_pins"]["requested"], 4096)
-        self.assertEqual(
-            limits["path_group_seed_pool_nworst"]["hard_max"],
-            feature_extraction_limit_hard_max("path_group_seed_pool_nworst"),
-        )
-        self.assertEqual(
-            limits["rw_route_branch_candidate_evaluation_limit"]["requested"],
-            256,
-        )
-        self.assertEqual(
-            limits["rw_max_net_pips_for_branch_geometry"]["requested"],
-            65536,
-        )
-        self.assertEqual(
-            limits["rw_max_branch_walk_pips"]["requested"],
-            32768,
-        )
-        self.assertEqual(limits["rw_hot_net_evaluation_limit"]["requested"], 128)
-        self.assertEqual(limits["rw_max_hot_net_sink_pins"]["requested"], 8192)
         self.assertIn("feature_extraction_limits", config.to_dict())
 
-    def test_extraction_config_rejects_oversized_limit(self) -> None:
-        hard_max = feature_extraction_limit_hard_max("max_paths")
+    def test_extraction_config_rejects_malformed_counts(self) -> None:
+        with self.assertRaisesRegex(
+            FeatureEvidenceExtractionError,
+            "max_paths must be an integer",
+        ):
+            FeatureEvidenceExtractionConfig(max_paths="5000")  # type: ignore[arg-type]
 
         with self.assertRaisesRegex(
             FeatureEvidenceExtractionError,
-            f"max_paths requested value {hard_max + 1} exceeds production hard maximum {hard_max}",
+            "path_group_seed_pool_size must be positive",
         ):
-            FeatureEvidenceExtractionConfig(max_paths=hard_max + 1)
+            FeatureEvidenceExtractionConfig(path_group_seed_pool_size=0)
 
-    def test_mapping_config_cannot_bypass_integer_or_maximum_validation(self) -> None:
-        with self.assertRaisesRegex(FeatureEvidenceExtractionError, "max_paths must be an integer"):
-            _coerce_config({"max_paths": "200"})
-
-        hard_max = feature_extraction_limit_hard_max("top_k_candidate_groups")
         with self.assertRaisesRegex(
             FeatureEvidenceExtractionError,
-            f"top_k_candidate_groups requested value {hard_max + 1} exceeds",
+            "rw_clb_headroom_expansion_tiles must be >= 0",
         ):
-            _coerce_config({"top_k_candidate_groups": hard_max + 1})
+            FeatureEvidenceExtractionConfig(rw_clb_headroom_expansion_tiles=-1)
 
-        route_eval_hard_max = feature_extraction_limit_hard_max(
-            "rw_route_branch_candidate_evaluation_limit"
+    def test_mapping_config_accepts_large_configured_values(self) -> None:
+        config = _coerce_config(
+            {
+                "max_paths": 4096,
+                "top_k_candidate_groups": 32,
+                "rw_route_branch_candidate_evaluation_limit": 20000,
+                "rw_max_net_pips_for_branch_geometry": 500000,
+                "rw_hot_net_evaluation_limit": 20000,
+                "rw_max_hot_net_sink_pins": 250000,
+            }
         )
-        with self.assertRaisesRegex(
-            FeatureEvidenceExtractionError,
-            f"rw_route_branch_candidate_evaluation_limit requested value {route_eval_hard_max + 1} exceeds",
-        ):
-            _coerce_config(
-                {
-                    "rw_route_branch_candidate_evaluation_limit": (
-                        route_eval_hard_max + 1
-                    )
-                }
-            )
 
-        route_geometry_hard_max = feature_extraction_limit_hard_max(
-            "rw_max_net_pips_for_branch_geometry"
-        )
-        with self.assertRaisesRegex(
-            FeatureEvidenceExtractionError,
-            f"rw_max_net_pips_for_branch_geometry requested value {route_geometry_hard_max + 1} exceeds",
-        ):
-            _coerce_config(
-                {
-                    "rw_max_net_pips_for_branch_geometry": (
-                        route_geometry_hard_max + 1
-                    )
-                }
-            )
+        self.assertEqual(config.max_paths, 4096)
+        self.assertEqual(config.top_k_candidate_groups, 32)
+        self.assertEqual(config.rw_route_branch_candidate_evaluation_limit, 20000)
+        self.assertEqual(config.rw_max_net_pips_for_branch_geometry, 500000)
+        self.assertEqual(config.rw_hot_net_evaluation_limit, 20000)
+        self.assertEqual(config.rw_max_hot_net_sink_pins, 250000)
 
-        fanout_eval_hard_max = feature_extraction_limit_hard_max(
-            "rw_hot_net_evaluation_limit"
-        )
-        with self.assertRaisesRegex(
-            FeatureEvidenceExtractionError,
-            f"rw_hot_net_evaluation_limit requested value {fanout_eval_hard_max + 1} exceeds",
-        ):
-            _coerce_config(
-                {"rw_hot_net_evaluation_limit": fanout_eval_hard_max + 1}
-            )
-
-        sink_scan_hard_max = feature_extraction_limit_hard_max(
-            "rw_max_hot_net_sink_pins"
-        )
-        with self.assertRaisesRegex(
-            FeatureEvidenceExtractionError,
-            f"rw_max_hot_net_sink_pins requested value {sink_scan_hard_max + 1} exceeds",
-        ):
-            _coerce_config({"rw_max_hot_net_sink_pins": sink_scan_hard_max + 1})
-
-    def test_final_global_context_includes_limit_evidence(self) -> None:
+    def test_final_global_context_includes_configured_count_evidence(self) -> None:
         context = global_context()
         snapshot = candidate_path_group_snapshot()
         config = FeatureEvidenceExtractionConfig(runtime_critical_path_count=64)
@@ -138,35 +95,24 @@ class FeatureExtractionLimitTests(unittest.TestCase):
             limits["rw_route_branch_candidate_evaluation_limit"]["effective"],
             256,
         )
-        self.assertEqual(
-            limits["rw_max_net_pips_for_branch_geometry"]["effective"],
-            65536,
-        )
-        self.assertEqual(limits["rw_max_branch_walk_pips"]["effective"], 32768)
-        self.assertEqual(limits["rw_hot_net_evaluation_limit"]["effective"], 128)
-        self.assertEqual(limits["rw_max_hot_net_sink_pins"]["effective"], 8192)
+        self.assertNotIn("hard_max", limits["timing_path_max_ordered_pins"])
 
-    def test_vivado_helpers_reject_oversized_limits_before_running_tcl(self) -> None:
+    def test_vivado_helpers_reject_malformed_counts_before_running_tcl(self) -> None:
         session = _FailIfRunTclSession()
 
-        with self.assertRaisesRegex(
-            VivadoTimingExportError,
-            "path_group_seed_pool_nworst requested value",
-        ):
+        with self.assertRaisesRegex(VivadoTimingExportError, "must be positive"):
             export_timing_truth_snapshot(
                 session,
                 "clk_fpl26contest",
-                seed_pool_nworst=feature_extraction_limit_hard_max(
-                    "path_group_seed_pool_nworst"
-                )
-                + 1,
+                seed_pool_nworst=0,
             )
+
 
 class _FailIfRunTclSession:
     project_root = "."
 
     def run_tcl(self, *_args, **_kwargs):  # pragma: no cover - failure path helper
-        raise AssertionError("run_tcl should not be called for invalid limits")
+        raise AssertionError("run_tcl should not be called for invalid counts")
 
 
 if __name__ == "__main__":

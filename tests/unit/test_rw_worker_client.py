@@ -359,26 +359,36 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                 contest_critical_paths=contest_paths(),
             )
 
-    def test_detour_move_plan_request_rejects_over_cap_params(self) -> None:
+    def test_detour_move_plan_request_preserves_large_configured_params(self) -> None:
         client = RwWorkerClient()
         params = detour_move_params()
         params["search_radius_tiles"] = 17
 
         with mock.patch.object(client, "_request") as request:
-            with self.assertRaisesRegex(RwWorkerClientError, "search_radius_tiles.*hard cap"):
-                client.detour_move_plan(
-                    action_id="move.detour_guided",
-                    action_params=params,
-                    source_checkpoint_identity={
-                        "path": "best.dcp",
-                        "byte_count": 12,
-                        "sha256": "a" * 64,
-                    },
-                    contest_critical_paths=contest_paths(),
-                    feature_snapshot=complete_detour_feature_snapshot(),
-                )
+            request.return_value = type(
+                "Response",
+                (),
+                {
+                    "result": {
+                        "status": "error",
+                        "rejection_reason": "detour_move_planning_no_supported_candidate",
+                    }
+                },
+            )()
+            client.detour_move_plan(
+                action_id="move.detour_guided",
+                action_params=params,
+                source_checkpoint_identity={
+                    "path": "best.dcp",
+                    "byte_count": 12,
+                    "sha256": "a" * 64,
+                },
+                contest_critical_paths=contest_paths(),
+                feature_snapshot=complete_detour_feature_snapshot(),
+            )
 
-        request.assert_not_called()
+        sent = request.call_args.kwargs["params"]["action_params"]
+        self.assertEqual(sent["search_radius_tiles"], 17)
 
     def test_detour_move_plan_request_requires_non_empty_feature_snapshot(self) -> None:
         client = RwWorkerClient()
@@ -449,30 +459,40 @@ class RwWorkerClientUnitTests(unittest.TestCase):
 
         request.assert_not_called()
 
-    def test_detour_move_apply_request_rejects_over_cap_params(self) -> None:
+    def test_detour_move_apply_request_preserves_large_configured_params(self) -> None:
         client = RwWorkerClient()
         params = detour_move_params()
         params["timeout_sec"] = 241
-        plan = complete_detour_move_plan()
+        plan = complete_detour_move_plan(params)
 
         with mock.patch.object(client, "_request") as request:
-            with self.assertRaisesRegex(RwWorkerClientError, "timeout_sec.*hard cap"):
-                client.detour_move_apply(
-                    candidate_dcp_path="candidate.dcp",
-                    action_id="move.detour_guided",
-                    action_params=params,
-                    source_checkpoint_identity={
-                        "path": "best.dcp",
-                        "byte_count": 12,
-                        "sha256": "a" * 64,
-                    },
-                    plan_digest=plan["plan_digest"],
-                    movement_plan=plan,
-                    candidate_id="0001_move-detour-guided",
-                    iteration=1,
-                )
+            request.return_value = type(
+                "Response",
+                (),
+                {
+                    "result": {
+                        "status": "error",
+                        "rejection_reason": "detour_move_apply_failed",
+                    }
+                },
+            )()
+            client.detour_move_apply(
+                candidate_dcp_path="candidate.dcp",
+                action_id="move.detour_guided",
+                action_params=params,
+                source_checkpoint_identity={
+                    "path": "best.dcp",
+                    "byte_count": 12,
+                    "sha256": "a" * 64,
+                },
+                plan_digest=plan["plan_digest"],
+                movement_plan=plan,
+                candidate_id="0001_move-detour-guided",
+                iteration=1,
+            )
 
-        request.assert_not_called()
+        sent = request.call_args.kwargs["params"]["action_params"]
+        self.assertEqual(sent["timeout_sec"], 241)
 
     def test_detour_move_apply_request_rejects_unsafe_candidate_paths(self) -> None:
         client = RwWorkerClient()
@@ -1286,10 +1306,11 @@ def detour_move_params():
     }
 
 
-def complete_detour_move_plan():
+def complete_detour_move_plan(params=None):
+    params = detour_move_params() if params is None else params
     normalized = normalize_detour_move_params(
         action_id="move.detour_guided",
-        params=detour_move_params(),
+        params=params,
     )
     plan = DetourMovePlan(
         action_id="move.detour_guided",

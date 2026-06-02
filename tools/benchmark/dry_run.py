@@ -126,6 +126,7 @@ def run_dry_scenario(
         "final_official": None,
         "candidate_count": 0,
         "promoted_count": 0,
+        "accepted_neutral_count": 0,
         "stop_reason": stop_reason,
         "event_counts": event_counts,
         "tool_state_evidence": tool_state,

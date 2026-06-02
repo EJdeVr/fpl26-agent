@@ -4,7 +4,6 @@ import copy
 
 import pytest
 
-from fpl26_agent.feature_extraction_limits import feature_extraction_limit_hard_max
 from fpl26_agent.features.path_group_branch_extraction import (
     PATH_GROUP_BRANCH_EXTRACTION_SCHEMA,
     PATH_GROUP_BRANCH_EXTRACTION_SOURCE,
@@ -57,20 +56,15 @@ def test_payload_builder_rejects_missing_ordered_pins() -> None:
         )
 
 
-def test_public_api_rejects_invalid_limits_before_worker_call() -> None:
+def test_public_api_rejects_malformed_counts_before_worker_call() -> None:
     worker = _FailWorker()
 
-    with pytest.raises(PathGroupBranchExtractionError, match="hard maximum"):
+    with pytest.raises(PathGroupBranchExtractionError, match="must be positive"):
         extract_path_group_seed_branches(
             worker,
             checkpoint=_checkpoint(),
             seed_pool_export=_seed_pool(),
-            rw_max_net_pips_for_branch_extraction=(
-                feature_extraction_limit_hard_max(
-                    "rw_max_net_pips_for_branch_geometry"
-                )
-                + 1
-            ),
+            rw_max_net_pips_for_branch_extraction=0,
         )
 
     assert worker.called is False
