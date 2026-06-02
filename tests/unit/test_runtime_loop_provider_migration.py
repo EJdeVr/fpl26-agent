@@ -46,7 +46,7 @@ def test_runtime_loop_uses_measurement_provider_factory_for_default_measurement(
         assert instance.current_measurement_calls == [()]
         assert instance.feature_provider.planning_context_calls == 1
         assert planner.requests[0].planning_context is not None
-        assert planner.requests[0].planning_context["global_features"]["schema_version"] == "global_view_v1"
+        assert planner.requests[0].planning_context["global_features"]["timing"]["setup"]["wns_ns"] == -0.1
         assert planner.requests[0].planning_context["most_critical_group"]["group"]["candidate_group_id"] == "PG_AUTO_0"
         assert planner.requests[0].snapshot_summary["source"] == "feature_provider_planning_context"
         assert planner.requests[0].feature_snapshot is not None
@@ -118,9 +118,8 @@ def test_previous_attempts_reach_provider_and_next_planner_request() -> None:
         )
 
         assert result.rejected_count == 1
-        assert len(provider_factory.instances) == 2
+        assert len(provider_factory.instances) == 1
         assert provider_factory.instances[0].current_measurement_calls == [()]
-        assert provider_factory.instances[1].current_measurement_calls[0]
         assert len(planner.requests) == 2
         assert planner.requests[1].previous_attempts
         assert planner.requests[1].planning_context is not None
@@ -217,8 +216,8 @@ class RecordingFeatureProvider:
             {
                 "schema_version": "planning_context_view_v1",
                 "global_features": {
-                    "schema_version": "global_view_v1",
-                    "baseline_timing": {"wns_ns": -0.1},
+                    "implementation_state": "fully_placed_and_routed",
+                    "timing": {"setup": {"wns_ns": -0.1}},
                 },
                 "group_index": {
                     "schema_version": "path_group_index_view_v1",
@@ -290,10 +289,7 @@ def _measurement(
         raw_line="fake",
     )
     snapshot = evidence_feature_snapshot_object()
-    if previous_attempts:
-        global_context = dict(snapshot.global_context)
-        global_context["previous_attempts"] = [dict(attempt) for attempt in previous_attempts]
-        snapshot = replace(snapshot, global_context=global_context)
+    del previous_attempts
     return CurrentMeasurement(
         checkpoint_identity=checkpoint_identity,
         benchmark_id="unit_loop_provider",

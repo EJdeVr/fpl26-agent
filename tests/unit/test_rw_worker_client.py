@@ -180,6 +180,25 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         self.assertEqual(params["scope"]["group_id"], "PG_AUTO_0")
         self.assertEqual(params["scope"]["expansion_tiles"], 12)
 
+    def test_design_size_features_request_is_separate_worker_method(self) -> None:
+        client = RwWorkerClient(feature_timeout_sec=66)
+        checkpoint = CheckpointIdentity(Path("C:/work/design.dcp"), 12, "a" * 64)
+        with mock.patch.object(client, "_request") as request:
+            request.return_value = type(
+                "Response",
+                (),
+                {"result": complete_design_size_features_report(checkpoint)},
+            )()
+            response = client.compute_design_size_features(checkpoint=checkpoint)
+
+        self.assertEqual(response.result["schema_version"], "rapidwright_design_size_features_v1")
+        self.assertEqual(request.call_args.args[0], "compute_design_size_features")
+        self.assertEqual(request.call_args.kwargs["timeout_sec"], 66)
+        params = request.call_args.kwargs["params"]
+        self.assertEqual(params["checkpoint"]["byte_count"], 12)
+        self.assertTrue(params["checkpoint"]["path"].endswith("design.dcp"))
+        self.assertNotIn("available", response.result)
+
     def test_selective_reroute_request_uses_structured_rw_boundary(self) -> None:
         client = RwWorkerClient(checkpoint_timeout_sec=88)
         with _workspace_tempdir() as tmp:
@@ -1793,6 +1812,29 @@ def complete_route_pressure_features_report(checkpoint: CheckpointIdentity):
             "skipped_pips_without_tile": summary["skipped_pips_without_tile"],
             "candidate_window_count": summary["candidate_window_count"],
             "emitted_region_count": len(summary["top_pressure_regions"]),
+        },
+    }
+
+
+def complete_design_size_features_report(checkpoint: CheckpointIdentity):
+    return {
+        "schema_version": "rapidwright_design_size_features_v1",
+        "checkpoint_identity": checkpoint.to_dict(),
+        "cell_count": 120,
+        "net_count": 180,
+        "used": {
+            "lut": 45,
+            "ff": 60,
+            "bram": 8,
+            "dsp": 12,
+            "uram": 0,
+        },
+        "utilization_percent": {
+            "lut": 84.59,
+            "ff": 56.39,
+            "bram": 57.14,
+            "dsp": 54.55,
+            "uram": None,
         },
     }
 

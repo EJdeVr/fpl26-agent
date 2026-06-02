@@ -48,6 +48,7 @@ from fpl26_agent.features.views.runtime_scope_view import (
     build_runtime_scope_view,
 )
 from fpl26_agent.features.rapidwright_mapping import (
+    RAPIDWRIGHT_DESIGN_SIZE_FEATURES_SCHEMA,
     RAPIDWRIGHT_ROUTE_PRESSURE_FEATURES_SCHEMA,
     RW_MAX_ROUTE_PRESSURE_REGIONS_DEFAULT,
     RW_ROUTE_PRESSURE_WINDOW_HEIGHT_TILES_DEFAULT,
@@ -116,13 +117,7 @@ class FeatureProvider:
             self.diagnostics_policy = RunDiagnosticsPolicy.production()
 
     def get_full_production_result(self) -> "FeatureEvidenceExtractionResult":
-        result = self._get_clean_design_result()
-        if self.previous_attempts:
-            return overlay_previous_attempts(
-                result,
-                previous_attempts=self.previous_attempts,
-            )
-        return result
+        return self._get_clean_design_result()
 
     def _get_clean_design_result(self) -> "FeatureEvidenceExtractionResult":
         if self._result is None:
@@ -194,13 +189,33 @@ class FeatureProvider:
         return self.get_full_production_result().path_group_clustering
 
     def get_global_features(self) -> Mapping[str, Any]:
-        result = self.get_full_production_result()
+        result = self._get_clean_design_result()
         return self._cached_view(
             stage="global_features",
             schema_version=LLM_GLOBAL_CONTEXT_SCHEMA_VERSION,
             config={},
             dependency_values=(result.feature_snapshot.global_context,),
-            compute=lambda: build_global_feature_view(result.feature_snapshot),
+            compute=lambda: build_global_feature_view(
+                result.feature_snapshot,
+                design_size=self._get_design_size_features(),
+            ),
+        )
+
+    def _get_design_size_features(self) -> Mapping[str, Any]:
+        checkpoint = _coerce_checkpoint_identity(self.checkpoint_identity)
+
+        def compute() -> Mapping[str, Any]:
+            response = self.rw_worker.compute_design_size_features(
+                checkpoint=checkpoint,
+            )
+            return dict(response.result)
+
+        return self._cached_view(
+            stage="design_size_features",
+            schema_version=RAPIDWRIGHT_DESIGN_SIZE_FEATURES_SCHEMA,
+            config={},
+            dependency_values=(checkpoint.to_dict(),),
+            compute=compute,
         )
 
     def get_route_pressure_features(
@@ -511,7 +526,7 @@ class FeatureProvider:
         dependency_values: Sequence[Any],
         compute: Callable[[], Any],
     ) -> Any:
-        if self.previous_attempts or not self._design_cache_enabled():
+        if not self._design_cache_enabled():
             return compute()
         key = self._stage_key(
             stage=stage,
@@ -556,67 +571,6 @@ class FeatureProvider:
         raise FeatureProviderCacheError(
             "FeatureProvider cache requires lifecycle-derived or explicit design_state"
         )
-
-
-def overlay_previous_attempts(
-    feature_result: Any,
-    *,
-    previous_attempts: Sequence[Mapping[str, Any]],
-) -> Any:
-    if not previous_attempts:
-        return feature_result
-    overlay_snapshot = _snapshot_with_previous_attempts(
-        feature_result.feature_snapshot,
-        previous_attempts=previous_attempts,
-    )
-    overlay_artifacts = _artifacts_with_overlay(
-        feature_result.artifacts,
-        overlay_snapshot=overlay_snapshot,
-    )
-    if is_dataclass(feature_result) and not isinstance(feature_result, type):
-        return replace(
-            feature_result,
-            feature_snapshot=overlay_snapshot,
-            artifacts=overlay_artifacts,
-        )
-    if isinstance(feature_result, SimpleNamespace):
-        values = vars(feature_result).copy()
-        values["feature_snapshot"] = overlay_snapshot
-        values["artifacts"] = overlay_artifacts
-        return SimpleNamespace(**values)
-    raise TypeError("feature_result must be a dataclass instance or SimpleNamespace")
-
-
-def _snapshot_with_previous_attempts(
-    feature_snapshot: "EvidenceFeatureSnapshot",
-    *,
-    previous_attempts: Sequence[Mapping[str, Any]],
-) -> "EvidenceFeatureSnapshot":
-    from fpl26_agent.features.global_context import _previous_attempts_payload
-
-    global_context = deepcopy(feature_snapshot.global_context)
-    global_context["previous_attempts"] = _previous_attempts_payload(previous_attempts)
-    return replace(feature_snapshot, global_context=global_context)
-
-
-def _artifacts_with_overlay(
-    artifacts: Mapping[str, Any],
-    *,
-    overlay_snapshot: "EvidenceFeatureSnapshot",
-) -> dict[str, Any]:
-    from fpl26_agent.features.llm_matrix import build_llm_feature_matrix
-
-    overlay_artifacts = deepcopy(dict(artifacts))
-    overlay_artifacts[contracts.GLOBAL_CONTEXT_ARTIFACT] = deepcopy(
-        overlay_snapshot.global_context
-    )
-    overlay_artifacts[contracts.FINAL_FEATURE_MATRIX_ARTIFACT] = (
-        build_llm_feature_matrix(overlay_snapshot, require_hold_slack=False)
-    )
-    overlay_artifacts[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT] = (
-        overlay_snapshot.to_dict()
-    )
-    return overlay_artifacts
 
 
 def _artifacts_with_final_feature_snapshot(
@@ -934,4 +888,3 @@ def _seed_pool_strategy_cache_payload(value: Any) -> Any:
     if callable(payload):
         return payload()
     return value
-

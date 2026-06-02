@@ -39,6 +39,49 @@ class FeatureViewModuleTests(unittest.TestCase):
             build_llm_global_context(context, benchmark_id="fixture"),
         )
 
+    def test_global_view_projects_slim_planner_context_with_design_size(self) -> None:
+        from fpl26_agent.features.views.global_view import build_global_feature_view
+        from tests.evidence_fixtures import global_context
+
+        view = build_global_feature_view(
+            global_context(),
+            design_size={
+                "schema_version": "rapidwright_design_size_features_v1",
+                "checkpoint_identity": {
+                    "path": "design.dcp",
+                    "byte_count": 10,
+                    "sha256": "abc",
+                },
+                "cell_count": 120,
+                "net_count": 180,
+                "used": {
+                    "lut": 45,
+                    "ff": 60,
+                    "bram": 8,
+                    "dsp": 12,
+                    "uram": 0,
+                },
+                "utilization_percent": {
+                    "lut": 84.59,
+                    "ff": 56.39,
+                    "bram": 57.14,
+                    "dsp": 54.55,
+                    "uram": None,
+                },
+            },
+        )
+
+        self.assertEqual(
+            set(view),
+            {"implementation_state", "clocking", "timing", "design_size"},
+        )
+        self.assertEqual(view["implementation_state"], "fully_placed_and_routed")
+        self.assertEqual(view["clocking"]["target_clock"], "clk_fpl26contest")
+        self.assertEqual(view["timing"]["setup"]["num_failing_endpoints"], 1)
+        self.assertEqual(view["design_size"]["cell_count"], 120)
+        self.assertNotIn("schema_version", view)
+        self.assertNotIn("critical_sample_distribution", view)
+
     def test_path_group_index_import_does_not_import_llm_matrix(self) -> None:
         sys.modules.pop("fpl26_agent.features.llm_matrix", None)
 

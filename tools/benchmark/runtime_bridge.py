@@ -76,6 +76,7 @@ from boundary_controller import (
     BOUNDARY_CONTROLLER,
     BOUNDARY_PLANNER,
     BoundaryScenarioPlanner,
+    build_planner_boundary_get_all_features_artifact,
     boundary_action_id,
     boundary_trace_from_planner,
     dry_run_boundary_trace,
@@ -598,6 +599,7 @@ def run_one_scenario(
     runtime_planner = None
     dcp_cleanup = DcpCleanupResult()
     feature_artifact_paths: list[Path] = []
+    planner_boundary_get_all_features_path: Path | None = None
     event_counts: dict[str, Any] = empty_tool_call_summary()
     artifacts: dict[str, Any] = {
         "recipe_provenance_artifact_paths": [],
@@ -605,6 +607,7 @@ def run_one_scenario(
         "equivalence_artifact_paths": [],
         "feature_artifact_paths": feature_artifact_paths,
         "feature_operation_timing_path": None,
+        "planner_boundary_get_all_features_path": None,
     }
     try:
         validate_artifact_id(benchmark_id)
@@ -947,6 +950,58 @@ def run_one_scenario(
                     "request_count": len(tuple(scenario_spec.requests)),
                 },
             )
+        failure_stage = "write_planner_boundary_get_all_features_artifact"
+        if result is not None:
+            boundary_feature_cache = FeatureStageCache()
+            boundary_design_state = FeatureDesignState(
+                generation_id=0,
+                checkpoint=final_identity,
+                target_clock=active_config.contest_clock,
+            )
+            runtime_vivado_counter = vivado_counter
+            runtime_rw_counter = rw_counter
+            try:
+                with vivado_factory() as all_features_vivado:
+                    all_features_vivado.open_checkpoint(paths.official_output)
+                    with rw_factory() as all_features_rw:
+                        all_features_rw.reload_from(paths.official_output)
+                        all_features_provider = feature_provider_from_result(
+                            result=result,
+                            benchmark_id=benchmark_id,
+                            target_clock=active_config.contest_clock,
+                            vivado_session=all_features_vivado,
+                            rw_worker=all_features_rw,
+                            checkpoint_identity=final_identity.to_dict(),
+                            feature_cache=boundary_feature_cache,
+                            design_state=boundary_design_state,
+                            timeline=timeline,
+                        )
+                        if all_features_provider is not None:
+                            all_features_payload = (
+                                build_planner_boundary_get_all_features_artifact(
+                                    all_features_provider
+                                )
+                            )
+                            planner_boundary_get_all_features_path = write_json_atomic(
+                                paths.artifact_root
+                                / "planner_boundary_get_all_features.json",
+                                all_features_payload,
+                            )
+                            timeline.event(
+                                "planner_boundary.get_all_features_artifact",
+                                details={
+                                    "path": str(planner_boundary_get_all_features_path),
+                                    "group_count": _artifact_group_count(
+                                        all_features_payload
+                                    ),
+                                    "cache_accesses": _feature_cache_access_summary(
+                                        all_features_provider.get_cache_accesses()
+                                    ),
+                                },
+                            )
+            finally:
+                vivado_counter = runtime_vivado_counter
+                rw_counter = runtime_rw_counter
         input_after = timeline.timed("input.identity.after", lambda: fingerprint_checkpoint(dcp_path))
         artifact_write_started = time.perf_counter()
         feature_artifact_paths = write_feature_extraction_artifacts(
@@ -974,6 +1029,7 @@ def run_one_scenario(
             paths,
             feature_artifact_paths=feature_artifact_paths,
             feature_operation_timing_path=feature_operation_timing_path,
+            planner_boundary_get_all_features_path=planner_boundary_get_all_features_path,
         )
         provenance_records = load_recipe_provenance_records(artifacts["recipe_provenance_artifact_paths"])
         movement_proof_records = load_movement_proof_records(
@@ -1170,6 +1226,11 @@ def run_one_scenario(
             if artifacts.get("feature_operation_timing_path") is None
             else str(artifacts["feature_operation_timing_path"])
         ),
+        "planner_boundary_get_all_features_path": (
+            None
+            if artifacts.get("planner_boundary_get_all_features_path") is None
+            else str(artifacts["planner_boundary_get_all_features_path"])
+        ),
         "timestamp_utc": now_utc(),
     }
     write_scenario_contract_files(
@@ -1269,6 +1330,19 @@ def _feature_cache_access_summary(accesses: Sequence[object]) -> list[dict[str, 
     return summary
 
 
+def _artifact_group_count(payload: Mapping[str, Any]) -> int | None:
+    responses = payload.get("responses")
+    if not isinstance(responses, Mapping):
+        return None
+    group_records = responses.get("get_group_features")
+    if isinstance(group_records, Sequence) and not isinstance(
+        group_records,
+        (str, bytes, bytearray),
+    ):
+        return len(group_records)
+    return None
+
+
 def write_feature_operation_timing_artifact(
     result: RunSummary,
     paths: ScenarioRunPaths,
@@ -1318,6 +1392,7 @@ def collect_artifacts(
     *,
     feature_artifact_paths: tuple[Path, ...] = (),
     feature_operation_timing_path: Path | None = None,
+    planner_boundary_get_all_features_path: Path | None = None,
 ) -> dict[str, Any]:
     artifacts = dict(result.artifacts)
     scratch_paths = surviving_scratch_dcps(paths.scratch_root)
@@ -1328,6 +1403,9 @@ def collect_artifacts(
     artifacts["preserved_candidate_paths"] = preserved_candidate_paths
     artifacts["feature_artifact_paths"] = feature_artifact_paths
     artifacts["feature_operation_timing_path"] = feature_operation_timing_path
+    artifacts["planner_boundary_get_all_features_path"] = (
+        planner_boundary_get_all_features_path
+    )
     return artifacts
 
 

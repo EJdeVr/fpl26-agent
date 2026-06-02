@@ -5,6 +5,7 @@ from copy import deepcopy
 from dataclasses import dataclass
 from typing import Any, Protocol
 
+from fpl26_agent.features.views.common import FeatureViewProjectionError
 from fpl26_agent.planner_boundary.requests import (
     GetGlobalFeatures,
     GetMostCriticalGroupFeatures,
@@ -56,30 +57,38 @@ class FeatureGateway:
     provider: FeatureProviderProtocol
 
     def handle(self, request: PlannerBoundaryRequest) -> PlannerBoundaryResponse:
-        if isinstance(request, GetGlobalFeatures):
-            return self.get_global_features()
-        if isinstance(request, GetRoutePressureFeatures):
-            return self.get_route_pressure_features(
-                group_id=request.group_id,
-                expansion_tiles=request.expansion_tiles,
-                window_size_tiles=request.window_size_tiles,
-                max_regions=request.max_regions,
+        try:
+            if isinstance(request, GetGlobalFeatures):
+                return self.get_global_features()
+            if isinstance(request, GetRoutePressureFeatures):
+                return self.get_route_pressure_features(
+                    group_id=request.group_id,
+                    expansion_tiles=request.expansion_tiles,
+                    window_size_tiles=request.window_size_tiles,
+                    max_regions=request.max_regions,
+                )
+            if isinstance(request, ListPathGroups):
+                return self.list_path_groups()
+            if isinstance(request, GetMostCriticalGroupFeatures):
+                return self.get_most_critical_group_features()
+            if isinstance(request, GetPathGroupFeatures):
+                return self.get_group_features(request.group_id)
+            if isinstance(request, GetOverlapSummary):
+                return self.get_overlap_summary()
+            if isinstance(request, GetOverlapFeatures):
+                return self.get_overlap_features(
+                    request.left_group_id,
+                    request.right_group_id,
+                )
+            if isinstance(request, GetRuntimeScope):
+                return self.get_runtime_scope(request.group_ids)
+        except FeatureViewProjectionError as exc:
+            return PlannerBoundaryResponse.failure(
+                kind="feature_unavailable",
+                request_kind=request_kind(request),
+                code="feature_view_projection_error",
+                message=str(exc),
             )
-        if isinstance(request, ListPathGroups):
-            return self.list_path_groups()
-        if isinstance(request, GetMostCriticalGroupFeatures):
-            return self.get_most_critical_group_features()
-        if isinstance(request, GetPathGroupFeatures):
-            return self.get_group_features(request.group_id)
-        if isinstance(request, GetOverlapSummary):
-            return self.get_overlap_summary()
-        if isinstance(request, GetOverlapFeatures):
-            return self.get_overlap_features(
-                request.left_group_id,
-                request.right_group_id,
-            )
-        if isinstance(request, GetRuntimeScope):
-            return self.get_runtime_scope(request.group_ids)
         return PlannerBoundaryResponse.failure(
             kind="unsupported_request",
             request_kind=request_kind(request),

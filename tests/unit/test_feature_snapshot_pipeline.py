@@ -5,7 +5,6 @@ import unittest
 
 from fpl26_agent.features.llm_matrix import (
     LLM_CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION,
-    LLM_GLOBAL_CONTEXT_SCHEMA_VERSION,
     build_llm_candidate_path_group_snapshot,
     build_llm_feature_matrix,
     build_llm_global_context,
@@ -228,10 +227,11 @@ class FeatureSnapshotPipelineTests(unittest.TestCase):
             },
         )
         self.assertEqual(
-            matrix["global_context"]["schema_version"],
-            LLM_GLOBAL_CONTEXT_SCHEMA_VERSION,
+            set(matrix["global_context"]),
+            {"implementation_state", "clocking", "timing"},
         )
-        self.assertEqual(matrix["global_context"]["benchmark_id"], "fixture")
+        self.assertNotIn("schema_version", matrix["global_context"])
+        self.assertNotIn("benchmark_id", matrix["global_context"])
         self.assertNotIn(
             "rapidwright_routing_pressure_summary",
             matrix["global_context"],

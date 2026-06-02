@@ -57,12 +57,12 @@ def test_rejected_attempt_updates_overlay_without_design_recompute() -> None:
         assert second_request.planning_context["previous_attempts"] == [
             _previous_attempt(1)
         ]
-        assert second_request.feature_snapshot["global_context"]["previous_attempts"] == [
-            _previous_attempt(1)
-        ]
-        assert provider_factory.providers[-1].get_feature_provider().get_cache_accesses()[
-            0
-        ].hit is True
+        assert second_request.feature_snapshot["global_context"]["previous_attempts"] == []
+        cache_accesses = provider_factory.providers[0].get_feature_provider().get_cache_accesses()
+        assert any(
+            access.key.stage == "global_features" and access.hit
+            for access in cache_accesses
+        )
     finally:
         fixture.cleanup()
 

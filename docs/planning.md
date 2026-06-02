@@ -41,15 +41,60 @@ Planner implementations should be pure and easy to test. They should not import 
 
 Normal planner requests receive executable action specs only. Metadata-only preset entries are for diagnostics and compatibility views, not for planner choice.
 
-Feature projections are available through `FeatureProvider` and `fpl26_agent.features.views` for global features, path-group indexes, most-critical group data, one-group summaries, overlap summaries, pair overlap, and runtime scope. The runtime builds `PlanningRequest` objects from `MeasurementProvider`/`FeatureProvider` output where possible, while preserving the legacy `feature_snapshot` field for existing scripted planner behavior.
+Feature projections are available through `FeatureProvider` and `fpl26_agent.features.views` for global features, path-group indexes, most-critical group data, one-group summaries, overlap summaries, pair overlap, route-pressure features, and runtime scope. The runtime builds `PlanningRequest` objects from `MeasurementProvider`/`FeatureProvider` output where possible, while preserving the legacy `feature_snapshot` field for existing scripted planner behavior.
 
 Default runtime planner requests include compact global, group-index, most-critical-group, and overlap-summary views when available. Raw generated Tcl is not part of default planning context; runtime-scope Tcl remains available only through the runtime-scope feature view.
 
-Previous attempts are planner overlay data. Rejected and no-design-change attempts can update `PlanningRequest.previous_attempts`, `planning_context.previous_attempts`, and the legacy `feature_snapshot.global_context.previous_attempts` compatibility view without changing the lifecycle-derived design-feature cache identity.
+`get_global_features()` returns only current-design global context useful for planner decisions. It intentionally excludes schema names, benchmark/checkpoint identifiers, previous attempts, full-design route pressure, global fanout, and sampled critical-path distribution. The current shape is:
+
+```json
+{
+  "implementation_state": "fully_placed_and_routed",
+  "clocking": {
+    "target_clock": "clk_fpl26contest",
+    "clock_period_ns": 1.538,
+    "single_clock_domain_only": true
+  },
+  "timing": {
+    "setup": {
+      "wns_ns": -14.453,
+      "tns_ns": -107548.719,
+      "num_failing_endpoints": 27003
+    },
+    "hold": {
+      "whs_ns": 0.012,
+      "ths_ns": 0.0,
+      "num_failing_endpoints": 0
+    }
+  },
+  "design_size": {
+    "cell_count": 120000,
+    "net_count": 180000,
+    "used": {
+      "lut": 45000,
+      "ff": 60000,
+      "bram": 80,
+      "dsp": 120,
+      "uram": 0
+    },
+    "utilization_percent": {
+      "lut": 84.59,
+      "ff": 56.39,
+      "bram": 57.14,
+      "dsp": 54.55,
+      "uram": null
+    }
+  }
+}
+```
+
+The `design_size` block is lazy provider data: it is requested from the RapidWright worker only when `get_global_features()` is called, validated against the current checkpoint identity, and cached by lifecycle-derived design state. Full device resource counts are not exposed to the planner; only utilization percentages are.
+
+Previous attempts are planner history data, not global design facts. Rejected and no-design-change attempts can update `PlanningRequest.previous_attempts` and `planning_context.previous_attempts` without invalidating or overlaying the cached current-design feature views. A future planner-boundary method may expose previous-attempt history separately.
 
 ## Planner Boundary Requests
 
-`src/fpl26_agent/planner_boundary/` provides a narrow Python request layer for feature views and safe physopt proposals. `PlannerBoundaryDispatcher` accepts feature request objects such as `GetGlobalFeatures`, `ListPathGroups`, `GetMostCriticalGroupFeatures`, `GetPathGroupFeatures`, `GetOverlapSummary`, `GetOverlapFeatures`, and `GetRuntimeScope`.
+`src/fpl26_agent/planner_boundary/` provides a narrow Python request layer for feature views and safe physopt proposals. `PlannerBoundaryDispatcher` accepts feature request objects such as `GetGlobalFeatures`, `ListPathGroups`, `GetMostCriticalGroupFeatures`, `GetPathGroupFeatures`, `GetOverlapSummary`, `GetOverlapFeatures`, `GetRoutePressureFeatures`, and `GetRuntimeScope`.
 
 Feature requests delegate to `FeatureGateway`, which delegates to `FeatureProvider`. Responses are compact `PlannerBoundaryResponse` envelopes with structured errors for invalid requests or unknown group IDs. Runtime-scope requests may expose generated Tcl needed for execution; ordinary feature responses do not expose raw/generated Tcl text.
 

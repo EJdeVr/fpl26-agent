@@ -281,9 +281,8 @@ def run_optimizer_loop(
                     CandidateOutcome.PROMOTED,
                     CandidateOutcome.ACCEPTED_NEUTRAL,
                 }
-                if accepted_checkpoint or result.previous_attempt_record is not None:
-                    if accepted_checkpoint:
-                        _refresh_design_state(current_feature_provider)
+                if accepted_checkpoint:
+                    _refresh_design_state(current_feature_provider)
                     measured = _measure(
                         context=context,
                         measure_fn=measure_fn,
@@ -300,11 +299,7 @@ def run_optimizer_loop(
                     final_measurement = current_measurement
                     tool_state_snapshots.append(
                         _tool_state_record(
-                            (
-                                "after_accepted_checkpoint_remeasurement"
-                                if accepted_checkpoint
-                                else "after_attempt_history_remeasurement"
-                            ),
+                            "after_accepted_checkpoint_remeasurement",
                             tool_state,
                             iteration=iteration,
                         )
@@ -628,9 +623,9 @@ def _snapshot_summary(planning_context: Mapping[str, Any] | None) -> Mapping[str
             summary["current_most_critical_group_id"] = current_group
     global_features = planning_context.get("global_features")
     if isinstance(global_features, Mapping):
-        timing = global_features.get("baseline_timing")
+        timing = global_features.get("timing")
         if isinstance(timing, Mapping):
-            summary["baseline_timing"] = dict(timing)
+            summary["timing"] = dict(timing)
     overlap_summary = planning_context.get("overlap_summary")
     if isinstance(overlap_summary, Mapping):
         summary["overlap_summary_available"] = True

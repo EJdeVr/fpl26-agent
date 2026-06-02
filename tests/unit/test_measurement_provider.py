@@ -155,7 +155,7 @@ def test_measurement_provider_carries_diagnostics_policy_to_feature_provider() -
     assert feature_provider.diagnostics_policy is policy
 
 
-def test_previous_attempt_overlay_reuses_cached_design_evidence_without_mutation() -> None:
+def test_previous_attempt_history_reuses_cached_design_evidence_without_mutation() -> None:
     config = load_config()
     cache = FeatureStageCache()
     vivado = FakeVivado()
@@ -185,17 +185,12 @@ def test_previous_attempt_overlay_reuses_cached_design_evidence_without_mutation
 
     assert calls == 1
     assert vivado.fast_gate_calls == 2
-    assert _previous_attempts(first) == [_previous_attempt(1)]
-    assert _previous_attempts(second) == [_previous_attempt(2)]
+    assert _previous_attempts(first) == []
+    assert _previous_attempts(second) == []
     assert design_result.feature_snapshot.global_context["previous_attempts"] == []
     assert design_result.artifacts[contracts.GLOBAL_CONTEXT_ARTIFACT]["previous_attempts"] == []
-    assert first.feature_extraction_result is not design_result
-    assert first.feature_extraction_result.artifacts[
-        contracts.GLOBAL_CONTEXT_ARTIFACT
-    ]["previous_attempts"] == [_previous_attempt(1)]
-    assert first.feature_extraction_result.artifacts[
-        contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT
-    ]["global_context"]["previous_attempts"] == [_previous_attempt(1)]
+    assert first.feature_extraction_result is design_result
+    assert second.feature_extraction_result is design_result
 
 
 def test_changed_design_state_or_feature_config_forces_fresh_design_evidence() -> None:

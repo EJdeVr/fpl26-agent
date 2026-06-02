@@ -39,7 +39,7 @@ If no planner is supplied, the loop uses `NullPlanner`.
 14. If mutation occurred, record the saved candidate, write recipe provenance, and run the promotion gate.
 15. On rejection, the promotion gate and tool-state lifecycle restore clean best.
 16. On promotion or accepted-neutral outcome, the official output is updated and engines are synchronized.
-17. Remeasure after any accepted checkpoint, and also after a physopt attempt that produced compact stable-ID attempt history.
+17. Remeasure only after an accepted checkpoint. Rejected and no-design-change attempts append compact previous-attempt history on the current provider without invalidating current-design feature caches.
 18. Return `RuntimeRunResult`.
 
 ## Measurement
@@ -52,9 +52,9 @@ The provider calls the production evidence extractor in `fpl26_agent.features.ex
 
 The evidence extractor uses Vivado for timing export, failing-seed path evidence, generated path-group Tcl resolution, hold evidence, blocker checks, and congestion reporting. It uses RapidWright for bounded physical/routing enrichment on the same checkpoint identity. Cross-group context and derived evidence flags are computed from that extracted evidence. Runtime measurement no longer uses the old flat RapidWright `get_feature_snapshot` response as its feature source of truth.
 
-Measurement is deliberately independent of planners, actions, recipes, benchmarks, and controller compatibility. The runtime may pass compact `previous_attempts` records into the extractor after physopt attempts; those records use stable `target_candidate_group_ids` and appear under `global_context.previous_attempts`.
+Measurement is deliberately independent of planners, actions, recipes, benchmarks, and controller compatibility. The extractor builds clean current-design evidence. Compact `previous_attempts` records use stable `target_candidate_group_ids`, but they are kept as planner history rather than injected into the extracted global design context.
 
-Previous-attempt records are planner overlay data. They are not part of the feature stage cache key. After a rejected or no-design-change attempt returns to the same lifecycle-derived clean best, the provider reuses cached design facts and applies the updated previous-attempt list as a copied overlay for measurement/planning compatibility. Promotions and accepted-neutral candidates advance lifecycle generation/checkpoint identity, so provider-backed measurement naturally misses the old cache entry and recomputes for the new design.
+Previous-attempt records are not part of the feature stage cache key. After a rejected or no-design-change attempt returns to the same lifecycle-derived clean best, the runtime appends the previous-attempt record to the active provider and reuses cached design facts. Promotions and accepted-neutral candidates advance lifecycle generation/checkpoint identity, so provider-backed measurement naturally misses the old cache entry and recomputes for the new design.
 
 ## Diagnostics Policy
 
@@ -70,15 +70,16 @@ Feature extraction still assembles the full evidence snapshot and artifact bundl
 - generated path-group index and current-most-critical group view
 - one-group feature view
 - overlap summary and represented pair-overlap views
+- group-scoped route-pressure view
 - runtime scope view for validated execution-scope data
 
 `features.llm_matrix.build_llm_feature_matrix(...)` builds the compact `final_feature_matrix.json` projection from the evidence snapshot by composing the current feature views. The runtime loop does not treat the view modules as execution authorities and they do not run Vivado, RapidWright, or feature extraction.
 
-The default planner request now includes a compact provider-backed `planning_context` with global features, group index, most-critical group features, overlap summary, and previous-attempt overlay when available. It also carries a small `snapshot_summary` and keeps the legacy `feature_snapshot` dictionary for existing scripted planner compatibility. Default planning context does not expose raw generated Tcl; runtime-scope Tcl remains requestable only through the runtime-scope feature view.
+The default planner request now includes a compact provider-backed `planning_context` with global features, group index, most-critical group features, overlap summary, and previous-attempt history when available. `get_global_features()` itself stays clean and contains current-design implementation state, clocking, timing, and lazy RapidWright design-size/utilization data. It also carries a small `snapshot_summary` and keeps the legacy `feature_snapshot` dictionary for existing scripted planner compatibility. Default planning context does not expose raw generated Tcl; runtime-scope Tcl remains requestable only through the runtime-scope feature view.
 
 ## Candidate Authority
 
-Actions may produce candidates, but they do not promote them. Promotion and accepted-neutral checkpoint transitions go only through `validation.promotion_gate.run_promotion_gate(...)`, which checks fast legality, contest-clock Fmax, equivalence, persistence, and checkpoint synchronization.
+Actions may produce candidates, but they do not promote them. Promotion goes only through `validation.promotion_gate.run_promotion_gate(...)`; accepted-neutral checkpoint transitions also use that gate. The gate checks fast legality, contest-clock Fmax, equivalence, persistence, and checkpoint synchronization.
 
 The durable contest-facing checkpoint is `official_output.dcp`. Candidates are scratch files until the promotion gate accepts them.
 

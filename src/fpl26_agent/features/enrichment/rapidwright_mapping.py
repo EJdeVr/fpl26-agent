@@ -24,6 +24,7 @@ from fpl26_agent.types import CheckpointIdentity
 RAPIDWRIGHT_MAPPING_REPORT_SCHEMA = "rapidwright_mapping_report_v1"
 RAPIDWRIGHT_ENRICHMENT_SCHEMA = "rapidwright_enrichment_v1"
 RAPIDWRIGHT_ROUTE_PRESSURE_FEATURES_SCHEMA = "rapidwright_route_pressure_features_v1"
+RAPIDWRIGHT_DESIGN_SIZE_FEATURES_SCHEMA = "rapidwright_design_size_features_v1"
 RAPIDWRIGHT_MAPPING_REPORT_SOURCE = "RapidWright routed DCP"
 PATH_GROUP_BRANCH_EXTRACTION_SCHEMA = "rapidwright_path_group_branch_extraction_v1"
 PATH_GROUP_PREDICATE_MAPPING_PAYLOAD_SCHEMA = (
@@ -943,6 +944,53 @@ def validate_route_pressure_features_report(
         expansion = _non_negative_int(report.get("expansion_tiles"), "expansion_tiles")
         if expansion < 0:
             raise RapidWrightMappingError("expansion_tiles must be non-negative")
+    _validate_finite_json(report)
+
+
+def validate_design_size_features_report(
+    report: Mapping[str, Any],
+    *,
+    checkpoint: CheckpointIdentity | Mapping[str, Any],
+) -> None:
+    if not isinstance(report, Mapping):
+        raise RapidWrightMappingError("RapidWright design size report must be an object")
+    if report.get("schema_version") != RAPIDWRIGHT_DESIGN_SIZE_FEATURES_SCHEMA:
+        raise RapidWrightMappingError(
+            "RapidWright design size report schema_version must be "
+            f"{RAPIDWRIGHT_DESIGN_SIZE_FEATURES_SCHEMA!r}"
+        )
+    expected_identity = _checkpoint_payload(checkpoint)
+    actual_identity = report.get("checkpoint_identity")
+    if not isinstance(actual_identity, Mapping):
+        raise RapidWrightMappingError("RapidWright design size checkpoint_identity missing")
+    if not _same_path(actual_identity.get("path"), expected_identity["path"]):
+        raise RapidWrightMappingError("RapidWright design size checkpoint_identity.path mismatch")
+    if actual_identity.get("sha256") != expected_identity["sha256"]:
+        raise RapidWrightMappingError("RapidWright design size checkpoint_identity.sha256 mismatch")
+    if actual_identity.get("byte_count") != expected_identity["byte_count"]:
+        raise RapidWrightMappingError(
+            "RapidWright design size checkpoint_identity.byte_count mismatch"
+        )
+    _non_negative_int(report.get("cell_count"), "cell_count")
+    _non_negative_int(report.get("net_count"), "net_count")
+    used = report.get("used")
+    if not isinstance(used, Mapping):
+        raise RapidWrightMappingError("RapidWright design size used must be an object")
+    utilization = report.get("utilization_percent")
+    if not isinstance(utilization, Mapping):
+        raise RapidWrightMappingError(
+            "RapidWright design size utilization_percent must be an object"
+        )
+    for resource in ("lut", "ff", "bram", "dsp", "uram"):
+        _non_negative_int(used.get(resource), f"used.{resource}")
+        percentage = utilization.get(resource)
+        if percentage is None:
+            continue
+        value = _finite_number(percentage, f"utilization_percent.{resource}")
+        if value < 0.0:
+            raise RapidWrightMappingError(
+                f"utilization_percent.{resource} must be non-negative or null"
+            )
     _validate_finite_json(report)
 
 

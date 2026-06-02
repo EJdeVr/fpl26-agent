@@ -180,6 +180,22 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("RoutePressureService", engine_source)
         self.assertNotIn("routePressureService.forCheckpoint", engine_source)
 
+    def test_design_size_features_are_standalone_worker_method(self) -> None:
+        server_source = java_source("RwWorkerServer.java")
+        service_source = java_source("DesignSizeFeatureService.java")
+
+        self.assertIn("new DesignSizeFeatureService(dcpStore)", server_source)
+        self.assertIn('case "compute_design_size_features"', server_source)
+        self.assertIn("store.requireCurrentForIdentity", service_source)
+        self.assertIn("design.getCells()", service_source)
+        self.assertIn("design.getNets()", service_source)
+        self.assertIn("design.getDevice().getAllSites()", service_source)
+        self.assertIn("site.getBELs()", service_source)
+        self.assertIn("bel.isLUT()", service_source)
+        self.assertIn("bel.isFF()", service_source)
+        self.assertIn('"utilization_percent"', service_source)
+        self.assertNotIn('"available"', service_source)
+
     def test_path_group_branch_extraction_rpc_derives_seed_segments_from_ordered_pins(self) -> None:
         server_source = java_source("RwWorkerServer.java")
         service_source = java_source("PathGroupBranchExtractionService.java")

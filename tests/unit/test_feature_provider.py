@@ -32,7 +32,8 @@ def test_feature_provider_memoizes_full_production_result() -> None:
     provider = _provider(extraction_fn)
 
     assert provider.get_feature_snapshot() is result.feature_snapshot
-    assert provider.get_global_features()["benchmark_id"] == "fixture"
+    assert provider.get_global_features()["clocking"]["target_clock"] == "clk_fpl26contest"
+    assert provider.get_global_features()["design_size"]["cell_count"] == 120
     assert provider.get_seed_pool() == {"seed_pool": "fixture"}
     assert provider.get_path_groups() == {"path_groups": "fixture"}
     bundle = provider.get_full_production_bundle()
@@ -64,7 +65,10 @@ def test_provider_views_match_existing_view_builders() -> None:
     result = _feature_result(feature_snapshot=snapshot)
     provider = _provider(lambda **_: result)
 
-    assert provider.get_global_features() == build_global_feature_view(snapshot)
+    assert provider.get_global_features() == build_global_feature_view(
+        snapshot,
+        design_size=_design_size_report(),
+    )
     assert provider.get_group_index() == build_path_group_index_view(snapshot)
     assert provider.get_group_features("PG_AUTO_0") == build_group_feature_view(
         snapshot,
@@ -208,7 +212,7 @@ def test_provider_no_cache_behavior_remains_phase9_compatible() -> None:
 
     provider = _provider(extraction_fn, previous_attempts=())
 
-    assert provider.get_global_features()["benchmark_id"] == "fixture"
+    assert provider.get_global_features()["implementation_state"] == "fully_placed_and_routed"
     assert provider.get_group_index()["candidate_path_groups"][0]["candidate_group_id"] == "PG_AUTO_0"
     assert provider.get_cache_accesses() == ()
     assert calls == 1
@@ -468,7 +472,7 @@ def test_provider_cache_uses_lifecycle_design_state_and_fails_closed() -> None:
         no_state.get_full_production_result()
 
 
-def test_previous_attempt_overlay_reuses_design_cache_without_poisoning_it() -> None:
+def test_previous_attempt_history_reuses_design_cache_without_poisoning_it() -> None:
     from fpl26_agent.features.core.cache import FeatureStageCache
 
     cache = FeatureStageCache()
@@ -500,10 +504,8 @@ def test_previous_attempt_overlay_reuses_design_cache_without_poisoning_it() -> 
     )
 
     overlay = overlay_provider.get_full_production_result()
-    assert overlay is not cached_result
-    assert overlay.feature_snapshot.global_context["previous_attempts"] == [
-        _previous_attempt()
-    ]
+    assert overlay is cached_result
+    assert overlay.feature_snapshot.global_context["previous_attempts"] == []
     assert cached_result.feature_snapshot.global_context["previous_attempts"] == []
     assert [access.hit for access in overlay_provider.get_cache_accesses()] == [True]
     assert second_cached.get_full_production_result() is cached_result
@@ -593,6 +595,7 @@ def test_record_attempt_overlay_and_refresh_design_state() -> None:
 
     assert calls == 1
     assert overlay["previous_attempts"] == [_previous_attempt()]
+    assert "previous_attempts" not in overlay["global_features"]
     assert provider.get_cache_accesses()[0].hit is False
 
     lifecycle.generation_id = 2
@@ -620,9 +623,9 @@ def _provider(
         benchmark_id="bench",
         iteration=3,
         target_clock="clk_fpl26contest",
-        checkpoint_identity={"checkpoint_id": "fixture"},
+        checkpoint_identity=_checkpoint_identity(),
         vivado_session=vivado_session or FakeHoldRiskVivado(),
-        rw_worker=object(),
+        rw_worker=FakeDesignSizeRwWorker(),
         config=config,
         previous_attempts=(() if previous_attempts is None else previous_attempts),
         extraction_fn=extraction_fn,
@@ -789,6 +792,29 @@ def _checkpoint_identity():
     )
 
 
+def _design_size_report() -> dict[str, Any]:
+    return {
+        "schema_version": "rapidwright_design_size_features_v1",
+        "checkpoint_identity": _checkpoint_identity().to_dict(),
+        "cell_count": 120,
+        "net_count": 180,
+        "used": {
+            "lut": 45,
+            "ff": 60,
+            "bram": 8,
+            "dsp": 12,
+            "uram": 0,
+        },
+        "utilization_percent": {
+            "lut": 84.59,
+            "ff": 56.39,
+            "bram": 57.14,
+            "dsp": 54.55,
+            "uram": None,
+        },
+    }
+
+
 def _previous_attempt() -> dict[str, Any]:
     return {
         "schema_version": "previous_attempt_record_v1",
@@ -847,3 +873,12 @@ class FakeHoldRiskVivado:
                 f"hold_slack_min_ns={self.hold_slack_ns:.6f}"
             )
         )
+
+
+class FakeDesignSizeRwWorker:
+    def __init__(self) -> None:
+        self.calls: list[dict[str, Any]] = []
+
+    def compute_design_size_features(self, *, checkpoint: Any) -> Any:
+        self.calls.append({"checkpoint": checkpoint.to_dict()})
+        return SimpleNamespace(result=_design_size_report())

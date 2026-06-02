@@ -2,6 +2,7 @@ from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass, field
+from itertools import combinations
 from typing import Any
 
 from fpl26_agent.actions import ActionRegistry
@@ -12,6 +13,14 @@ from fpl26_agent.planner_boundary import (
     ActionGateway,
     BoundaryPhysoptRequest,
     FeatureGateway,
+    GetGlobalFeatures,
+    GetMostCriticalGroupFeatures,
+    GetOverlapFeatures,
+    GetOverlapSummary,
+    GetPathGroupFeatures,
+    GetRoutePressureFeatures,
+    GetRuntimeScope,
+    ListPathGroups,
     PlannerBoundaryDispatcher,
     PlannerBoundaryResponse,
     decode_planner_boundary_request,
@@ -22,6 +31,8 @@ from fpl26_agent.planning import PlannerDecision, PlanningRequest
 
 BOUNDARY_CONTROLLER = "planner_boundary"
 BOUNDARY_PLANNER = "boundary"
+PLANNER_BOUNDARY_GET_ALL_FEATURES_SCHEMA_VERSION = "planner_boundary_get_all_features_v1"
+PLANNER_BOUNDARY_GET_ALL_FEATURES_PRODUCER = "tools.benchmark.boundary_controller"
 
 _REQUEST_KIND_ALIASES = {
     "get_most_critical_group": "get_most_critical_group_features",
@@ -257,6 +268,97 @@ def execute_feature_boundary_requests_from_result(
     return tuple(trace)
 
 
+def build_planner_boundary_get_all_features_artifact(
+    provider: FeatureProvider,
+) -> dict[str, Any]:
+    dispatcher = PlannerBoundaryDispatcher(FeatureGateway(provider))
+    responses: dict[str, Any] = {}
+
+    global_request = GetGlobalFeatures()
+    responses["get_global_features"] = _feature_response_record(
+        global_request,
+        dispatcher.handle(global_request),
+    )
+
+    list_request = ListPathGroups()
+    list_response = dispatcher.handle(list_request)
+    responses["list_path_groups"] = _feature_response_record(
+        list_request,
+        list_response,
+    )
+    group_ids = _group_ids_from_response(list_response)
+
+    most_request = GetMostCriticalGroupFeatures()
+    responses["get_most_critical_group_features"] = _feature_response_record(
+        most_request,
+        dispatcher.handle(most_request),
+    )
+
+    overlap_summary_request = GetOverlapSummary()
+    responses["get_overlap_summary"] = _feature_response_record(
+        overlap_summary_request,
+        dispatcher.handle(overlap_summary_request),
+    )
+
+    responses["get_group_features"] = [
+        {
+            "group_id": group_id,
+            **_feature_response_record(
+                GetPathGroupFeatures(group_id),
+                dispatcher.handle(GetPathGroupFeatures(group_id)),
+            ),
+        }
+        for group_id in group_ids
+    ]
+    responses["get_overlap_features"] = [
+        {
+            "left_group_id": left_group_id,
+            "right_group_id": right_group_id,
+            **_feature_response_record(
+                GetOverlapFeatures(left_group_id, right_group_id),
+                dispatcher.handle(GetOverlapFeatures(left_group_id, right_group_id)),
+            ),
+        }
+        for left_group_id, right_group_id in combinations(group_ids, 2)
+    ]
+    if group_ids:
+        runtime_scope_request = GetRuntimeScope(tuple(group_ids))
+        responses["get_runtime_scope"] = _feature_response_record(
+            runtime_scope_request,
+            dispatcher.handle(runtime_scope_request),
+        )
+    else:
+        responses["get_runtime_scope"] = {
+            "request": {"kind": GetRuntimeScope.kind, "group_ids": []},
+            "response": {
+                "status": "skipped",
+                "reason": "no_candidate_path_groups",
+            },
+        }
+
+    responses["get_route_pressure_features"] = {
+        "full_design": {
+            "status": "skipped",
+            "reason": "full_design_route_pressure_is_intentionally_not_collected",
+        },
+        "by_group": [
+            {
+                "group_id": group_id,
+                **_feature_response_record(
+                    GetRoutePressureFeatures(group_id=group_id),
+                    dispatcher.handle(GetRoutePressureFeatures(group_id=group_id)),
+                ),
+            }
+            for group_id in group_ids
+        ],
+    }
+    return {
+        "schema_version": PLANNER_BOUNDARY_GET_ALL_FEATURES_SCHEMA_VERSION,
+        "producer": PLANNER_BOUNDARY_GET_ALL_FEATURES_PRODUCER,
+        "responses": responses,
+    }
+
+
 def feature_provider_from_result(
     *,
     result: object,
@@ -311,6 +413,37 @@ def feature_provider_from_result(
         design_state=effective_design_state,
         timeline=timeline,
     )
+
+
+def _feature_response_record(
+    request: object,
+    response: PlannerBoundaryResponse,
+) -> dict[str, Any]:
+    return {
+        "request": _request_payload(request),
+        "response": response.to_json_dict(),
+    }
+
+
+def _request_payload(request: object) -> dict[str, Any]:
+    payload: dict[str, Any] = {"kind": request_kind(request)}
+    if isinstance(request, GetPathGroupFeatures):
+        payload["group_id"] = request.group_id
+    elif isinstance(request, GetOverlapFeatures):
+        payload["left_group_id"] = request.left_group_id
+        payload["right_group_id"] = request.right_group_id
+    elif isinstance(request, GetRuntimeScope):
+        payload["group_ids"] = list(request.group_ids)
+    elif isinstance(request, GetRoutePressureFeatures):
+        payload["group_id"] = request.group_id
+        payload["expansion_tiles"] = request.expansion_tiles
+        payload["window_size_tiles"] = (
+            None
+            if request.window_size_tiles is None
+            else list(request.window_size_tiles)
+        )
+        payload["max_regions"] = request.max_regions
+    return payload
 
 
 def _normalize_request_payload(item: Mapping[str, Any]) -> dict[str, Any]:

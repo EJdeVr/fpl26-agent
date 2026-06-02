@@ -16,6 +16,9 @@ from tools.benchmark.runtime_bridge import (
     runtime_planner_for_scenario,
     scenario_iterations,
 )
+from tools.benchmark.boundary_controller import (
+    build_planner_boundary_get_all_features_artifact,
+)
 
 
 class BenchmarkRuntimeBridgeTests(unittest.TestCase):
@@ -142,6 +145,41 @@ class BenchmarkRuntimeBridgeTests(unittest.TestCase):
         self.assertEqual(decision.kind, "invalid")
         self.assertIn("unknown candidate group", decision.reason)
 
+    def test_planner_boundary_get_all_features_artifact_captures_methods(self) -> None:
+        artifact = build_planner_boundary_get_all_features_artifact(
+            _FakeBoundaryFeatureProvider()
+        )
+
+        self.assertEqual(
+            artifact["schema_version"],
+            "planner_boundary_get_all_features_v1",
+        )
+        responses = artifact["responses"]
+        self.assertEqual(
+            responses["get_global_features"]["response"]["payload"][
+                "implementation_state"
+            ],
+            "fully_placed_and_routed",
+        )
+        self.assertEqual(
+            responses["get_group_features"][0]["group_id"],
+            "PG_AUTO_0",
+        )
+        self.assertEqual(
+            responses["get_runtime_scope"]["request"]["group_ids"],
+            ["PG_AUTO_0"],
+        )
+        self.assertEqual(
+            responses["get_route_pressure_features"]["full_design"]["status"],
+            "skipped",
+        )
+        self.assertEqual(
+            responses["get_route_pressure_features"]["by_group"][0]["response"][
+                "payload"
+            ]["scope"],
+            "path_group_region",
+        )
+
     def test_measure_only_scenario_allows_zero_candidates(self) -> None:
         classification = classify_control_loop_safety(
             scenario=FEATURE_EXTRACTION_SCENARIO,
@@ -234,7 +272,58 @@ if __name__ == "__main__":
 
 class _FakeBoundaryFeatureProvider:
     def get_global_features(self):
-        return {"schema_version": "fake_global"}
+        return {
+            "implementation_state": "fully_placed_and_routed",
+            "clocking": {
+                "target_clock": "clk_fpl26contest",
+                "clock_period_ns": 4.0,
+                "single_clock_domain_only": True,
+            },
+            "timing": {
+                "setup": {
+                    "wns_ns": -0.1,
+                    "tns_ns": -1.0,
+                    "num_failing_endpoints": 1,
+                },
+                "hold": {
+                    "whs_ns": 0.02,
+                    "ths_ns": 0.0,
+                    "num_failing_endpoints": 0,
+                },
+            },
+            "design_size": {
+                "cell_count": 120,
+                "net_count": 180,
+                "used": {
+                    "lut": 45,
+                    "ff": 60,
+                    "bram": 8,
+                    "dsp": 12,
+                    "uram": 0,
+                },
+                "utilization_percent": {
+                    "lut": 84.59,
+                    "ff": 56.39,
+                    "bram": 57.14,
+                    "dsp": 54.55,
+                    "uram": None,
+                },
+            },
+        }
+
+    def get_route_pressure_features(
+        self,
+        *,
+        group_id=None,
+        expansion_tiles=20,
+        window_size_tiles=None,
+        max_regions=None,
+    ):
+        return {
+            "scope": "full_routed_dcp" if group_id is None else "path_group_region",
+            "group_id": group_id,
+            "expansion_tiles": expansion_tiles,
+        }
 
     def get_group_index(self):
         return {

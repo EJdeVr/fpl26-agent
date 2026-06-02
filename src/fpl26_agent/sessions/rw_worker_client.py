@@ -38,6 +38,7 @@ from fpl26_agent.features.rapidwright_mapping import (
     RW_ROUTE_PRESSURE_WINDOW_HEIGHT_TILES_DEFAULT,
     RW_ROUTE_PRESSURE_WINDOW_WIDTH_TILES_DEFAULT,
     build_path_group_predicate_mapping_payload,
+    validate_design_size_features_report,
     validate_path_group_predicate_enrichment_report,
     validate_path_group_predicate_mapping_report,
     validate_route_pressure_features_report,
@@ -503,6 +504,26 @@ class RwWorkerClient:
             timeout_sec=self.feature_timeout_sec,
         )
         validate_route_pressure_features_report(response.result, checkpoint=checkpoint)
+        return response
+
+    def compute_design_size_features(
+        self,
+        *,
+        checkpoint: CheckpointIdentity,
+    ) -> RwWorkerResponse:
+        request_payload = {
+            "checkpoint": {
+                "path": normalize_worker_path(checkpoint.path),
+                "byte_count": int(checkpoint.byte_count),
+                "sha256": checkpoint.sha256,
+            }
+        }
+        response = self._request(
+            "compute_design_size_features",
+            params=request_payload,
+            timeout_sec=self.feature_timeout_sec,
+        )
+        validate_design_size_features_report(response.result, checkpoint=checkpoint)
         return response
 
     def extract_path_group_seed_branches(

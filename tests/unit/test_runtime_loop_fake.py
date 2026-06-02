@@ -129,6 +129,30 @@ class FakeRwWorker:
             }
         )
 
+    def compute_design_size_features(self, *, checkpoint):
+        return SimpleNamespace(
+            result={
+                "schema_version": "rapidwright_design_size_features_v1",
+                "checkpoint_identity": checkpoint.to_dict(),
+                "cell_count": 120,
+                "net_count": 180,
+                "used": {
+                    "lut": 45,
+                    "ff": 60,
+                    "bram": 8,
+                    "dsp": 12,
+                    "uram": 0,
+                },
+                "utilization_percent": {
+                    "lut": 84.59,
+                    "ff": 56.39,
+                    "bram": 57.14,
+                    "dsp": 54.55,
+                    "uram": None,
+                },
+            }
+        )
+
 
 class RuntimeLoopFakeTests(unittest.TestCase):
     def setUp(self) -> None:

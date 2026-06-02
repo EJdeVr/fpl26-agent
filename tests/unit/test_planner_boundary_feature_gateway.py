@@ -5,6 +5,7 @@ from typing import Any
 
 import pytest
 
+from fpl26_agent.features.views.common import FeatureViewProjectionError
 from fpl26_agent.planner_boundary import (
     FeatureGateway,
     GetGlobalFeatures,
@@ -88,6 +89,20 @@ def test_feature_gateway_rejects_unknown_groups_before_target_provider_call() ->
     assert provider.calls == ["get_group_index", "get_group_index", "get_group_index"]
 
 
+def test_feature_gateway_returns_structured_failure_for_unavailable_view() -> None:
+    provider = FakeFeatureProvider()
+    provider.unavailable_overlap = True
+    gateway = FeatureGateway(provider)
+
+    response = gateway.handle(GetOverlapFeatures("PG_AUTO_0", "PG_AUTO_1"))
+
+    assert response.ok is False
+    assert response.kind == "feature_unavailable"
+    assert response.request_kind == GetOverlapFeatures.kind
+    assert response.errors[0].code == "feature_view_projection_error"
+    assert "pair overlap is not available" in response.errors[0].message
+
+
 def test_tcl_fields_are_exposed_only_for_runtime_scope_response() -> None:
     provider = FakeFeatureProvider()
     gateway = FeatureGateway(provider)
@@ -134,6 +149,7 @@ class FakeFeatureProvider:
     def __init__(self) -> None:
         self.calls: list[str] = []
         self._accesses: list[Any] = []
+        self.unavailable_overlap = False
 
     def get_global_features(self) -> dict[str, Any]:
         self._record("get_global_features", "global_features")
@@ -185,6 +201,8 @@ class FakeFeatureProvider:
             f"get_overlap_features:{left_group_id}:{right_group_id}",
             "overlap_pair",
         )
+        if self.unavailable_overlap:
+            raise FeatureViewProjectionError("pair overlap is not available")
         return {
             "left_group_id": left_group_id,
             "right_group_id": right_group_id,
