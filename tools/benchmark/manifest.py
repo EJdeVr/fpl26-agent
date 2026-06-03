@@ -33,6 +33,10 @@ SMOKE_ACTION_SCENARIOS = (
     "physopt.design",
     "physopt.directive",
 )
+LLM_PLANNERS = frozenset(("llm-manual", "llm-codex"))
+PLANNER_MODES = frozenset(
+    ("current-policy", "scripted", "null", BOUNDARY_PLANNER, *LLM_PLANNERS)
+)
 
 
 @dataclass(frozen=True)
@@ -71,6 +75,11 @@ class RunSettings:
     save_scratch_dcps: bool
     diagnostics_profile: str
     replay_boundary_requests: bool
+    llm_debug: bool | None = None
+    llm_prompt_timeout_sec: int | None = None
+    llm_codex_cli_executable: str | None = None
+    llm_codex_reasoning_effort: str | None = None
+    llm_max_feature_request_rounds_per_iteration: int | None = None
 
 
 @dataclass(frozen=True)
@@ -143,6 +152,7 @@ def run_settings_from_inputs(
     manifest: Mapping[str, Any],
 ) -> RunSettings:
     run_options = manifest_run_options(manifest)
+    llm_options = manifest_mapping(run_options.get("llm"), default={})
     compile_worker = str(run_options.get("compile_worker") or args.compile_worker)
     if compile_worker not in {"auto", "always", "never"}:
         raise ValueError("compile_worker must be one of: auto, always, never")
@@ -170,7 +180,73 @@ def run_settings_from_inputs(
             run_options.get("replay_boundary_requests"),
             default=args.replay_boundary_requests,
         ),
+        llm_debug=manifest_optional_bool(
+            llm_options.get("debug"),
+            cli_value=getattr(args, "llm_debug", False),
+        ),
+        llm_prompt_timeout_sec=manifest_positive_int_or_none(
+            llm_options.get("prompt_timeout_sec"),
+            default=getattr(args, "llm_prompt_timeout_sec", None),
+            field_name="llm.prompt_timeout_sec",
+        ),
+        llm_codex_cli_executable=manifest_optional_nonempty_str(
+            llm_options.get("codex_cli_executable"),
+            default=getattr(args, "codex_cli_executable", None),
+            field_name="llm.codex_cli_executable",
+        ),
+        llm_codex_reasoning_effort=manifest_optional_nonempty_str(
+            llm_options.get("codex_reasoning_effort"),
+            default=getattr(args, "codex_reasoning_effort", None),
+            field_name="llm.codex_reasoning_effort",
+        ),
+        llm_max_feature_request_rounds_per_iteration=manifest_positive_int_or_none(
+            llm_options.get("max_feature_request_rounds_per_iteration"),
+            default=getattr(args, "llm_max_feature_request_rounds", None),
+            field_name="llm.max_feature_request_rounds_per_iteration",
+        ),
     )
+
+
+def manifest_mapping(value: object, *, default: Mapping[str, Any]) -> Mapping[str, Any]:
+    if value is None:
+        return default
+    if isinstance(value, Mapping):
+        return value
+    raise ValueError(f"Expected manifest mapping, got {value!r}")
+
+
+def manifest_optional_bool(value: object, *, cli_value: bool) -> bool | None:
+    if value is not None:
+        return manifest_bool(value, default=False)
+    return True if cli_value else None
+
+
+def manifest_positive_int_or_none(
+    value: object,
+    *,
+    default: int | None,
+    field_name: str,
+) -> int | None:
+    selected = default if value is None else value
+    if selected is None:
+        return None
+    if not isinstance(selected, int) or isinstance(selected, bool) or selected <= 0:
+        raise ValueError(f"{field_name} must be a positive integer")
+    return selected
+
+
+def manifest_optional_nonempty_str(
+    value: object,
+    *,
+    default: str | None,
+    field_name: str,
+) -> str | None:
+    selected = default if value is None else value
+    if selected is None:
+        return None
+    if not isinstance(selected, str) or not selected.strip():
+        raise ValueError(f"{field_name} must be a non-empty string")
+    return selected.strip()
 
 
 def benchmark_specs_from_inputs(
@@ -250,6 +326,11 @@ def scenario_specs_from_inputs(
             planner = "null"
         if not isinstance(planner, str) or not planner:
             raise ValueError(f"Scenario {scenario_id!r} planner must be a string")
+        if planner not in PLANNER_MODES:
+            choices = ", ".join(sorted(PLANNER_MODES))
+            raise ValueError(
+                f"Scenario {scenario_id!r} planner must be one of: {choices}"
+            )
         if planner == BOUNDARY_PLANNER and controller != BOUNDARY_CONTROLLER:
             raise ValueError(
                 f"Scenario {scenario_id!r} planner 'boundary' requires controller {BOUNDARY_CONTROLLER!r}"
@@ -283,6 +364,15 @@ def scenario_specs_from_inputs(
             action_id = boundary_action
         actions = item.get("actions", ())
         action_records = normalize_manifest_actions(actions, scenario_id=scenario_id)
+        if planner in LLM_PLANNERS:
+            if controller is not None:
+                raise ValueError(
+                    f"Scenario {scenario_id!r} LLM planner modes must not set controller"
+                )
+            if action_id is not None or action_records:
+                raise ValueError(
+                    f"Scenario {scenario_id!r} LLM planner modes must not force actions"
+                )
         if controller == BOUNDARY_CONTROLLER and action_records:
             raise ValueError(
                 f"Scenario {scenario_id!r} planner-boundary scenarios must not define actions"
@@ -343,7 +433,7 @@ def _cli_scenario_spec(
         id=scenario,
         planner=planner,
         runtime=runtime,
-        action_id=None if scenario == POLICY_SCENARIO else scenario,
+        action_id=None if scenario == POLICY_SCENARIO or planner in LLM_PLANNERS else scenario,
     )
 
 

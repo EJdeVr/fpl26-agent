@@ -44,9 +44,20 @@ Both runtime engines use the same production runtime loop. The difference is onl
 - `scripted`: deterministic action sequence, used for smoke runs
 - `null`: stop decision and artifact-shape validation
 - `boundary`: manifest-only controller path that decodes planner-boundary request records and prepares physopt actions through `PlannerBoundaryDispatcher`, `ActionGateway`, and `ActionRegistry`
+- `llm-manual`: runtime-loop LLM planner using terminal prompt/response input
+- `llm-codex`: runtime-loop LLM planner using the isolated Codex CLI backend
 - `current-policy`: compatibility label; forced runtime-loop scenarios are translated to scripted action decisions
 
 Use `scripted` for normal one-action smoke proof.
+
+Use `llm-manual` or `llm-codex` with a policy scenario so the LLM chooses the action:
+
+```powershell
+python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner llm-manual --scenarios policy --filter vexriscv_re-place_2025.1 --max-dcps 1 --max-iterations 1
+python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner llm-codex --scenarios policy --filter vexriscv_re-place_2025.1 --max-dcps 1 --max-iterations 1
+```
+
+`llm-manual` prints the rendered prompt and waits for one strict JSON response. `llm-codex` launches Codex CLI as a restricted text backend in an empty temporary working directory; missing or timed-out Codex calls are recorded as invalid planner decisions rather than falling back to another planner.
 
 ## Feature-Only Scenario
 
@@ -120,6 +131,11 @@ Important fields:
 - `run.save_output_dcp`
 - `run.save_scratch_dcps`
 - `run.diagnostics_profile`
+- `run.llm.debug`
+- `run.llm.prompt_timeout_sec`
+- `run.llm.codex_cli_executable`
+- `run.llm.codex_reasoning_effort`
+- `run.llm.max_feature_request_rounds_per_iteration`
 - `benchmarks[].filter`
 - `scenarios[].runtime`
 - `scenarios[].planner`
@@ -130,7 +146,9 @@ Important fields:
 
 Planner-boundary scenarios use `controller: planner_boundary`, `planner: boundary` for action scenarios, and compact request records such as `get_global_features`, `list_path_groups`, `get_most_critical_group`, `propose_physopt`, and `propose_physopt_directive`. The benchmark rejects raw Tcl, generated Tcl text, checkpoint paths, direct recipe params, and arbitrary Vivado path-group names in boundary request records.
 
-`propose_physopt` and `propose_physopt_directive` may include `temporary_setup_wns_target_ns` between `-20.0` and `0.0` ns. Benchmark traces and recipe provenance record the requested target, original period/WNS, temporary period, original/restored waveforms, and whether the temporary constraint was applied and restored.
+LLM scenarios use `planner: llm-manual` or `planner: llm-codex` and must not set `controller`, `action_id`, or forced `actions`. The planner gathers compact boundary feature payloads, renders the LLM prompt, decodes the strict JSON intent, then validates final action requests through `ActionGateway` and `ActionRegistry` before the normal runtime loop executes anything.
+
+`propose_physopt` and `propose_physopt_directive` may include `temporary_setup_wns_target_ns` between `-20.0` and `-0.01` ns. Benchmark traces and recipe provenance record the requested target, original period/WNS, temporary period, original/restored waveforms, and whether the temporary constraint was applied and restored.
 
 When a physopt request omits `temporary_setup_wns_target_ns` and the measured contest-clock setup WNS is positive, recipes automatically use an effective temporary target of `-0.2` ns. Provenance records this as `temporary_setup_wns_target_source: auto_positive_wns_default`.
 
@@ -162,6 +180,10 @@ If a field is unavailable, the file should still exist and say why.
 Planner-boundary scenarios include `controller` and compact `boundary_request_trace` evidence in `summary.json`, `summary.md`, and `planner_trace.jsonl`. The trace records decoded request class, dispatcher/gateway, FeatureProvider group provenance, ActionGateway/ActionRegistry validation, raw-Tcl rejection status, and the planned action returned to the runtime loop.
 
 Completed runtime scenarios also include `planner_boundary_get_all_features_path` in `summary.json` and write `artifacts/planner_boundary_get_all_features.json`. This file records the exact `PlannerBoundaryResponse` envelopes for `get_global_features`, `list_path_groups`, `get_most_critical_group_features`, `get_group_features` for every emitted group, `get_overlap_summary_with_group_context`, `get_overlap_features` for every deterministic group pair, `get_runtime_scope` for the emitted groups, and a list of group-scoped `get_route_pressure_features` responses. The overlap summary includes each overlapping candidate group's route-overlap fields plus `candidate_group_wns_ns` and `candidate_group_path_count` from existing emitted group evidence. Each route-utilization payload contains only `candidate_group_id`, `route_utilization_bbox_tiles`, `routing_pip_utilization`, and `sliding_window_pip_utilization`. Full-design route utilization is not requested or represented in this artifact because it is too heavy for large designs.
+
+LLM benchmark runs record compact backend, prompt hash, response hash, decoded intent, feature-request round count, and boundary validation trace inside `planner_trace.jsonl`. Under the default benchmark/debug diagnostics profile, full prompt and raw response text are also written as per-call files under `artifacts/llm/`, with paths referenced from the compact planner trace. Production diagnostics keep the compact trace and omit those full text files.
+
+LLM benchmark/debug runs also append every backend conversation turn to `artifacts/llm_conversations.jsonl` as the scenario is running. The JSONL stream contains full prompt/response text, hashes, backend, iteration, turn, decoded intent when available, and clear errors for backend or decode failures, so it remains useful if a long Codex CLI run stops early.
 
 ## Diagnostics Profile
 
@@ -196,3 +218,5 @@ A successful real scripted physopt smoke should show:
 Promotion is not guaranteed for every design and tool condition. If no candidate is attempted, the run must still prove clean stop behavior; promotion/rejection/rollback behavior must then be covered by unit or fake runtime-loop tests.
 
 A successful real planner-boundary physopt smoke should additionally show group IDs sourced from `FeatureProvider` for targeted `physopt.design` requests, action preparation through `ActionGateway`, action validation through `ActionRegistry`, and candidate/provenance/equivalence or rejection evidence from the unchanged runtime and promotion-gate path. A successful real `physopt.directive` smoke should show the planned directive, exact `phys_opt_design -directive <Directive>` command provenance, global before/after timing, no path-group fields populated, and the same runtime promotion or rejection path.
+
+A successful real LLM smoke should show `llm-manual` or `llm-codex` in the planner trace, full prompt/response artifacts when benchmark diagnostics are enabled, a decoded strict JSON intent, boundary validation through `ActionGateway`, normal registered action execution, and the unchanged promotion or rejection path.

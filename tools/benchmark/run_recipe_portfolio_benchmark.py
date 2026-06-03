@@ -13,7 +13,7 @@ if str(TOOL_DIR) not in sys.path:
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from manifest import DEFAULT_SCENARIOS
+from manifest import DEFAULT_SCENARIOS, PLANNER_MODES
 from runner import run_benchmark
 from fpl26_agent.diagnostics.policy import VALID_DIAGNOSTICS_PROFILES
 
@@ -85,7 +85,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--planner",
-        choices=("current-policy", "scripted", "null", "boundary"),
+        choices=tuple(sorted(PLANNER_MODES)),
         default="current-policy",
         help="Planner mode for CLI scenarios when no manifest scenarios are supplied.",
     )
@@ -150,6 +150,33 @@ def build_arg_parser() -> argparse.ArgumentParser:
             "Diagnostics policy profile for benchmark artifacts. The default keeps "
             "current benchmark-oriented diagnostics; use production to verify compact output."
         ),
+    )
+    parser.add_argument(
+        "--llm-debug",
+        action="store_true",
+        help="Enable LLM debug prompt/schema mode for llm-manual or llm-codex runs.",
+    )
+    parser.add_argument(
+        "--llm-prompt-timeout-sec",
+        type=int,
+        default=None,
+        help="Override llm.prompt_timeout_sec for benchmark LLM planner modes.",
+    )
+    parser.add_argument(
+        "--codex-cli-executable",
+        default=None,
+        help="Override llm.codex_cli_executable for llm-codex benchmark runs.",
+    )
+    parser.add_argument(
+        "--codex-reasoning-effort",
+        default=None,
+        help="Override llm.codex_reasoning_effort for llm-codex benchmark runs.",
+    )
+    parser.add_argument(
+        "--llm-max-feature-request-rounds",
+        type=int,
+        default=None,
+        help="Override llm.max_feature_request_rounds_per_iteration.",
     )
     parser.add_argument(
         "--replay-boundary-requests",

@@ -24,6 +24,7 @@ class ScenarioRunPaths:
     metrics_before_json: Path
     metrics_after_json: Path
     planner_trace_jsonl: Path
+    llm_conversations_jsonl: Path
     tool_calls_json: Path
     scenario_summary_json: Path
     scenario_summary_md: Path
@@ -56,6 +57,7 @@ def scenario_paths(
         metrics_before_json=(output_root / "metrics_before.json").resolve(),
         metrics_after_json=(output_root / "metrics_after.json").resolve(),
         planner_trace_jsonl=(output_root / "planner_trace.jsonl").resolve(),
+        llm_conversations_jsonl=(artifact_root / "llm_conversations.jsonl").resolve(),
         tool_calls_json=(output_root / "tool_calls.json").resolve(),
         scenario_summary_json=(output_root / "summary.json").resolve(),
         scenario_summary_md=(output_root / "summary.md").resolve(),

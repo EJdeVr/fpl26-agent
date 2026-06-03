@@ -168,7 +168,7 @@ The safe integration point is:
 6. Let `ActionGateway` and `ActionRegistry` validate action IDs and params.
 7. Return a normal `PlannerDecision`.
 
-The LLM does not receive planner-boundary method authority. It returns JSON only. Python owns feature requests, action validation, runtime execution, and promotion. Benchmark/CLI selection for live `llm-manual` or `llm-codex` modes is separate benchmark wiring and is not part of the planner class itself. When remote LLM access is added, it must use OpenRouter with `OPENROUTER_API_KEY` and must not contact any other LLM service.
+The LLM does not receive planner-boundary method authority. It returns JSON only. Python owns feature requests, action validation, runtime execution, and promotion. The benchmark CLI can select the planner with `--planner llm-manual` or `--planner llm-codex`; that wiring constructs the backend and `LlmPlanner`, while the planner class remains production code under `src/fpl26_agent`. When remote LLM access is added, it must use OpenRouter with `OPENROUTER_API_KEY` and must not contact any other LLM service.
 
 ## Hard Boundary
 

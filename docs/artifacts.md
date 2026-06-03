@@ -61,6 +61,8 @@ Planner-boundary scenarios also record compact `controller` and `boundary_reques
 
 Completed runtime scenarios write `artifacts/planner_boundary_get_all_features.json` and record its path as `planner_boundary_get_all_features_path` in `summary.json`. The file is a fresh replay of the current planner-boundary feature API against the final official checkpoint. It records exact response envelopes for global features, group index, most-critical group features, per-group features, overlap summary, per-pair overlap features, runtime scope, and group-local route-utilization features. The `get_route_pressure_features` section is a list with one entry per emitted candidate group; it does not include a full-design skipped block or a `by_group` wrapper. Each route-utilization response payload contains only `candidate_group_id`, `route_utilization_bbox_tiles`, `routing_pip_utilization`, and `sliding_window_pip_utilization`.
 
+LLM benchmark scenarios include compact LLM call evidence in `planner_trace.jsonl`: backend, prompt/response hashes, decoded intent, feature-request round count, boundary request trace, duration, and prompt/response artifact references when full artifacts are enabled. The default benchmark/debug diagnostics profile writes full prompt and raw response text under `artifacts/llm/` and appends a live conversation stream to `artifacts/llm_conversations.jsonl`; production diagnostics omit those full text files.
+
 ## Feature Extraction Artifacts
 
 The production feature extractor publishes stable artifact contracts for:
@@ -116,6 +118,8 @@ Use retention only when debugging or preserving a candidate for manual Vivado/Ra
 `timeline.jsonl` records benchmark events and tool-call timing. Under the production diagnostics profile it is compact and may replace verbose event details with bounded omission summaries.
 
 `planner_trace.jsonl` records scenario selection, planner decisions, runtime-loop iteration traces, action preparation, and action execution evidence. Under the production diagnostics profile it keeps compact action identity, validated params, candidate identity, and outcome evidence while omitting full planner decisions and full prepared/execution records.
+
+For LLM planners, the compact planner decision trace identifies the selected backend and decoded JSON intent. If benchmark/debug diagnostics wrote full prompt/response files, their paths are referenced from the corresponding LLM call record. `artifacts/llm_conversations.jsonl` is append-only during the scenario and records a prompt row before each backend call and a response/error row after each call.
 
 `tool_calls.json` records summarized event counts. It is diagnostic evidence, not a promotion authority.
 

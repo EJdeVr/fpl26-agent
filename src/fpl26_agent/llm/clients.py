@@ -7,7 +7,7 @@ import signal
 import subprocess
 import tempfile
 import time
-from collections.abc import Callable
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
 
@@ -47,6 +47,7 @@ class LlmResponse:
     backend_name: str
     exit_status: int | None = None
     failure_reason: str | None = None
+    metadata: Mapping[str, object] | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.raw_text, str):
@@ -70,6 +71,8 @@ class LlmResponse:
             str,
         ):
             raise ValueError("LlmResponse.failure_reason must be a string when set")
+        if self.metadata is not None and not isinstance(self.metadata, Mapping):
+            raise ValueError("LlmResponse.metadata must be a mapping when set")
 
 
 class LlmBackend(Protocol):
@@ -98,6 +101,7 @@ class ManualTerminalBackend:
             duration_sec=time.perf_counter() - started,
             backend_name=self.backend_name,
             exit_status=0,
+            metadata={"mode": "manual_terminal"},
         )
 
 
@@ -121,6 +125,7 @@ class CodexCliBackend:
         proc: subprocess.Popen[str] | None = None
         try:
             command = self._command(request, temp_root)
+            metadata = self._metadata(temp_root=temp_root, command=command)
             proc = _start_process(command, cwd=temp_root)
             try:
                 stdout, stderr = proc.communicate(
@@ -136,6 +141,7 @@ class CodexCliBackend:
                     backend_name=self.backend_name,
                     exit_status=None,
                     failure_reason=f"codex_cli_timeout_after_{request.timeout_sec:g}s",
+                    metadata=metadata,
                 )
             failure_reason = None
             if proc.returncode != 0:
@@ -149,6 +155,7 @@ class CodexCliBackend:
                 backend_name=self.backend_name,
                 exit_status=proc.returncode,
                 failure_reason=failure_reason,
+                metadata=metadata,
             )
         except FileNotFoundError:
             return LlmResponse(
@@ -157,6 +164,11 @@ class CodexCliBackend:
                 backend_name=self.backend_name,
                 exit_status=None,
                 failure_reason=f"codex_cli_not_found: {self.executable}",
+                metadata={
+                    "executable": self.executable,
+                    "cwd_kind": "new_empty_temp_dir",
+                    "cwd": temp_root,
+                },
             )
         except OSError as exc:
             return LlmResponse(
@@ -165,6 +177,11 @@ class CodexCliBackend:
                 backend_name=self.backend_name,
                 exit_status=None,
                 failure_reason=f"codex_cli_process_error: {_compact_error(str(exc))}",
+                metadata={
+                    "executable": self.executable,
+                    "cwd_kind": "new_empty_temp_dir",
+                    "cwd": temp_root,
+                },
             )
         finally:
             if proc is not None and proc.poll() is None:
@@ -197,6 +214,21 @@ class CodexCliBackend:
             )
         command.append("-")
         return command
+
+    def _metadata(self, *, temp_root: str, command: list[str]) -> dict[str, object]:
+        return {
+            "executable": self.executable,
+            "cwd": temp_root,
+            "cwd_kind": "new_empty_temp_dir",
+            "repo_cwd": False,
+            "sandbox": "read-only",
+            "ask_for_approval": "never",
+            "ephemeral": True,
+            "skip_git_repo_check": True,
+            "ignore_rules": True,
+            "prompt_source": "stdin",
+            "command": list(command),
+        }
 
 
 def _start_process(command: list[str], *, cwd: str) -> subprocess.Popen[str]:

@@ -43,6 +43,7 @@ from fpl26_agent.planning.base import ActionPlanner, PlannerDecision, PlanningRe
 
 
 TraceSink = Callable[[Mapping[str, Any]], None]
+ArtifactSink = Callable[[Mapping[str, Any]], Mapping[str, Any] | None]
 
 
 @dataclass
@@ -51,6 +52,7 @@ class LlmPlanner(ActionPlanner):
     action_registry: Any
     llm_config: Any
     trace_sink: TraceSink | None = None
+    artifact_sink: ArtifactSink | None = None
 
     def choose(self, request: PlanningRequest) -> PlannerDecision:
         trace = _TraceBuilder(backend=_backend_name(self.backend))
@@ -78,14 +80,43 @@ class LlmPlanner(ActionPlanner):
                 feature_request_round_index=feature_request_rounds,
             )
             prompt = render_llm_prompt(prompt_context)
-            response = self._call_backend(prompt, trace)
+            backend_call = self._call_backend(
+                prompt,
+                trace,
+                planning_request=request,
+                feature_request_round_index=feature_request_rounds,
+            )
+            response = backend_call.response
             if response.failure_reason:
+                self._record_response_artifact(
+                    backend_call,
+                    trace,
+                    planning_request=request,
+                    feature_request_round_index=feature_request_rounds,
+                    error=response.failure_reason,
+                )
                 return self._invalid(response.failure_reason, trace)
             try:
                 intent = decode_llm_intent(response.raw_text, debug=_llm_debug(self.llm_config))
             except LlmIntentDecodeError as exc:
-                return self._invalid(f"llm intent decode failed: {exc}", trace)
+                error = f"llm intent decode failed: {exc}"
+                self._record_response_artifact(
+                    backend_call,
+                    trace,
+                    planning_request=request,
+                    feature_request_round_index=feature_request_rounds,
+                    error=error,
+                )
+                return self._invalid(error, trace)
             trace.set_decoded_intent(intent)
+            self._record_response_artifact(
+                backend_call,
+                trace,
+                planning_request=request,
+                feature_request_round_index=feature_request_rounds,
+                decoded_intent=intent.to_json_dict(),
+                error=None,
+            )
 
             if not isinstance(intent, RequestMoreFeaturesIntent):
                 break
@@ -207,17 +238,77 @@ class LlmPlanner(ActionPlanner):
             debug=_llm_debug(self.llm_config),
         )
 
-    def _call_backend(self, prompt: str, trace: "_TraceBuilder") -> LlmResponse:
-        request = LlmRequest(
+    def _call_backend(
+        self,
+        prompt: str,
+        trace: "_TraceBuilder",
+        *,
+        planning_request: PlanningRequest,
+        feature_request_round_index: int,
+    ) -> "_BackendCall":
+        llm_request = LlmRequest(
             prompt=prompt,
             timeout_sec=_prompt_timeout_sec(self.llm_config),
             debug=_llm_debug(self.llm_config),
             reasoning_effort=_reasoning_effort(self.llm_config),
         )
-        trace.add_prompt(prompt)
-        response = self.backend.complete(request)
+        call_index = trace.add_prompt(prompt)
+        prompt_artifact = self._write_artifact(
+            {
+                "event": "prompt",
+                "backend": trace.backend,
+                "iteration_index": planning_request.iteration_index,
+                "scenario_id": planning_request.scenario_id,
+                "benchmark_id": planning_request.benchmark_id,
+                "call_index": call_index,
+                "feature_request_round": feature_request_round_index,
+                "prompt_hash": trace.prompt_hashes[-1],
+                "prompt": prompt,
+            }
+        )
+        if prompt_artifact:
+            trace.set_prompt_artifact(call_index, prompt_artifact)
+        response = self.backend.complete(llm_request)
         trace.add_response(response)
-        return response
+        return _BackendCall(call_index=call_index, response=response)
+
+    def _record_response_artifact(
+        self,
+        backend_call: "_BackendCall",
+        trace: "_TraceBuilder",
+        *,
+        planning_request: PlanningRequest,
+        feature_request_round_index: int,
+        decoded_intent: Mapping[str, Any] | None = None,
+        error: str | None,
+    ) -> None:
+        response = backend_call.response
+        response_artifact = self._write_artifact(
+            {
+                "event": "response",
+                "backend": response.backend_name,
+                "iteration_index": planning_request.iteration_index,
+                "scenario_id": planning_request.scenario_id,
+                "benchmark_id": planning_request.benchmark_id,
+                "call_index": backend_call.call_index,
+                "feature_request_round": feature_request_round_index,
+                "raw_response_hash": trace.raw_response_hashes[-1],
+                "raw_response": response.raw_text,
+                "duration_sec": response.duration_sec,
+                "exit_status": response.exit_status,
+                "failure_reason": response.failure_reason,
+                "backend_metadata": response.metadata,
+                "decoded_intent": decoded_intent,
+                "error": error,
+            }
+        )
+        if response_artifact:
+            trace.set_response_artifact(backend_call.call_index, response_artifact)
+
+    def _write_artifact(self, payload: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        if self.artifact_sink is None:
+            return None
+        return self.artifact_sink(payload)
 
     def _dispatch_extra_features(
         self,
@@ -339,6 +430,12 @@ class _ExtraFeatureResult:
     failure_reason: str | None = None
 
 
+@dataclass(frozen=True)
+class _BackendCall:
+    call_index: int
+    response: LlmResponse
+
+
 @dataclass
 class _TraceBuilder:
     backend: str
@@ -353,18 +450,22 @@ class _TraceBuilder:
     validation_error: str | None = None
     debug: str = ""
 
-    def add_prompt(self, prompt: str) -> None:
+    def add_prompt(self, prompt: str) -> int:
         digest = _sha256_text(prompt)
+        call_index = len(self.llm_calls)
         self.prompt_hashes.append(digest)
         self.llm_calls.append(
             {
                 "prompt_hash": digest,
+                "prompt_artifact": None,
                 "raw_response_hash": None,
+                "raw_response_artifact": None,
                 "duration_sec": None,
                 "exit_status": None,
                 "failure_reason": None,
             }
         )
+        return call_index
 
     def add_response(self, response: LlmResponse) -> None:
         digest = _sha256_text(response.raw_text)
@@ -379,8 +480,25 @@ class _TraceBuilder:
                 "exit_status": response.exit_status,
                 "failure_reason": response.failure_reason,
                 "backend": response.backend_name,
+                "backend_metadata": response.metadata,
             }
         )
+
+    def set_prompt_artifact(
+        self,
+        call_index: int,
+        artifact: Mapping[str, Any],
+    ) -> None:
+        if 0 <= call_index < len(self.llm_calls):
+            self.llm_calls[call_index]["prompt_artifact"] = dict(artifact)
+
+    def set_response_artifact(
+        self,
+        call_index: int,
+        artifact: Mapping[str, Any],
+    ) -> None:
+        if 0 <= call_index < len(self.llm_calls):
+            self.llm_calls[call_index]["raw_response_artifact"] = dict(artifact)
 
     def set_decoded_intent(self, intent: LlmIntent) -> None:
         payload = intent.to_json_dict()

@@ -113,6 +113,7 @@ The current runtime loop supports:
 - measure-only behavior through `max_iterations=0`
 - clean no-action behavior through `NullPlanner`
 - scripted physopt behavior through the executable `physopt.design` action. It runs plain `phys_opt_design` when `physopt_options` is empty, or any unique combination of supported physopt option names. It runs globally when no path groups are supplied, or against generated candidate groups supplied through `target_path_group_ids`.
+- LLM benchmark planner behavior through `LlmPlanner` when the benchmark selects `llm-manual` or `llm-codex`. The runtime still receives only a normal `PlannerDecision`, validates registered action IDs, executes registered actions, and owns promotion/rollback.
 
 Planner-visible specs are executable-only by default. Metadata-only preset specs can be requested explicitly for diagnostics, but normal planner requests should not expose actions that the runtime loop cannot execute.
 

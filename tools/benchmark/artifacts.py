@@ -160,6 +160,8 @@ def write_scenario_summary(
             handle.write(f"- Controller: `{record.get('controller')}`\n")
         handle.write(f"- DCP cleanup: `{json.dumps(json_ready(record.get('dcp_cleanup')), sort_keys=True)}`\n")
         handle.write(f"- Timeline: `{record['timeline_md']}`\n")
+        if record.get("llm_conversations_jsonl"):
+            handle.write(f"- LLM conversations: `{record['llm_conversations_jsonl']}`\n")
         handle.write(f"- Candidates: `{record['candidate_count']}`\n")
         handle.write(f"- Promoted: `{record['promoted_count'] if record['promoted_count'] is not None else ''}`\n")
         handle.write(f"- Accepted neutral: `{record.get('accepted_neutral_count') if record.get('accepted_neutral_count') is not None else ''}`\n")

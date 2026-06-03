@@ -30,6 +30,8 @@ from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.features.core.cache import FeatureStageCache
 from fpl26_agent.features.core.design_state import FeatureDesignState
 from fpl26_agent.history.candidate_store import CandidateStore
+from fpl26_agent.llm.clients import CodexCliBackend, ManualTerminalBackend
+from fpl26_agent.planning.llm_planner import LlmPlanner
 from fpl26_agent.planning import (
     NullPlanner,
     PlannedAction,
@@ -53,6 +55,7 @@ from manifest import (
     FEATURE_EXTRACTION_SCENARIO,
     POLICY_SCENARIO,
     BenchmarkSpec,
+    LLM_PLANNERS,
     ScenarioSpec,
     benchmark_specs_from_inputs,
     load_manifest,
@@ -250,6 +253,102 @@ class TimelineLogger:
 
 
 
+
+
+class BenchmarkLlmArtifactWriter:
+    def __init__(
+        self,
+        *,
+        paths: ScenarioRunPaths,
+        diagnostics_policy: RunDiagnosticsPolicy,
+    ) -> None:
+        self._artifact_root = paths.artifact_root / "llm"
+        self._conversation_jsonl = paths.llm_conversations_jsonl
+        self._enabled = diagnostics_policy.benchmark.include_per_call_artifacts
+
+    def __call__(self, payload: Mapping[str, Any]) -> Mapping[str, Any] | None:
+        if not self._enabled:
+            return None
+        event = payload.get("event")
+        if event not in {"prompt", "response"}:
+            return None
+        text_key = "prompt" if event == "prompt" else "raw_response"
+        text = payload.get(text_key)
+        if not isinstance(text, str):
+            text = "" if text is None else str(text)
+        iteration = _artifact_index_value(payload.get("iteration_index"))
+        round_index = _artifact_index_value(payload.get("feature_request_round"))
+        turn = _artifact_index_value(payload.get("call_index"))
+        suffix = "prompt.txt" if event == "prompt" else "response.txt"
+        path = (
+            self._artifact_root
+            / f"iter_{iteration:04d}_round_{round_index:02d}_turn_{turn:02d}.{suffix}"
+        ).resolve()
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(text, encoding="utf-8", newline="\n")
+        self._append_conversation_record(
+            event=event,
+            text=text,
+            path=path,
+            payload=payload,
+            iteration=iteration,
+            round_index=round_index,
+            turn=turn,
+        )
+        return {
+            "event": event,
+            "path": str(path),
+            "sha256": payload.get("prompt_hash")
+            if event == "prompt"
+            else payload.get("raw_response_hash"),
+        }
+
+    def _append_conversation_record(
+        self,
+        *,
+        event: str,
+        text: str,
+        path: Path,
+        payload: Mapping[str, Any],
+        iteration: int,
+        round_index: int,
+        turn: int,
+    ) -> None:
+        record: dict[str, Any] = {
+            "schema_version": 1,
+            "event": event,
+            "timestamp_utc": now_utc(),
+            "benchmark_id": payload.get("benchmark_id"),
+            "scenario_id": payload.get("scenario_id"),
+            "iteration_index": iteration,
+            "conversation_id": f"iter_{iteration:04d}",
+            "turn_index": turn,
+            "feature_request_round": round_index,
+            "backend": payload.get("backend"),
+            "text_artifact_path": str(path),
+        }
+        if event == "prompt":
+            record["prompt_sha256"] = payload.get("prompt_hash")
+            record["prompt"] = text
+        else:
+            record["response_sha256"] = payload.get("raw_response_hash")
+            record["raw_response"] = text
+            record["duration_sec"] = payload.get("duration_sec")
+            record["exit_status"] = payload.get("exit_status")
+            record["decoded_intent"] = payload.get("decoded_intent")
+            record["error"] = payload.get("error") or payload.get("failure_reason")
+            record["backend_metadata"] = payload.get("backend_metadata")
+        self._conversation_jsonl.parent.mkdir(parents=True, exist_ok=True)
+        with self._conversation_jsonl.open("a", encoding="utf-8", newline="\n") as handle:
+            handle.write(json.dumps(record, sort_keys=True))
+            handle.write("\n")
+            handle.flush()
+
+
+def _artifact_index_value(value: Any) -> int:
+    if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
+        return value
+    return 0
 
 
 def _project_timeline_details(
@@ -529,6 +628,11 @@ def run_one_scenario(
     dcp_retention: DcpRetentionOptions,
     diagnostics_profile: str = "benchmark",
     replay_boundary_requests: bool = False,
+    llm_debug: bool | None = None,
+    llm_prompt_timeout_sec: int | None = None,
+    llm_codex_cli_executable: str | None = None,
+    llm_codex_reasoning_effort: str | None = None,
+    llm_max_feature_request_rounds_per_iteration: int | None = None,
 ) -> dict[str, Any]:
     scenario = scenario_spec.id
     print(f"\n[{dcp_index}/{dcp_total} scenario {scenario_index}/{scenario_total}] {dcp_path} :: {scenario}")
@@ -676,6 +780,17 @@ def run_one_scenario(
             details={"benchmark_id": benchmark_id},
         )
         active_config = with_isolated_paths(active_config, paths)
+        active_config = with_benchmark_llm_config(
+            active_config,
+            planner=scenario_spec.planner,
+            debug=llm_debug,
+            prompt_timeout_sec=llm_prompt_timeout_sec,
+            codex_cli_executable=llm_codex_cli_executable,
+            codex_reasoning_effort=llm_codex_reasoning_effort,
+            max_feature_request_rounds_per_iteration=(
+                llm_max_feature_request_rounds_per_iteration
+            ),
+        )
         if command_timeout_sec is not None:
             active_config = replace(
                 active_config,
@@ -693,6 +808,25 @@ def run_one_scenario(
                 "resources": resource_plan.to_dict(),
                 "feature_extraction": active_config.feature_extraction.to_dict(),
                 "policy": active_config.policy.to_dict(),
+                "runtime": {
+                    "run_wall_time_limit_sec": (
+                        active_config.runtime.run_wall_time_limit_sec
+                    ),
+                    "no_promotion_attempt_limit": (
+                        active_config.runtime.no_promotion_attempt_limit
+                    ),
+                },
+                "llm": {
+                    "enabled": active_config.llm.enabled,
+                    "backend": active_config.llm.backend,
+                    "debug": active_config.llm.debug,
+                    "prompt_timeout_sec": active_config.llm.prompt_timeout_sec,
+                    "codex_cli_executable": active_config.llm.codex_cli_executable,
+                    "codex_reasoning_effort": active_config.llm.codex_reasoning_effort,
+                    "max_feature_request_rounds_per_iteration": (
+                        active_config.llm.max_feature_request_rounds_per_iteration
+                    ),
+                },
                 "policy_relaxed_for_forced_scenario": selected_action_id is not None and not strict_policy,
                 "vivado": {
                     "executable": active_config.vivado.executable,
@@ -782,6 +916,9 @@ def run_one_scenario(
         runtime_planner = runtime_planner_for_scenario(
             scenario_spec,
             action_registry=action_registry,
+            config=active_config,
+            paths=paths,
+            diagnostics_policy=diagnostics_policy,
         )
         context = RunContext.from_config(
             identity=RunIdentity(
@@ -1165,6 +1302,7 @@ def run_one_scenario(
         "metrics_before_json": str(paths.metrics_before_json),
         "metrics_after_json": str(paths.metrics_after_json),
         "planner_trace_jsonl": str(paths.planner_trace_jsonl),
+        "llm_conversations_jsonl": str(paths.llm_conversations_jsonl),
         "tool_calls_json": str(paths.tool_calls_json),
         "scenario_summary_json": str(paths.scenario_summary_json),
         "scenario_summary_md": str(paths.scenario_summary_md),
@@ -1236,6 +1374,65 @@ def with_isolated_paths(config: AgentConfig, paths: ScenarioRunPaths) -> AgentCo
             scratch_root=paths.scratch_root,
             artifact_root=paths.artifact_root,
             log_root=paths.log_root,
+        ),
+    )
+
+
+def with_benchmark_llm_config(
+    config: AgentConfig,
+    *,
+    planner: str,
+    debug: bool | None,
+    prompt_timeout_sec: int | None,
+    codex_cli_executable: str | None,
+    codex_reasoning_effort: str | None,
+    max_feature_request_rounds_per_iteration: int | None,
+) -> AgentConfig:
+    if planner not in LLM_PLANNERS and all(
+        value is None
+        for value in (
+            debug,
+            prompt_timeout_sec,
+            codex_cli_executable,
+            codex_reasoning_effort,
+            max_feature_request_rounds_per_iteration,
+        )
+    ):
+        return config
+    backend = (
+        "manual"
+        if planner == "llm-manual"
+        else "codex"
+        if planner == "llm-codex"
+        else config.llm.backend
+    )
+    return replace(
+        config,
+        llm=replace(
+            config.llm,
+            enabled=config.llm.enabled or planner in LLM_PLANNERS,
+            backend=backend,
+            debug=config.llm.debug if debug is None else debug,
+            prompt_timeout_sec=(
+                config.llm.prompt_timeout_sec
+                if prompt_timeout_sec is None
+                else prompt_timeout_sec
+            ),
+            codex_cli_executable=(
+                config.llm.codex_cli_executable
+                if codex_cli_executable is None
+                else codex_cli_executable
+            ),
+            codex_reasoning_effort=(
+                config.llm.codex_reasoning_effort
+                if codex_reasoning_effort is None
+                else codex_reasoning_effort
+            ),
+            max_feature_request_rounds_per_iteration=(
+                config.llm.max_feature_request_rounds_per_iteration
+                if max_feature_request_rounds_per_iteration is None
+                else max_feature_request_rounds_per_iteration
+            ),
         ),
     )
 
@@ -1743,6 +1940,9 @@ def runtime_planner_for_scenario(
     scenario_spec: ScenarioSpec,
     *,
     action_registry: ActionRegistry | None = None,
+    config: AgentConfig | None = None,
+    paths: ScenarioRunPaths | None = None,
+    diagnostics_policy: RunDiagnosticsPolicy | None = None,
 ):
     if scenario_spec.planner == BOUNDARY_PLANNER:
         if scenario_spec.controller != BOUNDARY_CONTROLLER:
@@ -1778,10 +1978,37 @@ def runtime_planner_for_scenario(
                 )
             ]
         )
+    if scenario_spec.planner in LLM_PLANNERS:
+        if action_registry is None:
+            raise ValueError("LLM planner requires an ActionRegistry")
+        if config is None:
+            raise ValueError("LLM planner requires AgentConfig")
+        backend = llm_backend_for_planner(scenario_spec.planner, config)
+        artifact_sink = None
+        if paths is not None and diagnostics_policy is not None:
+            artifact_sink = BenchmarkLlmArtifactWriter(
+                paths=paths,
+                diagnostics_policy=diagnostics_policy,
+            )
+        return LlmPlanner(
+            backend=backend,
+            action_registry=action_registry,
+            llm_config=config.llm,
+            artifact_sink=artifact_sink,
+        )
     raise ValueError(
-        f"runtime=loop supports planner null, scripted, boundary, or forced current-policy; "
+        f"runtime=loop supports planner null, scripted, boundary, llm-manual, "
+        f"llm-codex, or forced current-policy; "
         f"got {scenario_spec.planner!r}"
     )
+
+
+def llm_backend_for_planner(planner: str, config: AgentConfig):
+    if planner == "llm-manual":
+        return ManualTerminalBackend()
+    if planner == "llm-codex":
+        return CodexCliBackend(executable=config.llm.codex_cli_executable)
+    raise ValueError(f"Unsupported LLM planner mode: {planner!r}")
 
 
 def choose_planner_decision(
@@ -1897,8 +2124,29 @@ def choose_planner_decision(
                 action_registry=action_registry,
             ),
         )
+    if scenario_spec.planner in LLM_PLANNERS:
+        return (
+            None,
+            None,
+            (
+                {
+                    "trace_type": "planner_delegate",
+                    "planner": scenario_spec.planner,
+                    "scenario": scenario_spec.id,
+                    "decision_available": False,
+                    "selected_action_id": None,
+                    "reason": "runtime_loop_llm_planner_selection",
+                    "available_action_count": len(action_specs),
+                    "available_action_ids": [
+                        str(spec.get("action_id"))
+                        for spec in action_specs
+                    ],
+                },
+            ),
+        )
     raise ValueError(
-        f"Scenario {scenario_spec.id!r} planner must be one of: scripted, null, current-policy, boundary"
+        f"Scenario {scenario_spec.id!r} planner must be one of: scripted, null, "
+        "current-policy, boundary, llm-manual, llm-codex"
     )
 
 

@@ -141,6 +141,13 @@ def run_benchmark(args: argparse.Namespace) -> BenchmarkRunResult:
                 dcp_retention=dcp_retention,
                 diagnostics_profile=run_settings.diagnostics_profile,
                 replay_boundary_requests=run_settings.replay_boundary_requests,
+                llm_debug=run_settings.llm_debug,
+                llm_prompt_timeout_sec=run_settings.llm_prompt_timeout_sec,
+                llm_codex_cli_executable=run_settings.llm_codex_cli_executable,
+                llm_codex_reasoning_effort=run_settings.llm_codex_reasoning_effort,
+                llm_max_feature_request_rounds_per_iteration=(
+                    run_settings.llm_max_feature_request_rounds_per_iteration
+                ),
             )
             records.append(record)
             rows.append(summary_row(record))
