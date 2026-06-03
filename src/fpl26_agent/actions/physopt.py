@@ -19,53 +19,16 @@ from fpl26_agent.actions.base import (
 from fpl26_agent.actions.presets import ActionPreset
 from fpl26_agent.recipes.base import RecipeExecutionRequest, RecipeExecutionResult
 from fpl26_agent.recipes.physopt_portfolio import (
-    PHYSOPT_DIRECTIVE_SPECS_BY_ACTION,
-    PhysoptDirectiveSpec,
+    ALLOWED_PHYSOPT_OPTION_NAMES,
     PhysoptPortfolioRecipe,
 )
 from fpl26_agent.types import ActionId, EquivalenceMode
 
 
 _PHYSOPT_ACTION_TEXT: dict[str, tuple[str, str]] = {
-    ActionId.PHYSOPT_RUNTIME.value: (
-        "Runtime Physopt",
-        "Run the fast legacy Vivado physical-optimization preset.",
-    ),
-    ActionId.PHYSOPT_EXPLORE.value: (
-        "Explore Physopt",
-        "Run the broader legacy Vivado placement and routing cleanup preset.",
-    ),
-    ActionId.PHYSOPT_ROUTING_OPT.value: (
-        "Routing Opt Physopt",
-        "Run Vivado phys_opt_design -routing_opt.",
-    ),
-    ActionId.PHYSOPT_CRITICAL_PIN_OPT.value: (
-        "Critical Pin Opt Physopt",
-        "Run Vivado phys_opt_design -critical_pin_opt.",
-    ),
-    ActionId.PHYSOPT_HOLD_FIX.value: (
-        "Hold Fix Physopt",
-        "Run Vivado phys_opt_design -hold_fix.",
-    ),
-    ActionId.PHYSOPT_AGGRESSIVE_HOLD_FIX.value: (
-        "Aggressive Hold Fix Physopt",
-        "Run Vivado phys_opt_design -aggressive_hold_fix.",
-    ),
-    ActionId.PHYSOPT_CLOCK_OPT.value: (
-        "Clock Opt Physopt",
-        "Run Vivado phys_opt_design -clock_opt.",
-    ),
-    ActionId.PHYSOPT_RESTRUCT_OPT.value: (
-        "Restruct Opt Physopt",
-        "Run Vivado phys_opt_design -restruct_opt.",
-    ),
-    ActionId.PHYSOPT_PLACEMENT_OPT.value: (
-        "Placement Opt Physopt",
-        "Run Vivado phys_opt_design -placement_opt.",
-    ),
-    ActionId.PHYSOPT_CRITICAL_CELL_OPT.value: (
-        "Critical Cell Opt Physopt",
-        "Run Vivado phys_opt_design -critical_cell_opt.",
+    ActionId.PHYSOPT_DESIGN.value: (
+        "Physopt Design",
+        "Run Vivado phys_opt_design with a validated option list.",
     ),
 }
 
@@ -82,12 +45,11 @@ def build_physopt_action_specs(
     presets: Mapping[str, Any] | None = None,
 ) -> tuple[ActionSpec, ...]:
     presets = presets or {}
-    return tuple(
+    return (
         _physopt_spec(
-            directive_spec=directive_spec,
+            action_id=ActionId.PHYSOPT_DESIGN.value,
             presets=presets,
-        )
-        for directive_spec in PHYSOPT_DIRECTIVE_SPECS_BY_ACTION.values()
+        ),
     )
 
 
@@ -194,17 +156,16 @@ def build_physopt_actions(
 
 def _physopt_spec(
     *,
-    directive_spec: PhysoptDirectiveSpec,
+    action_id: str,
     presets: Mapping[str, Any],
 ) -> ActionSpec:
-    action_id = directive_spec.action_id
     preset = presets.get(action_id)
     name, description = _PHYSOPT_ACTION_TEXT[action_id]
     return ActionSpec(
         action_id=action_id,
         name=name,
         description=description,
-        params_schema=_physopt_params_schema(directive_spec),
+        params_schema=_physopt_params_schema(),
         tool_contract=_PHYSOPT_CONTRACT,
         equivalence_mode=EquivalenceMode.RECIPE_CERTIFICATE,
         estimated_runtime_sec=_preset_runtime_sec(preset),
@@ -214,21 +175,18 @@ def _physopt_spec(
     )
 
 
-def _physopt_params_schema(directive_spec: PhysoptDirectiveSpec) -> dict[str, Any]:
-    mode_values = [directive_spec.directive]
-    if directive_spec.legacy_mode is not None:
-        mode_values.insert(0, directive_spec.legacy_mode)
+def _physopt_params_schema() -> dict[str, Any]:
     return {
         "type": "object",
         "additionalProperties": False,
         "properties": {
-            "physopt_directive": {
-                "type": "string",
-                "enum": [directive_spec.directive],
-            },
-            "physopt_mode": {
-                "type": "string",
-                "enum": mode_values,
+            "physopt_options": {
+                "type": "array",
+                "uniqueItems": True,
+                "items": {
+                    "type": "string",
+                    "enum": list(ALLOWED_PHYSOPT_OPTION_NAMES),
+                },
             },
             "target_path_group_ids": {
                 "type": "array",
@@ -239,20 +197,6 @@ def _physopt_params_schema(directive_spec: PhysoptDirectiveSpec) -> dict[str, An
                     "type": "string",
                     "pattern": "^(pg_[0-9a-f]{10}([0-9a-f]{2})?|PG_AUTO_[0-9]+)$",
                 },
-            },
-            "vivado_path_groups": {
-                "type": "array",
-                "minItems": 1,
-                "maxItems": 8,
-                "uniqueItems": True,
-                "items": {
-                    "type": "string",
-                    "pattern": "^[A-Za-z0-9_.:/-]+$",
-                },
-            },
-            "vivado_tcl": {
-                "type": "string",
-                "minLength": 1,
             },
             "evidence_used": {
                 "type": "array",
@@ -269,9 +213,6 @@ def _physopt_params_schema(directive_spec: PhysoptDirectiveSpec) -> dict[str, An
                 "maxItems": 12,
                 "items": {"type": "string", "minLength": 1},
             }
-        },
-        "not": {
-            "required": ["target_path_group_ids", "vivado_path_groups"],
         },
     }
 

@@ -128,8 +128,9 @@ class PhysoptTarget:
 
 @dataclass(frozen=True)
 class BoundaryPhysoptRequest:
-    action_id: str
     target: PhysoptTarget
+    action_id: str = "physopt.design"
+    options: tuple[str, ...] = ()
     rationale: str = ""
     evidence_refs: tuple[str, ...] = ()
     kind: ClassVar[str] = "boundary_physopt_request"
@@ -142,6 +143,11 @@ class BoundaryPhysoptRequest:
         if not isinstance(self.rationale, str):
             raise ValueError("rationale must be a string")
         object.__setattr__(self, "action_id", self.action_id.strip())
+        object.__setattr__(
+            self,
+            "options",
+            _non_empty_string_tuple(self.options, field="options"),
+        )
         object.__setattr__(
             self,
             "evidence_refs",
@@ -224,12 +230,13 @@ def decode_planner_boundary_request(payload: Mapping[str, Any]) -> PlannerBounda
         _reject_forbidden_action_fields(payload)
         _reject_unknown_fields(
             payload,
-            {"kind", "action_id", "target", "rationale", "evidence_refs"},
+            {"kind", "action_id", "options", "target", "rationale", "evidence_refs"},
         )
         target = _decode_physopt_target(payload.get("target"))
         return BoundaryPhysoptRequest(
-            action_id=payload.get("action_id"),
             target=target,
+            action_id=payload.get("action_id", "physopt.design"),
+            options=payload.get("options", ()),
             rationale=payload.get("rationale", ""),
             evidence_refs=payload.get("evidence_refs", ()),
         )

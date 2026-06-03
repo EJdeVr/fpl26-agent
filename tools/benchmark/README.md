@@ -50,16 +50,16 @@ python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planne
 Use a one-iteration smoke on small DCPs when Vivado, RapidWright, and the benchmark inputs are available:
 
 ```powershell
-python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter vexriscv_re-place_2025.1 --scenarios physopt.runtime --max-dcps 1 --max-iterations 1 --compile-worker always
+python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter vexriscv_re-place_2025.1 --scenarios physopt.design --max-dcps 1 --max-iterations 1 --compile-worker always
 ```
 
 Use the manifest for controller-boundary proof:
 
 ```powershell
-python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --filter vexriscv_re-place_2025.1 --scenarios feature_extraction,physopt_runtime_most_critical --max-dcps 1 --compile-worker always
+python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --filter vexriscv_re-place_2025.1 --scenarios feature_extraction,physopt_design_most_critical --max-dcps 1 --compile-worker always
 ```
 
-The manifest targets `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1` with scripted `physopt.runtime` actions, planner-boundary physopt requests, and no-action/null-planner scenarios for artifact-shape checks. Ad hoc CLI scenarios may use `feature_extraction`, `policy`, or any executable physopt action, including `physopt.routing_opt`, `physopt.hold_fix`, and the other directive-specific presets.
+The manifest targets `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1` with scripted `physopt.design` actions, planner-boundary physopt requests, and no-action/null-planner scenarios for artifact-shape checks. Ad hoc CLI scenarios may use `feature_extraction`, `policy`, or `physopt.design`.
 
 By default, real benchmark runs delete bulky DCP bundles after recording checkpoint identities and JSON/Markdown evidence. Use `--save-output-dcp` to keep per-scenario `official_output.dcp`; use `--save-scratch-dcps` to keep scratch, lifecycle working-best, and preserved forensic candidate DCPs. The manifest equivalents are `run.save_output_dcp` and `run.save_scratch_dcps`.
 
@@ -73,13 +73,13 @@ For ad hoc non-manifest runs, use `--planner scripted`, `--planner null`, or `--
 - `boundary` decodes manifest requests, dispatches them through `PlannerBoundaryDispatcher`, and prepares physopt actions only through `ActionGateway` and `ActionRegistry`.
 - `current-policy` delegates action selection to the production runtime loop unless the scenario forces a specific action ID, in which case the forced action is recorded in `planner_trace.jsonl`.
 
-Scripted action `params` are preserved in planner traces and validated against the action registry before tool startup. Physopt actions run globally when params omit path groups; use `target_path_group_ids` for generated candidate groups or `vivado_path_groups` for existing Vivado path group names.
+Scripted action `params` are preserved in planner traces and validated against the action registry before tool startup. `physopt.design` runs globally when params omit path groups; use `physopt_options` for any unique option combination and `target_path_group_ids` for generated candidate groups.
 
 Planner-boundary manifest scenarios use structured requests instead of raw action params:
 
 ```yaml
 scenarios:
-  - id: physopt_runtime_most_critical
+  - id: physopt_design_most_critical
     runtime: loop
     planner: boundary
     controller: planner_boundary
@@ -88,7 +88,9 @@ scenarios:
       - type: list_path_groups
       - type: get_most_critical_group
       - type: propose_physopt
-        action_id: physopt.runtime
+        action_id: physopt.design
+        options:
+          - routing_opt
         target:
           mode: most_critical_group
 ```

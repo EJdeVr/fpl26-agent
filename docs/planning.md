@@ -133,7 +133,7 @@ Feature requests delegate to `FeatureGateway`, which delegates to `FeatureProvid
 
 Fractions are unit fractions, not percentages. Window statistics include every valid sliding window in the route-utilization bbox, including windows with zero used PIPs.
 
-Boundary physopt requests use `BoundaryPhysoptRequest(action_id, target, rationale, evidence_refs)` with a `PhysoptTarget` mode of `global`, `most_critical_group`, or `groups`. `ActionGateway` validates the selected action through `ActionRegistry`, requires an executable action tagged `physopt`, validates generated group IDs through `FeatureProvider`, and returns a typed `PlannedAction` without executing it. Boundary callers cannot provide raw Tcl, generated Tcl, Vivado path-group names, direct action params, checkpoint paths, or physopt directive/mode fields.
+Boundary physopt requests use `BoundaryPhysoptRequest(action_id, target, options, rationale, evidence_refs)` with `action_id="physopt.design"` and a `PhysoptTarget` mode of `global`, `most_critical_group`, or `groups`. `options` may be empty for plain `phys_opt_design` or contain any unique combination of `routing_opt`, `critical_pin_opt`, `hold_fix`, `aggressive_hold_fix`, `clock_opt`, `restruct_opt`, `placement_opt`, and `critical_cell_opt`. `ActionGateway` validates the action through `ActionRegistry`, validates options, validates generated group IDs through `FeatureProvider`, and returns a typed `PlannedAction` without executing it. Boundary callers cannot provide raw Tcl, generated Tcl, Vivado path-group names, direct action params, checkpoint paths, or physopt directive/mode fields.
 
 The general benchmark can drive this boundary directly with `controller: planner_boundary`. Feature-only scenarios dispatch feature requests through `FeatureGateway`; physopt scenarios dispatch a `BoundaryPhysoptRequest` through `ActionGateway`, then pass the resulting `PlannedAction` to the normal runtime loop. Scenario artifacts record a compact `boundary_request_trace` so group-ID provenance and registry validation are inspectable without treating benchmark code as an execution shortcut.
 
@@ -145,7 +145,7 @@ The general benchmark can drive this boundary directly with `controller: planner
 kind=stop, reason=planner_no_action
 ```
 
-`ScriptedPlanner` consumes a sequence of planned actions and returns one per call. When exhausted, it stops with `script_exhausted`. The benchmark uses it for deterministic smoke runs such as one `physopt.runtime` iteration.
+`ScriptedPlanner` consumes a sequence of planned actions and returns one per call. When exhausted, it stops with `script_exhausted`. The benchmark uses it for deterministic smoke runs such as one `physopt.design` iteration.
 
 The benchmark still accepts `current-policy` for compatibility naming. In the final runtime-loop path, a forced `current-policy` scenario with an explicit action is translated to a scripted compatibility action. There is no live deterministic admission/ranking module in production source after the cleanup.
 

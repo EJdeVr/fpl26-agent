@@ -695,62 +695,6 @@ class CountingVivadoSession:
         )
         return gate
 
-    def run_physopt_preset(
-        self,
-        *,
-        preset_name: str,
-        physopt_mode: str | None = None,
-        path_group: str | None = None,
-        timeout_sec: int,
-    ) -> object:
-        started = time.perf_counter()
-        call = {
-            "preset_name": preset_name,
-            "physopt_mode": physopt_mode,
-            "path_group": path_group,
-            "timeout_sec": timeout_sec,
-            "status": "started",
-        }
-        self.physopt_calls.append(call)
-        self._timeline.event("recipe.execute.start", details={"recipe_family": "physopt", **call})
-        try:
-            result = self._inner.run_physopt_preset(
-                preset_name=preset_name,
-                physopt_mode=physopt_mode,
-                path_group=path_group,
-                timeout_sec=timeout_sec,
-            )
-        except Exception as exc:
-            call["status"] = "failed"
-            call["duration_sec"] = round(time.perf_counter() - started, 6)
-            call["error_class"] = exc.__class__.__name__
-            call["error"] = str(exc)
-            self._timeline.event(
-                "recipe.execute.end",
-                status="failed",
-                duration_sec=call["duration_sec"],
-                details={
-                    "recipe_family": "physopt",
-                    **call,
-                    "physopt_call_count": len(self.physopt_calls),
-                },
-                error=exc,
-                traceback_text=traceback.format_exc(),
-            )
-            raise
-        call["status"] = "succeeded"
-        call["duration_sec"] = round(time.perf_counter() - started, 6)
-        self._timeline.event(
-            "recipe.execute.end",
-            duration_sec=call["duration_sec"],
-            details={
-                "recipe_family": "physopt",
-                **call,
-                "physopt_call_count": len(self.physopt_calls),
-            },
-        )
-        return result
-
     def run_physopt_design(
         self,
         *,

@@ -8,7 +8,7 @@ from fpl26_agent.actions.base import ActionSpec
 from fpl26_agent.planner_boundary.feature_gateway import FeatureProviderProtocol
 from fpl26_agent.planner_boundary.physopt_actions import (
     BoundaryActionValidationError,
-    translate_physopt_target,
+    translate_physopt_request,
 )
 from fpl26_agent.planner_boundary.requests import (
     BoundaryPhysoptRequest,
@@ -16,6 +16,7 @@ from fpl26_agent.planner_boundary.requests import (
 )
 from fpl26_agent.planner_boundary.responses import PlannerBoundaryResponse
 from fpl26_agent.planning.base import PlannedAction
+from fpl26_agent.types import ActionId
 
 
 class ActionRegistryProtocol(Protocol):
@@ -46,8 +47,8 @@ class ActionGateway:
     ) -> PlannerBoundaryResponse:
         try:
             spec = self._validated_physopt_spec(request.action_id)
-            params = translate_physopt_target(
-                target=request.target,
+            params = translate_physopt_request(
+                request=request,
                 feature_provider=self.feature_provider,
             )
             self.action_registry.validate_params(request.action_id, params)
@@ -85,12 +86,19 @@ class ActionGateway:
                     "mode": request.target.mode,
                     "group_ids": list(request.target.group_ids),
                 },
+                "options": list(request.options),
             },
             evidence_refs=request.evidence_refs,
             planned_action=planned_action,
         )
 
     def _validated_physopt_spec(self, action_id: str) -> ActionSpec:
+        if action_id != ActionId.PHYSOPT_DESIGN.value:
+            raise BoundaryActionValidationError(
+                code="unsupported_physopt_action",
+                message="planner-boundary physopt requests must use 'physopt.design'",
+                field="action_id",
+            )
         try:
             self.action_registry.validate_action_id(action_id)
         except ValueError as exc:

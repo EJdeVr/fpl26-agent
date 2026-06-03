@@ -22,14 +22,14 @@ python tools\benchmark\run_recipe_portfolio_benchmark.py --runtime loop --planne
 Planner-boundary dry smoke:
 
 ```powershell
-python tools\benchmark\run_recipe_portfolio_benchmark.py --manifest tools\benchmark\benchmark_manifest.example.yaml --filter vexriscv_re-place_2025.1 --scenarios feature_extraction,physopt_runtime_most_critical --max-dcps 1 --dry-run
+python tools\benchmark\run_recipe_portfolio_benchmark.py --manifest tools\benchmark\benchmark_manifest.example.yaml --filter vexriscv_re-place_2025.1 --scenarios feature_extraction,physopt_design_most_critical --max-dcps 1 --dry-run
 ```
 
 Real benchmark smoke, outside restrictive sandboxes:
 
 ```powershell
-python tools\benchmark\run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter vexriscv_re-place_2025.1 --scenarios physopt.runtime --max-dcps 1 --max-iterations 1
-python tools\benchmark\run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter amd_mini-isp_2025.1 --scenarios physopt.runtime --max-dcps 1 --max-iterations 1
+python tools\benchmark\run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter vexriscv_re-place_2025.1 --scenarios physopt.design --max-dcps 1 --max-iterations 1
+python tools\benchmark\run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter amd_mini-isp_2025.1 --scenarios physopt.design --max-dcps 1 --max-iterations 1
 ```
 
 ## Permanent Behavior To Protect
@@ -74,8 +74,8 @@ Real-tool tests may skip when required tools or DCPs are absent. Existing real-t
 When Vivado, Java/RapidWright, and public benchmark DCPs are available, prove at least:
 
 - dry benchmark artifact contract
-- one scripted `physopt.runtime` runtime-loop smoke on `vexriscv_re-place_2025.1`
-- one scripted `physopt.runtime` runtime-loop smoke on `amd_mini-isp_2025.1`
+- one scripted `physopt.design` runtime-loop smoke on `vexriscv_re-place_2025.1`
+- one scripted `physopt.design` runtime-loop smoke on `amd_mini-isp_2025.1`
 - one feature-only general benchmark smoke when validating feature extraction/measurement docs
 - one planner-boundary manifest smoke when validating controller-boundary docs
 

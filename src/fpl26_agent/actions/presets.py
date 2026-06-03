@@ -119,16 +119,7 @@ def _load_action_presets(
 
 def _metadata_for(action: ActionId) -> dict[str, Any]:
     if action in {
-        ActionId.PHYSOPT_RUNTIME,
-        ActionId.PHYSOPT_EXPLORE,
-        ActionId.PHYSOPT_ROUTING_OPT,
-        ActionId.PHYSOPT_CRITICAL_PIN_OPT,
-        ActionId.PHYSOPT_HOLD_FIX,
-        ActionId.PHYSOPT_AGGRESSIVE_HOLD_FIX,
-        ActionId.PHYSOPT_CLOCK_OPT,
-        ActionId.PHYSOPT_RESTRUCT_OPT,
-        ActionId.PHYSOPT_PLACEMENT_OPT,
-        ActionId.PHYSOPT_CRITICAL_CELL_OPT,
+        ActionId.PHYSOPT_DESIGN,
         ActionId.REROUTE_HOT_BRANCH,
         ActionId.REROUTE_SHARED_SUBPATH,
         ActionId.REPLICATE_CLUSTERED_SMALL,

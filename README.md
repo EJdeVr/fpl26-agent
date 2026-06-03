@@ -2,7 +2,7 @@
 
 `fpl26-agent` is a contest-clock optimizer control plane for already implemented UltraScale+ `xcvu3p` design checkpoints. It coordinates persistent Vivado and RapidWright sessions, measures the current best design, asks a bounded planner for registered actions, executes deterministic recipes, and promotes only candidates that pass legality, timing, and equivalence gates.
 
-The installed CLI and general benchmark harness both run `fpl26_agent.runtime.loop.run_optimizer_loop(...)`. The default CLI planner is a local scripted planner that attempts one `physopt.runtime` action; use `--planner null` or `--max-iterations 0` for measure-only startup.
+The installed CLI and general benchmark harness both run `fpl26_agent.runtime.loop.run_optimizer_loop(...)`. The default CLI planner is a local scripted planner that attempts one `physopt.design` action; use `--planner null` or `--max-iterations 0` for measure-only startup.
 
 ## Repository Shape
 
@@ -34,7 +34,7 @@ Optional flags:
 --json-logs
 --max-iterations 1
 --planner scripted
---action-id physopt.runtime
+--action-id physopt.design
 ```
 
 This path validates arguments, loads config, starts persistent Vivado and RapidWright sessions, builds a `RunContext`, measures the current best, asks the selected local planner for a bounded registered action, executes through the action registry, and promotes only through the promotion gate.
@@ -58,8 +58,8 @@ python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planne
 Light real smoke, when Vivado, RapidWright, and DCP inputs are available:
 
 ```powershell
-python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter vexriscv_re-place_2025.1 --scenarios physopt.runtime --max-dcps 1 --max-iterations 1
-python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter amd_mini-isp_2025.1 --scenarios physopt.runtime --max-dcps 1 --max-iterations 1
+python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter vexriscv_re-place_2025.1 --scenarios physopt.design --max-dcps 1 --max-iterations 1
+python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter amd_mini-isp_2025.1 --scenarios physopt.design --max-dcps 1 --max-iterations 1
 ```
 
 Real benchmark runs should be launched outside restrictive sandboxes so Vivado and Java can start. By default the benchmark deletes bulky output and scratch DCP bundles after recording checkpoint identities and evidence. Use `--save-output-dcp` and `--save-scratch-dcps` only when forensic DCP retention is needed.

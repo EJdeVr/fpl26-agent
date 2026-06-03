@@ -137,6 +137,7 @@ def dry_run_boundary_trace(
                 record.update(
                     {
                         "action_id": request.action_id,
+                        "options": list(request.options),
                         "target": _target_dict(request),
                         "validation_source": "ActionRegistry",
                         "validation_status": "passed",
@@ -491,6 +492,7 @@ def _response_trace(
         record["group_id_source"] = "FeatureProvider"
     if isinstance(boundary_request, BoundaryPhysoptRequest):
         record["action_id"] = boundary_request.action_id
+        record["options"] = list(boundary_request.options)
         record["target"] = _target_dict(boundary_request)
         record["validation_source"] = "ActionGateway/ActionRegistry"
         if response.planned_action is not None:

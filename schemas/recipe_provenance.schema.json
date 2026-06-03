@@ -27,16 +27,7 @@
     "iteration": { "type": "integer", "minimum": 1 },
     "action_id": {
       "enum": [
-        "physopt.runtime",
-        "physopt.explore",
-        "physopt.routing_opt",
-        "physopt.critical_pin_opt",
-        "physopt.hold_fix",
-        "physopt.aggressive_hold_fix",
-        "physopt.clock_opt",
-        "physopt.restruct_opt",
-        "physopt.placement_opt",
-        "physopt.critical_cell_opt",
+        "physopt.design",
         "reroute.hot_branch",
         "reroute.shared_subpath"
       ]
@@ -92,18 +83,7 @@
         "required": ["action_id"],
         "properties": {
           "action_id": {
-            "enum": [
-              "physopt.runtime",
-              "physopt.explore",
-              "physopt.routing_opt",
-              "physopt.critical_pin_opt",
-              "physopt.hold_fix",
-              "physopt.aggressive_hold_fix",
-              "physopt.clock_opt",
-              "physopt.restruct_opt",
-              "physopt.placement_opt",
-              "physopt.critical_cell_opt"
-            ]
+            "const": "physopt.design"
           }
         }
       },
@@ -115,12 +95,10 @@
             "additionalProperties": false,
             "required": [
               "preset_ref",
-              "physopt_mode",
-              "physopt_directive",
+              "physopt_option_names",
               "path_group_source",
               "path_group_names",
               "target_candidate_group_ids",
-              "vivado_path_groups",
               "options",
               "physopt_command",
               "timeout_sec",
@@ -138,43 +116,27 @@
             ],
             "properties": {
               "preset_ref": { "type": ["string", "null"], "minLength": 1 },
-              "physopt_mode": {
-                "type": ["string", "null"],
-                "enum": [
-                  "scoped_routing_opt",
-                  "scoped_placement_routing_opt",
-                  "routing_opt",
-                  "placement_routing_opt",
-                  "critical_pin_opt",
-                  "hold_fix",
-                  "aggressive_hold_fix",
-                  "clock_opt",
-                  "restruct_opt",
-                  "placement_opt",
-                  "critical_cell_opt",
-                  null
-                ]
-              },
-              "physopt_directive": {
-                "type": ["string", "null"],
-                "enum": [
-                  "routing_opt",
-                  "placement_routing_opt",
-                  "critical_pin_opt",
-                  "hold_fix",
-                  "aggressive_hold_fix",
-                  "clock_opt",
-                  "restruct_opt",
-                  "placement_opt",
-                  "critical_cell_opt",
-                  null
-                ]
+              "physopt_option_names": {
+                "type": "array",
+                "uniqueItems": true,
+                "items": {
+                  "type": "string",
+                  "enum": [
+                    "routing_opt",
+                    "critical_pin_opt",
+                    "hold_fix",
+                    "aggressive_hold_fix",
+                    "clock_opt",
+                    "restruct_opt",
+                    "placement_opt",
+                    "critical_cell_opt"
+                  ]
+                }
               },
               "path_group_source": {
                 "type": ["string", "null"],
                 "enum": [
                   "none",
-                  "vivado_existing",
                   "generated_candidate",
                   null
                 ]
@@ -195,15 +157,6 @@
                 "items": {
                   "type": "string",
                   "pattern": "^(pg_[0-9a-f]{10}([0-9a-f]{2})?|PG_AUTO_[0-9]+)$"
-                }
-              },
-              "vivado_path_groups": {
-                "type": "array",
-                "maxItems": 8,
-                "uniqueItems": true,
-                "items": {
-                  "type": "string",
-                  "pattern": "^[A-Za-z0-9_.:/-]+$"
                 }
               },
               "options": {

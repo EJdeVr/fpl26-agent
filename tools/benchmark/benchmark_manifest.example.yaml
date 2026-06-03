@@ -27,7 +27,7 @@ scenarios:
       - type: get_most_critical_group
       - type: get_overlap_summary
     max_iterations: 0
-  - id: physopt_runtime_most_critical
+  - id: physopt_design_most_critical
     runtime: loop
     planner: boundary
     controller: planner_boundary
@@ -36,18 +36,21 @@ scenarios:
       - type: list_path_groups
       - type: get_most_critical_group
       - type: propose_physopt
-        action_id: physopt.runtime
+        action_id: physopt.design
+        options:
+          - routing_opt
         target:
           mode: most_critical_group
         rationale: benchmark boundary smoke
     max_iterations: 1
-  - id: physopt_runtime_smoke
+  - id: physopt_design_smoke
     runtime: loop
     planner: scripted
-    action_id: physopt.runtime
+    action_id: physopt.design
     actions:
-      - action_id: physopt.runtime
-        params: {}
+      - action_id: physopt.design
+        params:
+          physopt_options: []
         rationale: smoke physopt run
     max_iterations: 1
   - id: no_action
@@ -57,10 +60,11 @@ scenarios:
   - id: runtime_loop_physopt_smoke
     runtime: loop
     planner: scripted
-    action_id: physopt.runtime
+    action_id: physopt.design
     actions:
-      - action_id: physopt.runtime
-        params: {}
+      - action_id: physopt.design
+        params:
+          physopt_options: []
         rationale: runtime loop smoke physopt run
     max_iterations: 1
   - id: runtime_loop_no_action

@@ -5,7 +5,8 @@ from dataclasses import dataclass
 from typing import Any
 
 from fpl26_agent.planner_boundary.feature_gateway import FeatureProviderProtocol
-from fpl26_agent.planner_boundary.requests import PhysoptTarget
+from fpl26_agent.planner_boundary.requests import BoundaryPhysoptRequest, PhysoptTarget
+from fpl26_agent.recipes.physopt_portfolio import ALLOWED_PHYSOPT_OPTION_NAMES
 
 
 @dataclass(frozen=True)
@@ -16,6 +17,22 @@ class BoundaryActionValidationError(ValueError):
 
     def __str__(self) -> str:
         return self.message
+
+
+def translate_physopt_request(
+    *,
+    request: BoundaryPhysoptRequest,
+    feature_provider: FeatureProviderProtocol,
+) -> dict[str, Any]:
+    params: dict[str, Any] = {
+        "physopt_options": list(_validate_option_names(request.options)),
+    }
+    target_params = translate_physopt_target(
+        target=request.target,
+        feature_provider=feature_provider,
+    )
+    params.update(target_params)
+    return params
 
 
 def translate_physopt_target(
@@ -45,6 +62,26 @@ def translate_physopt_target(
         message=f"unsupported physopt target mode {target.mode!r}",
         field="target.mode",
     )
+
+
+def _validate_option_names(options: Sequence[str]) -> tuple[str, ...]:
+    result: list[str] = []
+    allowed = set(ALLOWED_PHYSOPT_OPTION_NAMES)
+    for option in options:
+        if option not in allowed:
+            raise BoundaryActionValidationError(
+                code="invalid_physopt_option",
+                message=f"unsupported physopt option {option!r}",
+                field="options",
+            )
+        if option in result:
+            raise BoundaryActionValidationError(
+                code="duplicate_physopt_option",
+                message=f"duplicate physopt option {option!r}",
+                field="options",
+            )
+        result.append(option)
+    return tuple(result)
 
 
 def _validate_group_ids(

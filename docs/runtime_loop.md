@@ -89,7 +89,7 @@ The current runtime loop supports:
 
 - measure-only behavior through `max_iterations=0`
 - clean no-action behavior through `NullPlanner`
-- scripted physopt actions through executable `PhysOptAction` objects. The runtime supports legacy `physopt.runtime`/`physopt.explore` plus the directive-specific `physopt.*_opt`/hold-fix actions. New directive actions run globally when no path groups are supplied, or with either generated `target_path_group_ids` or existing `vivado_path_groups`.
+- scripted physopt behavior through the executable `physopt.design` action. It runs plain `phys_opt_design` when `physopt_options` is empty, or any unique combination of supported physopt option names. It runs globally when no path groups are supplied, or against generated candidate groups supplied through `target_path_group_ids`.
 
 Planner-visible specs are executable-only by default. Metadata-only preset specs can be requested explicitly for diagnostics, but normal planner requests should not expose actions that the runtime loop cannot execute.
 

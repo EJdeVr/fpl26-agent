@@ -11,6 +11,7 @@ from jsonschema import Draft202012Validator
 
 from fpl26_agent.config import repo_root
 from fpl26_agent.recipes.base import RecipeScopeKind, stable_scope_digest
+from fpl26_agent.recipes.physopt_portfolio import PHYSOPT_OPTION_TO_ARG
 from fpl26_agent.types import ActionId, EquivalenceReasonCode
 from fpl26_agent.utils.json_io import read_json
 from fpl26_agent.validation.checkpoint_manager import fingerprint_checkpoint
@@ -32,16 +33,7 @@ _REROUTE_ACTIONS = {
     ActionId.REROUTE_SHARED_SUBPATH.value,
 }
 _PHYSOPT_ACTIONS = {
-    ActionId.PHYSOPT_RUNTIME.value,
-    ActionId.PHYSOPT_EXPLORE.value,
-    ActionId.PHYSOPT_ROUTING_OPT.value,
-    ActionId.PHYSOPT_CRITICAL_PIN_OPT.value,
-    ActionId.PHYSOPT_HOLD_FIX.value,
-    ActionId.PHYSOPT_AGGRESSIVE_HOLD_FIX.value,
-    ActionId.PHYSOPT_CLOCK_OPT.value,
-    ActionId.PHYSOPT_RESTRUCT_OPT.value,
-    ActionId.PHYSOPT_PLACEMENT_OPT.value,
-    ActionId.PHYSOPT_CRITICAL_CELL_OPT.value,
+    ActionId.PHYSOPT_DESIGN.value,
 }
 _PHYSICAL_ONLY_ACTIONS = _REROUTE_ACTIONS | _PHYSOPT_ACTIONS
 _REPLICATION_ACTIONS = {
@@ -99,60 +91,6 @@ _ALLOWED_REROUTE_VIVADO_REPAIR_MODES = {
     "targeted_nets_delay",
     "targeted_nets_auto_delay",
 }
-_EXPECTED_PHYSOPT = {
-    ActionId.PHYSOPT_RUNTIME.value: (
-        "scoped_routing_opt",
-        "routing_opt",
-        ("-routing_opt",),
-    ),
-    ActionId.PHYSOPT_EXPLORE.value: (
-        "scoped_placement_routing_opt",
-        "placement_routing_opt",
-        ("-placement_opt", "-routing_opt"),
-    ),
-    ActionId.PHYSOPT_ROUTING_OPT.value: (
-        "routing_opt",
-        "routing_opt",
-        ("-routing_opt",),
-    ),
-    ActionId.PHYSOPT_CRITICAL_PIN_OPT.value: (
-        "critical_pin_opt",
-        "critical_pin_opt",
-        ("-critical_pin_opt",),
-    ),
-    ActionId.PHYSOPT_HOLD_FIX.value: (
-        "hold_fix",
-        "hold_fix",
-        ("-hold_fix",),
-    ),
-    ActionId.PHYSOPT_AGGRESSIVE_HOLD_FIX.value: (
-        "aggressive_hold_fix",
-        "aggressive_hold_fix",
-        ("-aggressive_hold_fix",),
-    ),
-    ActionId.PHYSOPT_CLOCK_OPT.value: (
-        "clock_opt",
-        "clock_opt",
-        ("-clock_opt",),
-    ),
-    ActionId.PHYSOPT_RESTRUCT_OPT.value: (
-        "restruct_opt",
-        "restruct_opt",
-        ("-restruct_opt",),
-    ),
-    ActionId.PHYSOPT_PLACEMENT_OPT.value: (
-        "placement_opt",
-        "placement_opt",
-        ("-placement_opt",),
-    ),
-    ActionId.PHYSOPT_CRITICAL_CELL_OPT.value: (
-        "critical_cell_opt",
-        "critical_cell_opt",
-        ("-critical_cell_opt",),
-    ),
-}
-
-
 @dataclass(frozen=True)
 class RecipeCertificateValidation:
     ok: bool
@@ -1591,7 +1529,8 @@ def _validate_physopt_certificate(
     scope_data = payload.get("scope_data")
     if not isinstance(scope_data, Mapping):
         return ["physopt scope_data must be an object"]
-    expected_mode, expected_directive, option_prefix = _EXPECTED_PHYSOPT[action_id]
+    option_names = _string_list(scope_data.get("physopt_option_names"))
+    option_prefix = _physopt_args_from_names(option_names)
     target_ids = _string_list(scope_data.get("target_candidate_group_ids"))
     path_group_source = scope_data.get("path_group_source")
     if path_group_source is None:
@@ -1599,22 +1538,16 @@ def _validate_physopt_certificate(
     path_group_names = _string_list(scope_data.get("path_group_names"))
     if not path_group_names and path_group_source == "generated_candidate":
         path_group_names = target_ids
-    vivado_path_groups = _string_list(scope_data.get("vivado_path_groups"))
     expected_options = _expected_physopt_options(option_prefix, path_group_names)
     _expect(payload.get("recipe_name") == "physopt_portfolio", errors, "invalid physopt recipe_name")
     _expect(payload.get("scope_kind") == "physopt_design", errors, "invalid physopt scope_kind")
     _expect(
-        scope_data.get("physopt_mode") == expected_mode,
+        _valid_physopt_option_names(scope_data.get("physopt_option_names")),
         errors,
-        "physopt_mode mismatch",
+        "physopt option names are invalid",
     )
     _expect(
-        scope_data.get("physopt_directive") == expected_directive,
-        errors,
-        "physopt_directive mismatch",
-    )
-    _expect(
-        path_group_source in {"none", "vivado_existing", "generated_candidate"},
+        path_group_source in {"none", "generated_candidate"},
         errors,
         "physopt path_group_source is invalid",
     )
@@ -1630,30 +1563,9 @@ def _validate_physopt_certificate(
             errors,
             "physopt generated path_group_names do not align with target ids",
         )
-        _expect(
-            not vivado_path_groups,
-            errors,
-            "physopt generated candidate scope must not list vivado_path_groups",
-        )
-    elif path_group_source == "vivado_existing":
-        _expect(
-            not target_ids,
-            errors,
-            "physopt vivado path group scope must not list target_candidate_group_ids",
-        )
-        _expect(
-            _valid_vivado_path_group_names(path_group_names),
-            errors,
-            "physopt vivado path_group_names are missing or invalid",
-        )
-        _expect(
-            vivado_path_groups == path_group_names,
-            errors,
-            "physopt vivado_path_groups do not match path_group_names",
-        )
     else:
         _expect(
-            not target_ids and not path_group_names and not vivado_path_groups,
+            not target_ids and not path_group_names,
             errors,
             "physopt global scope must not list path groups",
         )
@@ -1780,6 +1692,26 @@ def _valid_candidate_group_ids(value: list[str]) -> bool:
             continue
         return False
     return True
+
+
+def _valid_physopt_option_names(value: object) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, list):
+        return False
+    names = _string_list(value)
+    return (
+        len(names) == len(value)
+        and len(names) == len(set(names))
+        and all(name in PHYSOPT_OPTION_TO_ARG for name in names)
+    )
+
+
+def _physopt_args_from_names(option_names: list[str]) -> tuple[str, ...]:
+    return tuple(
+        PHYSOPT_OPTION_TO_ARG.get(name, "__invalid_physopt_option__")
+        for name in option_names
+    )
 
 
 def _valid_vivado_path_group_names(

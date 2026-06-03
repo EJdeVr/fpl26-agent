@@ -73,11 +73,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Comma-separated scenario list. Valid values: "
-            "physopt.runtime, physopt.explore, physopt.routing_opt, "
-            "physopt.critical_pin_opt, physopt.hold_fix, "
-            "physopt.aggressive_hold_fix, physopt.clock_opt, "
-            "physopt.restruct_opt, physopt.placement_opt, "
-            "physopt.critical_cell_opt, policy, feature_extraction. "
+            "physopt.design, policy, feature_extraction. "
             "With a manifest, this filters manifest scenario ids."
         ),
     )

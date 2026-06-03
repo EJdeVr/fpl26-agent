@@ -500,31 +500,11 @@ def validate_scenario_actions(
         params = action.get("params", {})
         try:
             action_registry.validate_action_id(action_id)
-            if not _defer_runtime_loop_default_params(
-                scenario_spec=scenario_spec,
-                action_id=action_id,
-                params=params,
-            ):
-                action_registry.validate_params(action_id, params)
+            action_registry.validate_params(action_id, params)
         except ValueError as exc:
             raise ValueError(
                 f"Scenario {scenario_spec.id!r} action {index} failed registry validation: {exc}"
             ) from exc
-
-
-def _defer_runtime_loop_default_params(
-    *,
-    scenario_spec: ScenarioSpec,
-    action_id: str,
-    params: object,
-) -> bool:
-    if scenario_spec.runtime != "loop":
-        return False
-    if action_id not in {ActionId.PHYSOPT_RUNTIME.value, ActionId.PHYSOPT_EXPLORE.value}:
-        return False
-    if not isinstance(params, Mapping):
-        return False
-    return not params
 
 
 def run_one_scenario(

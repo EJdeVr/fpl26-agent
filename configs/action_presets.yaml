@@ -1,66 +1,10 @@
 schema_version: 1
 
 presets:
-  - action_id: physopt.runtime
+  - action_id: physopt.design
     params:
-      physopt_directive: routing_opt
-      physopt_mode: scoped_routing_opt
-    estimated_runtime_sec: 180
-    estimated_risk: low
-
-  - action_id: physopt.explore
-    params:
-      physopt_directive: placement_routing_opt
-      physopt_mode: scoped_placement_routing_opt
-    estimated_runtime_sec: 420
-    estimated_risk: medium
-
-  - action_id: physopt.routing_opt
-    params:
-      physopt_directive: routing_opt
-    estimated_runtime_sec: 180
-    estimated_risk: low
-
-  - action_id: physopt.critical_pin_opt
-    params:
-      physopt_directive: critical_pin_opt
-    estimated_runtime_sec: 240
-    estimated_risk: medium
-
-  - action_id: physopt.hold_fix
-    params:
-      physopt_directive: hold_fix
-    estimated_runtime_sec: 180
-    estimated_risk: low
-
-  - action_id: physopt.aggressive_hold_fix
-    params:
-      physopt_directive: aggressive_hold_fix
-    estimated_runtime_sec: 240
-    estimated_risk: medium
-
-  - action_id: physopt.clock_opt
-    params:
-      physopt_directive: clock_opt
+      physopt_options: []
     estimated_runtime_sec: 300
-    estimated_risk: medium
-
-  - action_id: physopt.restruct_opt
-    params:
-      physopt_directive: restruct_opt
-    estimated_runtime_sec: 300
-    estimated_risk: medium
-
-  - action_id: physopt.placement_opt
-    params:
-      physopt_directive: placement_opt
-    estimated_runtime_sec: 240
-    estimated_risk: medium
-
-  - action_id: physopt.critical_cell_opt
-    params:
-      physopt_directive: critical_cell_opt
-    estimated_runtime_sec: 240
     estimated_risk: medium
 
   - action_id: reroute.hot_branch

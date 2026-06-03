@@ -154,7 +154,7 @@ Benchmark flags agents should know:
 - `--dry-run`: parse scenarios and write artifacts without Vivado/RapidWright.
 - `--runtime loop|compat`: use production loop directly or manifest-compatibility adapter.
 - `--planner scripted|null|current-policy`: choose scripted smoke, no-action, or compatibility label.
-- `--scenarios <ids>`: comma-separated scenario/action IDs such as `physopt.runtime`.
+- `--scenarios <ids>`: comma-separated scenario/action IDs such as `physopt.design`.
 - `--filter <text>` and `--max-dcps N`: select small smoke DCPs.
 - `--max-iterations N`: bound loop iterations.
 - `--benchmarks-root`, `--output-dir`, `--work-dir`: control input discovery and output/work locations.
@@ -167,8 +167,8 @@ Benchmark flags agents should know:
 When Vivado, Java/RapidWright, and benchmark DCPs are available, run light real smokes outside restrictive sandboxes:
 
 ```powershell
-python tools\benchmark\run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter vexriscv_re-place_2025.1 --scenarios physopt.runtime --max-dcps 1 --max-iterations 1
-python tools\benchmark\run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter amd_mini-isp_2025.1 --scenarios physopt.runtime --max-dcps 1 --max-iterations 1
+python tools\benchmark\run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter vexriscv_re-place_2025.1 --scenarios physopt.design --max-dcps 1 --max-iterations 1
+python tools\benchmark\run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter amd_mini-isp_2025.1 --scenarios physopt.design --max-dcps 1 --max-iterations 1
 ```
 
 If real tools or DCPs are unavailable, report that as an environment blocker. Do not claim real-tool proof from dry runs or skipped tests.

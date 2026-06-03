@@ -73,22 +73,22 @@ Dry run does not prove FPGA behavior.
 Use one iteration on small DCPs:
 
 ```powershell
-python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter vexriscv_re-place_2025.1 --scenarios physopt.runtime --max-dcps 1 --max-iterations 1
-python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter amd_mini-isp_2025.1 --scenarios physopt.runtime --max-dcps 1 --max-iterations 1
+python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter vexriscv_re-place_2025.1 --scenarios physopt.design --max-dcps 1 --max-iterations 1
+python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter amd_mini-isp_2025.1 --scenarios physopt.design --max-dcps 1 --max-iterations 1
 ```
 
-The directive-specific physopt scenarios are also valid CLI scenarios, for example:
+Use manifest action params to select explicit physopt options, for example:
 
 ```powershell
-python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planner scripted --filter vexriscv_re-place_2025.1 --scenarios physopt.routing_opt,physopt.hold_fix --max-dcps 1 --max-iterations 1
+python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --filter vexriscv_re-place_2025.1 --scenarios physopt_design_most_critical --max-dcps 1 --max-iterations 1
 ```
 
-For explicit path groups, use a manifest action with either `target_path_group_ids` for generated candidate groups or `vivado_path_groups` for existing Vivado path group names. Omitting both runs the directive globally.
+For explicit generated path groups, use manifest action params with `target_path_group_ids`. Omitting path groups runs globally. Existing Vivado path-group names and raw Tcl are not planner-boundary execution inputs.
 
-Use the manifest `physopt_runtime_most_critical` scenario for controller-boundary proof. It requests feature views from `FeatureProvider`, proposes `physopt.runtime` through `ActionGateway`, validates through `ActionRegistry`, and then executes through the normal runtime loop:
+Use the manifest `physopt_design_most_critical` scenario for controller-boundary proof. It requests feature views from `FeatureProvider`, proposes `physopt.design` through `ActionGateway`, validates through `ActionRegistry`, and then executes through the normal runtime loop:
 
 ```powershell
-python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --filter vexriscv_re-place_2025.1 --scenarios feature_extraction,physopt_runtime_most_critical --max-dcps 1 --compile-worker always
+python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --filter vexriscv_re-place_2025.1 --scenarios feature_extraction,physopt_design_most_critical --max-dcps 1 --compile-worker always
 ```
 
 These runs require Vivado, Java/RapidWright, and local benchmark DCPs. Run them outside restrictive sandboxes so external tools can start.
@@ -118,7 +118,7 @@ Planner-boundary scenarios use `controller: planner_boundary`, `planner: boundar
 
 When a manifest is supplied, `--scenarios` filters manifest scenario IDs. Without a manifest, `--scenarios` keeps the ad hoc CLI scenario behavior.
 
-The light convention is `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1`, one iteration, scripted `physopt.runtime`, the manifest `physopt_runtime_most_critical` boundary scenario, or one directive-specific physopt scenario.
+The light convention is `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1`, one iteration, scripted `physopt.design`, or the manifest `physopt_design_most_critical` boundary scenario.
 
 ## Outputs
 

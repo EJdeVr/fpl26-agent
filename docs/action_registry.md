@@ -48,22 +48,15 @@ By default, planner-visible registry specs are executable-only. Pass `include_me
 
 The runtime loop can execute:
 
-- `physopt.runtime`
-- `physopt.explore`
-- `physopt.routing_opt`
-- `physopt.critical_pin_opt`
-- `physopt.hold_fix`
-- `physopt.aggressive_hold_fix`
-- `physopt.clock_opt`
-- `physopt.restruct_opt`
-- `physopt.placement_opt`
-- `physopt.critical_cell_opt`
+- `physopt.design`
 
-All are Vivado-only physical-optimization actions implemented by `PhysOptAction`. They wrap `PhysoptPortfolioRecipe` rather than duplicating Tcl behavior. `physopt.runtime` and `physopt.explore` are legacy aliases for routing-only and placement+routing physopt.
+`physopt.design` is a Vivado-only physical-optimization action implemented by `PhysOptAction`. It wraps `PhysoptPortfolioRecipe` rather than duplicating Tcl behavior.
 
-Path groups are optional. With no path-group params, the recipe runs global `phys_opt_design <directive>`. Use `target_path_group_ids` for generated candidate group IDs from the current evidence-first `candidate_path_group_snapshot`; use `vivado_path_groups` for existing Vivado path group names. These two fields are mutually exclusive. Planner-supplied Tcl is never execution authority; when present as provenance, it must match the deterministic command for the selected directive and path-group scope.
+`physopt_options` is an optional unique list of Vivado `phys_opt_design` option names. Supported names are `routing_opt`, `critical_pin_opt`, `hold_fix`, `aggressive_hold_fix`, `clock_opt`, `restruct_opt`, `placement_opt`, and `critical_cell_opt`. The list may be empty, which runs plain `phys_opt_design`. Combining options is allowed; the recipe maps names deterministically to Vivado switches in the supplied order.
 
-The external planner boundary is stricter than this internal schema. `planner_boundary.ActionGateway` accepts only registered executable physopt actions plus target modes of `global`, `most_critical_group`, or explicit generated group IDs. It does not expose `vivado_path_groups`, `vivado_tcl`, `physopt_mode`, `physopt_directive`, arbitrary params, or checkpoint paths. Internal/manual paths can still use the registry schema directly when they are already inside trusted runtime code.
+Path groups are optional. With no path-group params, the recipe runs global `phys_opt_design` plus the selected options. Use `target_path_group_ids` for generated candidate group IDs from the current evidence-first `candidate_path_group_snapshot`. Planner-supplied Tcl and arbitrary Vivado path-group names are never execution authority.
+
+The external planner boundary accepts only `physopt.design` plus target modes of `global`, `most_critical_group`, or explicit generated group IDs. `ActionGateway` validates generated group IDs through `FeatureProvider`, validates options against the allowed list, and returns a `PlannedAction` for the normal runtime loop. It does not expose raw Tcl, generated Tcl, arbitrary params, checkpoint paths, or Vivado path-group names.
 
 Other configured presets may exist as metadata-only entries when requested explicitly. They are not exposed to planners by default, and `registry.get_action(action_id)` raises for unsupported metadata-only actions.
 

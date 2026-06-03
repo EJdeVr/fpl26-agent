@@ -625,71 +625,6 @@ class VivadoSession:
         )
         return parse_thread_budget_output(result.stdout)
 
-    def run_physopt_preset(
-        self,
-        *,
-        preset_name: str,
-        physopt_mode: str,
-        path_group: str,
-        timeout_sec: int | float,
-    ) -> TclRunResult:
-        script = "\n".join(
-            [
-                f"source {tcl_word(self.project_root / 'tcl' / 'physopt_presets.tcl')}",
-                (
-                    "fpl26_physopt_preset "
-                    f"{tcl_word(preset_name)} "
-                    f"{tcl_word(physopt_mode)} "
-                    f"{tcl_word(path_group)}"
-                ),
-            ]
-        )
-        result = self.run_tcl(
-            script,
-            timeout_sec=timeout_sec,
-            operation="physopt_preset",
-        )
-        output_lines = result.stdout.splitlines()
-        error_line = next(
-            (line for line in output_lines if line.startswith("FPL26_PHYSOPT_PRESET_ERROR")),
-            None,
-        )
-        if error_line is not None:
-            raise VivadoSessionError(f"Vivado physopt preset failed: {error_line}")
-        success = any(
-            line.startswith("FPL26_PHYSOPT_PRESET schema_version=1 status=ok ")
-            for line in output_lines
-        )
-        if not success:
-            raise VivadoSessionError("Vivado physopt preset did not emit a success record")
-        return result
-
-    def run_candidate_group_physopt(
-        self,
-        *,
-        preset_name: str,
-        physopt_mode: str,
-        target_candidate_group_ids: Sequence[str],
-        group_path_commands: Sequence[str],
-        cleanup_group_path_commands: Sequence[str],
-        report_dir: str | Path,
-        timeout_sec: int | float,
-    ) -> CandidateGroupPhysOptRun:
-        physopt_options = _legacy_candidate_physopt_options(physopt_mode)
-        group_ids = tuple(str(group_id) for group_id in target_candidate_group_ids)
-        return self.run_physopt_design(
-            preset_name=preset_name,
-            physopt_directive=physopt_mode,
-            physopt_mode=physopt_mode,
-            physopt_options=physopt_options,
-            path_group_names=group_ids,
-            target_candidate_group_ids=group_ids,
-            group_path_commands=group_path_commands,
-            cleanup_group_path_commands=cleanup_group_path_commands,
-            report_dir=report_dir,
-            timeout_sec=timeout_sec,
-        )
-
     def run_physopt_design(
         self,
         *,
@@ -1261,17 +1196,7 @@ def _candidate_physopt_command(
     return " ".join(parts)
 
 
-def _legacy_candidate_physopt_options(physopt_mode: str) -> tuple[str, ...]:
-    if physopt_mode == "scoped_routing_opt":
-        return ("-routing_opt",)
-    if physopt_mode == "scoped_placement_routing_opt":
-        return ("-placement_opt", "-routing_opt")
-    raise ValueError(f"Unsupported physopt_mode: {physopt_mode!r}")
-
-
 def _validate_physopt_options(options: Sequence[str]) -> None:
-    if not options:
-        raise ValueError("physopt_options must not be empty")
     for option in options:
         if not isinstance(option, str) or not option.startswith("-"):
             raise ValueError(f"Invalid physopt option: {option!r}")

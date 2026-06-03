@@ -70,7 +70,7 @@ def build_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--action-id",
-        default=ActionId.PHYSOPT_RUNTIME.value,
+        default=ActionId.PHYSOPT_DESIGN.value,
         help="Registered action ID used by --planner scripted.",
     )
     return parser
