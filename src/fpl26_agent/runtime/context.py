@@ -176,6 +176,7 @@ class RunContext:
         input_dcp: str | Path,
         official_output: str | Path,
         max_iterations: int,
+        max_seconds: float | None = None,
         resource_plan: ResourcePlan | None = None,
         vivado_session: Any | None = None,
         rw_worker: Any | None = None,
@@ -202,6 +203,11 @@ class RunContext:
             scratch_root=paths.scratch_root,
             scratch_prefix=config.paths.scratch_prefix,
         )
+        budget_seconds = (
+            max_seconds
+            if max_seconds is not None
+            else config.runtime.run_wall_time_limit_sec
+        )
         return cls(
             identity=identity,
             config=config,
@@ -210,7 +216,10 @@ class RunContext:
             paths=paths,
             contest_clock=config.contest_clock,
             checkpoint_manager=checkpoint_manager,
-            budget=RunBudget.start(max_iterations=max_iterations),
+            budget=RunBudget.start(
+                max_iterations=max_iterations,
+                max_seconds=budget_seconds,
+            ),
             vivado_session=vivado_session,
             rw_worker=rw_worker,
             action_registry=action_registry,

@@ -27,20 +27,23 @@ If no planner is supplied, the loop uses `NullPlanner`.
 2. Enter persistent Vivado and RapidWright sessions.
 3. Load the initial working best through `ToolStateTracker.load_initial_best(...)`.
 4. Measure the loaded best through `MeasurementProvider`.
-5. Build a `PlanningRequest` from provider-backed compact planning context, the compatibility feature snapshot, current metrics, action specs, previous attempts, and remaining budget.
-6. Ask the planner for a `PlannerDecision`.
-7. Stop cleanly if the planner returns `stop`.
-8. Validate the selected `action_id` and params through `ActionRegistry`.
-9. Fetch the executable action object with `registry.get_action(...)`.
-10. Call `action.prepare(...)`.
-11. Assert tool-state readiness using the action tool contract.
-12. Call `action.execute(...)` with an `ActionExecutionRequest`.
-13. If no mutation occurred, restore dirty tool state and record a rejected candidate.
-14. If mutation occurred, record the saved candidate, write recipe provenance, and run the promotion gate.
-15. On rejection, the promotion gate and tool-state lifecycle restore clean best.
-16. On promotion or accepted-neutral outcome, the official output is updated and engines are synchronized.
-17. Remeasure only after an accepted checkpoint. Rejected and no-design-change attempts append compact previous-attempt history on the current provider without invalidating current-design feature caches.
-18. Return `RuntimeRunResult`.
+5. Stop with `wall_time_budget_exhausted` before planning if the run wall-clock budget is already spent.
+6. Build a `PlanningRequest` from provider-backed compact planning context, the compatibility feature snapshot, current metrics, action specs, compact prompt-level previous attempts, remaining budget, and runtime stop-policy metadata.
+7. Ask the planner for a `PlannerDecision`.
+8. Stop cleanly if the planner returns `stop`.
+9. Stop with `wall_time_budget_exhausted` if time expires after planning but before action execution.
+10. Validate the selected `action_id` and params through `ActionRegistry`.
+11. Fetch the executable action object with `registry.get_action(...)`.
+12. Call `action.prepare(...)`.
+13. Assert tool-state readiness using the action tool contract.
+14. Call `action.execute(...)` with an `ActionExecutionRequest`.
+15. If no mutation occurred, restore dirty tool state and record a rejected candidate.
+16. If mutation occurred, record the saved candidate, write recipe provenance, and run the promotion gate.
+17. On rejection, the promotion gate and tool-state lifecycle restore clean best.
+18. On promotion or accepted-neutral outcome, the official output is updated and engines are synchronized.
+19. Remeasure only after an accepted checkpoint. Rejected and no-design-change attempts append compact prompt-level previous-attempt history for the next planner request without invalidating current-design feature caches.
+20. Stop after candidate handling with `wall_time_budget_exhausted` when time is spent, or `no_promotion_attempt_limit` when too many executed candidates have failed to promote contest-clock Fmax.
+21. Return `RuntimeRunResult`.
 
 ## Measurement
 
@@ -52,9 +55,29 @@ The provider calls the production evidence extractor in `fpl26_agent.features.ex
 
 The evidence extractor uses Vivado for timing export, failing-seed path evidence, generated path-group Tcl resolution, hold evidence, blocker checks, and congestion reporting. It uses RapidWright for bounded physical/routing enrichment on the same checkpoint identity. Cross-group context and derived evidence flags are computed from that extracted evidence. Runtime measurement no longer uses the old flat RapidWright `get_feature_snapshot` response as its feature source of truth.
 
-Measurement is deliberately independent of planners, actions, recipes, benchmarks, and controller compatibility. The extractor builds clean current-design evidence. Compact `previous_attempts` records use stable `target_candidate_group_ids`, but they are kept as planner history rather than injected into the extracted global design context.
+Measurement is deliberately independent of planners, actions, recipes, benchmarks, and controller compatibility. The extractor builds clean current-design evidence. Compact prompt-level `previous_attempts` records are built from existing candidate/action/provenance data and kept as planner history rather than injected into the extracted global design context.
 
-Previous-attempt records are not part of the feature stage cache key. After a rejected or no-design-change attempt returns to the same lifecycle-derived clean best, the runtime appends the previous-attempt record to the active provider and reuses cached design facts. Promotions and accepted-neutral candidates advance lifecycle generation/checkpoint identity, so provider-backed measurement naturally misses the old cache entry and recomputes for the new design.
+Previous-attempt records are not part of the feature stage cache key. After a rejected or no-design-change attempt returns to the same lifecycle-derived clean best, the runtime preserves a legacy feature-overlay record for provider/global-context compatibility when the promotion gate produced one, and separately appends a compact prompt-history record for the next `PlanningRequest.previous_attempts`. Promotions and accepted-neutral candidates advance lifecycle generation/checkpoint identity, so provider-backed measurement naturally misses the old cache entry and recomputes for the new design.
+
+## Runtime Stop Policies
+
+`config.runtime.run_wall_time_limit_sec` is passed into `RunBudget` for all planner modes unless a caller explicitly supplies a run-level `max_seconds` override. The timer starts when `RunContext.from_config(...)` creates the budget, before initial measurement. The loop checks this budget before each planner call, after an action has been chosen but before execution starts, and after each executed candidate attempt.
+
+`config.runtime.no_promotion_attempt_limit` counts executed candidate attempts since the last promoted contest-clock Fmax improvement. Rejected candidates, no-design-change/action-failure candidates, and accepted-neutral candidates increment the counter. A candidate with `promoted=True` and outcome `PROMOTED` resets it. Planner `stop`/`invalid` decisions and LLM feature-only rounds do not count because no candidate attempt has executed.
+
+Before each planner call, the runtime merges a compact warning block into `PlanningRequest.planning_context`:
+
+```json
+{
+  "runtime_stop_policy": {
+    "attempts_since_last_promotion": 4,
+    "no_promotion_attempt_limit": 5,
+    "is_last_no_promotion_attempt": true
+  }
+}
+```
+
+This metadata is informational for planners. The runtime remains the authority for stopping.
 
 ## Diagnostics Policy
 
@@ -75,7 +98,7 @@ Feature extraction still assembles the full evidence snapshot and artifact bundl
 
 `features.llm_matrix.build_llm_feature_matrix(...)` builds the compact `final_feature_matrix.json` projection from the evidence snapshot by composing the current feature views. The runtime loop does not treat the view modules as execution authorities and they do not run Vivado, RapidWright, or feature extraction.
 
-The default planner request now includes a compact provider-backed `planning_context` with global features, group index, most-critical group features, overlap summary, and previous-attempt history when available. `get_global_features()` itself stays clean and contains current-design implementation state, clocking, timing, and lazy RapidWright design-size/utilization data. It also carries a small `snapshot_summary` and keeps the legacy `feature_snapshot` dictionary for existing scripted planner compatibility. Default planning context does not expose raw generated Tcl; runtime-scope Tcl remains requestable only through the runtime-scope feature view.
+The default planner request now includes a compact provider-backed `planning_context` with global features, group index, most-critical group features, and overlap summary when available. Compact previous-attempt history is carried on `PlanningRequest.previous_attempts`. `get_global_features()` itself stays clean and contains current-design implementation state, clocking, timing, and lazy RapidWright design-size/utilization data. It also carries a small `snapshot_summary` and keeps the legacy `feature_snapshot` dictionary for existing scripted planner compatibility. Default planning context does not expose raw generated Tcl; runtime-scope Tcl remains requestable only through the runtime-scope feature view.
 
 ## Candidate Authority
 

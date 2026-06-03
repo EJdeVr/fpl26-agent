@@ -19,6 +19,7 @@ from fpl26_agent.features.vivado_timing import SeedPoolQueryStrategyState
 from fpl26_agent.features.views.planning_view import FeatureViewRequest
 from fpl26_agent.history.candidate_store import CandidateStore
 from fpl26_agent.history.regression_log import RegressionLog
+from fpl26_agent.planning.attempt_summary import build_prompt_attempt_summary
 from fpl26_agent.planning import NullPlanner, PlannerDecision, PlanningRequest
 from fpl26_agent.runtime.context import RunContext
 from fpl26_agent.runtime.measurement import CurrentMeasurement, measure_current_best
@@ -51,6 +52,8 @@ MEASURE_ONLY = "measure_only"
 PLANNER_NO_ACTION = "planner_no_action"
 ACTION_VALIDATION_FAILED = "action_validation_failed"
 UNSUPPORTED_RUNTIME_ACTION = "unsupported_runtime_action"
+WALL_TIME_BUDGET_EXHAUSTED = "wall_time_budget_exhausted"
+NO_PROMOTION_ATTEMPT_LIMIT = "no_promotion_attempt_limit"
 
 MeasureCurrentBestFn = Callable[..., CurrentMeasurement]
 PromotionGateFn = Callable[..., PromotionGateResult]
@@ -62,6 +65,12 @@ RegressionLogFactory = Callable[..., RegressionLog]
 class _MeasuredContext:
     measurement: CurrentMeasurement
     feature_provider: Any | None = None
+
+
+@dataclass(frozen=True)
+class _ExecutedActionAttempt:
+    result: CandidateResult
+    prompt_attempt_record: Mapping[str, Any] | None = None
 
 
 def run_optimizer_loop(
@@ -97,8 +106,11 @@ def run_optimizer_loop(
     tool_state_snapshots: list[Mapping[str, Any]] = []
     recipe_provenance_paths: list[Path] = []
     equivalence_artifact_paths: list[Path] = []
-    previous_attempt_records: list[Mapping[str, Any]] = []
+    feature_attempt_overlay_records: list[Mapping[str, Any]] = []
+    prompt_attempt_records: list[Mapping[str, Any]] = []
     official_fingerprint_cache = OfficialLogicalFingerprintCache()
+    attempts_since_last_promotion = 0
+    no_promotion_attempt_limit = context.config.runtime.no_promotion_attempt_limit
     stop_reason = ITERATION_BOUND
     status = "completed"
     current_measurement: CurrentMeasurement | None = None
@@ -128,7 +140,7 @@ def run_optimizer_loop(
                 tool_state=tool_state,
                 feature_cache=feature_cache,
                 seed_pool_strategy_state=seed_pool_strategy_state,
-                previous_attempts=tuple(previous_attempt_records),
+                previous_attempts=tuple(feature_attempt_overlay_records),
             )
             current_measurement = measured.measurement
             current_feature_provider = measured.feature_provider
@@ -149,13 +161,27 @@ def run_optimizer_loop(
             if context.budget.max_iterations == 0:
                 stop_reason = MEASURE_ONLY
             for iteration in range(1, context.budget.max_iterations + 1):
+                if _wall_time_budget_exhausted(context):
+                    stop_reason = WALL_TIME_BUDGET_EXHAUSTED
+                    iterations.append(
+                        RuntimeIteration(
+                            iteration_index=iteration,
+                            measurement_before=current_measurement,
+                            stop_reason=stop_reason,
+                        )
+                    )
+                    break
                 request = _planning_request(
                     context=context,
                     registry=registry,
                     iteration=iteration,
                     measurement=current_measurement,
                     feature_provider=current_feature_provider,
-                    previous_attempts=tuple(previous_attempt_records),
+                    previous_attempts=tuple(prompt_attempt_records),
+                    runtime_stop_policy=_runtime_stop_policy(
+                        attempts_since_last_promotion=attempts_since_last_promotion,
+                        no_promotion_attempt_limit=no_promotion_attempt_limit,
+                    ),
                 )
                 decision = planner.choose(request)
                 planner_records.append(_planner_record(iteration, decision))
@@ -187,6 +213,18 @@ def run_optimizer_loop(
                     break
 
                 action = decision.action
+                if _wall_time_budget_exhausted(context):
+                    stop_reason = WALL_TIME_BUDGET_EXHAUSTED
+                    iterations.append(
+                        RuntimeIteration(
+                            iteration_index=iteration,
+                            action_id=action.action_id,
+                            measurement_before=current_measurement,
+                            planned_action=decision.to_json_dict(),
+                            stop_reason=stop_reason,
+                        )
+                    )
+                    break
                 prepared_action, executable_action, validation_error = _prepare_runtime_action(
                     registry,
                     action,
@@ -234,7 +272,7 @@ def run_optimizer_loop(
                 tool_state_snapshots.append(
                     _tool_state_record("before_action", tool_state, iteration=iteration)
                 )
-                result = _execute_action_attempt(
+                executed_attempt = _execute_action_attempt(
                     context=context,
                     active_vivado=active_vivado,
                     active_rw=active_rw,
@@ -252,25 +290,30 @@ def run_optimizer_loop(
                     recipe_provenance_paths=recipe_provenance_paths,
                     planner_records=planner_records,
                 )
+                result = executed_attempt.result
                 candidate_records.append(result.to_dict())
                 if result.previous_attempt_record is not None:
-                    previous_attempt_records.append(result.previous_attempt_record)
+                    feature_attempt_overlay_records.append(result.previous_attempt_record)
                     _record_attempt_overlay(
                         current_feature_provider,
                         result.previous_attempt_record,
                     )
+                if executed_attempt.prompt_attempt_record is not None:
+                    prompt_attempt_records.append(executed_attempt.prompt_attempt_record)
                 action_attempts.append(_attempt_from_candidate(result))
-                iterations.append(
-                    RuntimeIteration(
-                        iteration_index=iteration,
-                        action_id=action.action_id,
-                        outcome=result.outcome.value,
-                        promoted=result.promoted,
-                        rejection_reason=result.rejection_reason,
-                        measurement_before=current_measurement,
-                        planned_action=decision.to_json_dict(),
-                        candidate_result=result.to_dict(),
-                    )
+                iteration_record = RuntimeIteration(
+                    iteration_index=iteration,
+                    action_id=action.action_id,
+                    outcome=result.outcome.value,
+                    promoted=result.promoted,
+                    rejection_reason=result.rejection_reason,
+                    measurement_before=current_measurement,
+                    planned_action=decision.to_json_dict(),
+                    candidate_result=result.to_dict(),
+                )
+                attempts_since_last_promotion = _next_no_promotion_attempt_count(
+                    attempts_since_last_promotion,
+                    result,
                 )
                 tool_state_snapshots.append(
                     _tool_state_record("after_action", tool_state, iteration=iteration)
@@ -292,7 +335,7 @@ def run_optimizer_loop(
                         tool_state=tool_state,
                         feature_cache=feature_cache,
                         seed_pool_strategy_state=seed_pool_strategy_state,
-                        previous_attempts=tuple(previous_attempt_records),
+                        previous_attempts=tuple(feature_attempt_overlay_records),
                     )
                     current_measurement = measured.measurement
                     current_feature_provider = measured.feature_provider
@@ -304,6 +347,30 @@ def run_optimizer_loop(
                             iteration=iteration,
                         )
                     )
+                iteration_stop_reason = None
+                if _wall_time_budget_exhausted(context):
+                    iteration_stop_reason = WALL_TIME_BUDGET_EXHAUSTED
+                elif _no_promotion_limit_reached(
+                    attempts_since_last_promotion,
+                    no_promotion_attempt_limit,
+                ):
+                    iteration_stop_reason = NO_PROMOTION_ATTEMPT_LIMIT
+                if iteration_stop_reason is not None:
+                    stop_reason = iteration_stop_reason
+                    iteration_record = RuntimeIteration(
+                        iteration_index=iteration,
+                        action_id=action.action_id,
+                        outcome=result.outcome.value,
+                        promoted=result.promoted,
+                        rejection_reason=result.rejection_reason,
+                        measurement_before=iteration_record.measurement_before,
+                        planned_action=iteration_record.planned_action,
+                        candidate_result=iteration_record.candidate_result,
+                        stop_reason=stop_reason,
+                    )
+                iterations.append(iteration_record)
+                if iteration_stop_reason is not None:
+                    break
             else:
                 if context.budget.max_iterations > 0:
                     stop_reason = ITERATION_BOUND
@@ -397,7 +464,7 @@ def _execute_action_attempt(
     official_fingerprint_cache: OfficialLogicalFingerprintCache,
     recipe_provenance_paths: list[Path],
     planner_records: list[Mapping[str, Any]],
-) -> CandidateResult:
+) -> _ExecutedActionAttempt:
     scratch_path = context.checkpoint_manager.scratch_path(iteration).resolve()
     scratch_path.parent.mkdir(parents=True, exist_ok=True)
     source_checkpoint_identity = tool_state.lifecycle.feature_checkpoint_identity()
@@ -406,6 +473,7 @@ def _execute_action_attempt(
         contract=runtime_contract,
         reason=prepared_action.action_id,
     )
+    action_started = time.perf_counter()
     execution = executable_action.execute(
         ActionExecutionRequest(
             context=context,
@@ -424,6 +492,7 @@ def _execute_action_attempt(
             ),
         )
     )
+    recipe_runtime_sec = time.perf_counter() - action_started
     planner_records.append(_action_execution_record(iteration, execution))
     equivalence_mode = _action_equivalence_mode(prepared_action)
     if not execution.mutated:
@@ -449,7 +518,17 @@ def _execute_action_attempt(
         )
         store.write_candidate(result)
         regression_log.append_candidate(result)
-        return result
+        return _ExecutedActionAttempt(
+            result=result,
+            prompt_attempt_record=_prompt_attempt_record(
+                result=result,
+                provenance=execution.provenance,
+                rationale=prepared_action.rationale,
+                recipe_runtime_sec=recipe_runtime_sec,
+                planner_records=planner_records,
+                iteration=iteration,
+            ),
+        )
 
     tool_state.record_saved_candidate(
         candidate_id=candidate_id,
@@ -486,7 +565,18 @@ def _execute_action_attempt(
         official_fingerprint_cache=official_fingerprint_cache,
         checkpoint_lifecycle=tool_state.lifecycle,
     )
-    return gate_result.candidate_result
+    result = gate_result.candidate_result
+    return _ExecutedActionAttempt(
+        result=result,
+        prompt_attempt_record=_prompt_attempt_record(
+            result=result,
+            provenance=execution.provenance,
+            rationale=prepared_action.rationale,
+            recipe_runtime_sec=recipe_runtime_sec,
+            planner_records=planner_records,
+            iteration=iteration,
+        ),
+    )
 
 
 def _measure(
@@ -571,8 +661,12 @@ def _planning_request(
     measurement: CurrentMeasurement,
     feature_provider: Any | None,
     previous_attempts: tuple[Mapping[str, Any], ...],
+    runtime_stop_policy: Mapping[str, Any] | None = None,
 ) -> PlanningRequest:
-    planning_context = _planning_context(feature_provider)
+    planning_context = _with_runtime_stop_policy(
+        _planning_context(feature_provider),
+        runtime_stop_policy,
+    )
     return PlanningRequest(
         iteration_index=iteration,
         benchmark_id=context.identity.benchmark_id,
@@ -604,6 +698,56 @@ def _planning_context(feature_provider: Any | None) -> Mapping[str, Any] | None:
     if isinstance(context, Mapping):
         return dict(context)
     raise TypeError("feature provider planning context must be mapping-like")
+
+
+def _with_runtime_stop_policy(
+    planning_context: Mapping[str, Any] | None,
+    runtime_stop_policy: Mapping[str, Any] | None,
+) -> Mapping[str, Any] | None:
+    if runtime_stop_policy is None:
+        return planning_context
+    merged = dict(planning_context or {})
+    merged["runtime_stop_policy"] = dict(runtime_stop_policy)
+    return merged
+
+
+def _runtime_stop_policy(
+    *,
+    attempts_since_last_promotion: int,
+    no_promotion_attempt_limit: int,
+) -> Mapping[str, Any]:
+    return {
+        "attempts_since_last_promotion": attempts_since_last_promotion,
+        "no_promotion_attempt_limit": no_promotion_attempt_limit,
+        "is_last_no_promotion_attempt": (
+            no_promotion_attempt_limit > 0
+            and attempts_since_last_promotion == no_promotion_attempt_limit - 1
+        ),
+    }
+
+
+def _wall_time_budget_exhausted(context: RunContext) -> bool:
+    remaining = context.budget.remaining_seconds()
+    return remaining is not None and remaining <= 0.0
+
+
+def _next_no_promotion_attempt_count(
+    attempts_since_last_promotion: int,
+    result: CandidateResult,
+) -> int:
+    if result.promoted and result.outcome == CandidateOutcome.PROMOTED:
+        return 0
+    return attempts_since_last_promotion + 1
+
+
+def _no_promotion_limit_reached(
+    attempts_since_last_promotion: int,
+    no_promotion_attempt_limit: int,
+) -> bool:
+    return (
+        no_promotion_attempt_limit > 0
+        and attempts_since_last_promotion >= no_promotion_attempt_limit
+    )
 
 
 def _snapshot_summary(planning_context: Mapping[str, Any] | None) -> Mapping[str, Any] | None:
@@ -728,6 +872,42 @@ def _failed_candidate_result(
         equivalence_outcome=EquivalenceOutcome.NOT_RUN,
         equivalence_artifact_path=None,
     )
+
+
+def _prompt_attempt_record(
+    *,
+    result: CandidateResult,
+    provenance: Any | None,
+    rationale: str | None,
+    recipe_runtime_sec: float | None,
+    planner_records: list[Mapping[str, Any]],
+    iteration: int,
+) -> Mapping[str, Any] | None:
+    try:
+        provenance_payload = (
+            provenance.to_dict()
+            if hasattr(provenance, "to_dict")
+            else provenance
+            if isinstance(provenance, Mapping)
+            else None
+        )
+        return build_prompt_attempt_summary(
+            candidate=result.to_dict(),
+            provenance=provenance_payload,
+            rationale=rationale,
+            recipe_runtime_sec=recipe_runtime_sec,
+        )
+    except Exception as exc:
+        planner_records.append(
+            {
+                "trace_type": "prompt_attempt_summary_error",
+                "runtime": "loop",
+                "iteration": iteration,
+                "candidate_id": result.candidate_id,
+                "error": f"{exc.__class__.__name__}: {exc}",
+            }
+        )
+        return None
 
 
 def _action_equivalence_mode(prepared: PreparedAction) -> EquivalenceMode:

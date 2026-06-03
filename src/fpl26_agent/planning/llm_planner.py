@@ -1,0 +1,526 @@
+from __future__ import annotations
+
+import hashlib
+from collections.abc import Callable, Mapping, Sequence
+from dataclasses import dataclass, field
+from typing import Any
+
+from fpl26_agent.llm.clients import LlmBackend, LlmRequest, LlmResponse
+from fpl26_agent.llm.prompt_builder import (
+    LLM_PROMPT_SCHEMA_VERSION,
+    LlmPromptContext,
+    available_group_ids_from_group_index,
+    render_llm_prompt,
+)
+from fpl26_agent.llm.schemas import (
+    ChoosePhysoptDirectiveIntent,
+    ChoosePhysoptIntent,
+    LlmIntent,
+    LlmIntentDecodeError,
+    RequestMoreFeaturesIntent,
+    StopIntent,
+    decode_llm_intent,
+)
+from fpl26_agent.planner_boundary.action_gateway import ActionGateway
+from fpl26_agent.planner_boundary.dispatcher import PlannerBoundaryDispatcher
+from fpl26_agent.planner_boundary.feature_gateway import FeatureGateway
+from fpl26_agent.planner_boundary.requests import (
+    BoundaryPhysoptDirectiveRequest,
+    BoundaryPhysoptRequest,
+    GetGlobalFeatures,
+    GetMostCriticalGroupFeatures,
+    GetOverlapSummaryWithGroupContext,
+    GetPathGroupFeatures,
+    GetRoutePressureFeatures,
+    ListPathGroups,
+    PhysoptTarget,
+    PlannerBoundaryRequest,
+    request_kind,
+)
+from fpl26_agent.planner_boundary.responses import PlannerBoundaryResponse
+from fpl26_agent.planning.attempt_summary import summarize_previous_attempts
+from fpl26_agent.planning.base import ActionPlanner, PlannerDecision, PlanningRequest
+
+
+TraceSink = Callable[[Mapping[str, Any]], None]
+
+
+@dataclass
+class LlmPlanner(ActionPlanner):
+    backend: LlmBackend
+    action_registry: Any
+    llm_config: Any
+    trace_sink: TraceSink | None = None
+
+    def choose(self, request: PlanningRequest) -> PlannerDecision:
+        trace = _TraceBuilder(backend=_backend_name(self.backend))
+        if request.feature_provider is None:
+            return self._invalid("llm planner requires FeatureProvider", trace)
+
+        dispatcher = PlannerBoundaryDispatcher(
+            FeatureGateway(request.feature_provider),
+            ActionGateway(request.feature_provider, self.action_registry),
+        )
+
+        initial = self._initial_features(dispatcher, trace)
+        if initial.failure_reason is not None:
+            return self._invalid(initial.failure_reason, trace)
+
+        extra_feature_responses: tuple[Mapping[str, Any], ...] = ()
+        feature_request_rounds = 0
+        intent: LlmIntent | None = None
+
+        while True:
+            prompt_context = self._prompt_context(
+                request=request,
+                initial=initial,
+                extra_feature_responses=extra_feature_responses,
+                feature_request_round_index=feature_request_rounds,
+            )
+            prompt = render_llm_prompt(prompt_context)
+            response = self._call_backend(prompt, trace)
+            if response.failure_reason:
+                return self._invalid(response.failure_reason, trace)
+            try:
+                intent = decode_llm_intent(response.raw_text, debug=_llm_debug(self.llm_config))
+            except LlmIntentDecodeError as exc:
+                return self._invalid(f"llm intent decode failed: {exc}", trace)
+            trace.set_decoded_intent(intent)
+
+            if not isinstance(intent, RequestMoreFeaturesIntent):
+                break
+            max_rounds = _feature_request_round_limit(self.llm_config)
+            if feature_request_rounds >= max_rounds:
+                trace.feature_request_rounds = feature_request_rounds
+                return self._invalid(
+                    f"feature request round limit exceeded: {max_rounds}",
+                    trace,
+                )
+            feature_request_rounds += 1
+            trace.feature_request_rounds = feature_request_rounds
+            extra = self._dispatch_extra_features(dispatcher, intent, trace)
+            if extra.failure_reason is not None:
+                return self._invalid(extra.failure_reason, trace)
+            extra_feature_responses = extra_feature_responses + extra.records
+
+        if intent is None:
+            return self._invalid("llm planner produced no intent", trace)
+        trace.feature_request_rounds = feature_request_rounds
+        return self._decision_from_final_intent(dispatcher, intent, trace)
+
+    def _initial_features(
+        self,
+        dispatcher: PlannerBoundaryDispatcher,
+        trace: _TraceBuilder,
+    ) -> "_InitialFeatures":
+        global_response = _dispatch_required(dispatcher, GetGlobalFeatures(), trace)
+        if global_response.failure_reason is not None:
+            return _InitialFeatures(failure_reason=global_response.failure_reason)
+
+        group_response = _dispatch_required(dispatcher, ListPathGroups(), trace)
+        if group_response.failure_reason is not None:
+            return _InitialFeatures(failure_reason=group_response.failure_reason)
+
+        most_critical_response = _dispatch_required(
+            dispatcher,
+            GetMostCriticalGroupFeatures(),
+            trace,
+        )
+        if most_critical_response.failure_reason is not None:
+            return _InitialFeatures(failure_reason=most_critical_response.failure_reason)
+
+        overlap_response = _dispatch_required(
+            dispatcher,
+            GetOverlapSummaryWithGroupContext(),
+            trace,
+        )
+        if overlap_response.failure_reason is not None:
+            return _InitialFeatures(failure_reason=overlap_response.failure_reason)
+
+        group_index = group_response.response.payload or {}
+        most_critical_group = most_critical_response.response.payload
+        most_critical_group_id = _most_critical_group_id(most_critical_group)
+        route_pressure_payload: Mapping[str, Any] | None = None
+        if most_critical_group_id is not None:
+            route_response = _dispatch_required(
+                dispatcher,
+                GetRoutePressureFeatures(
+                    group_id=most_critical_group_id,
+                    expansion_tiles=3,
+                    window_size_tiles=None,
+                    max_regions=None,
+                ),
+                trace,
+            )
+            if route_response.failure_reason is not None:
+                return _InitialFeatures(failure_reason=route_response.failure_reason)
+            route_pressure_payload = route_response.response.payload
+
+        return _InitialFeatures(
+            global_features=global_response.response.payload,
+            group_index=group_index,
+            most_critical_group_features=most_critical_group,
+            most_critical_route_pressure=route_pressure_payload,
+            overlap_summary_with_group_context=overlap_response.response.payload,
+            available_group_ids=available_group_ids_from_group_index(group_index),
+        )
+
+    def _prompt_context(
+        self,
+        *,
+        request: PlanningRequest,
+        initial: "_InitialFeatures",
+        extra_feature_responses: tuple[Mapping[str, Any], ...],
+        feature_request_round_index: int,
+    ) -> LlmPromptContext:
+        planning_context = request.planning_context if isinstance(request.planning_context, Mapping) else {}
+        runtime_stop_policy = _runtime_stop_policy(planning_context)
+        return LlmPromptContext(
+            iteration_index=request.iteration_index,
+            remaining_seconds=request.remaining_seconds,
+            is_last_no_promotion_attempt=bool(
+                runtime_stop_policy.get(
+                    "is_last_no_promotion_attempt",
+                    planning_context.get("is_last_no_promotion_attempt", False),
+                )
+            ),
+            no_promotion_attempt_limit=_optional_int(
+                runtime_stop_policy.get(
+                    "no_promotion_attempt_limit",
+                    planning_context.get("no_promotion_attempt_limit"),
+                )
+            ),
+            attempts_since_last_promotion=_optional_int(
+                runtime_stop_policy.get(
+                    "attempts_since_last_promotion",
+                    planning_context.get("attempts_since_last_promotion"),
+                )
+            ),
+            global_features=initial.global_features,
+            available_group_ids=initial.available_group_ids,
+            most_critical_group_features=initial.most_critical_group_features,
+            most_critical_route_pressure=initial.most_critical_route_pressure,
+            overlap_summary_with_group_context=initial.overlap_summary_with_group_context,
+            previous_attempts=summarize_previous_attempts(request.previous_attempts),
+            extra_feature_responses=extra_feature_responses,
+            feature_request_round_index=feature_request_round_index,
+            debug=_llm_debug(self.llm_config),
+        )
+
+    def _call_backend(self, prompt: str, trace: "_TraceBuilder") -> LlmResponse:
+        request = LlmRequest(
+            prompt=prompt,
+            timeout_sec=_prompt_timeout_sec(self.llm_config),
+            debug=_llm_debug(self.llm_config),
+            reasoning_effort=_reasoning_effort(self.llm_config),
+        )
+        trace.add_prompt(prompt)
+        response = self.backend.complete(request)
+        trace.add_response(response)
+        return response
+
+    def _dispatch_extra_features(
+        self,
+        dispatcher: PlannerBoundaryDispatcher,
+        intent: RequestMoreFeaturesIntent,
+        trace: "_TraceBuilder",
+    ) -> "_ExtraFeatureResult":
+        records: list[Mapping[str, Any]] = []
+        for group_id in intent.group_ids:
+            record: dict[str, Any] = {"group_id": group_id}
+            if intent.include_group_features:
+                group_response = _dispatch_required(
+                    dispatcher,
+                    GetPathGroupFeatures(group_id=group_id),
+                    trace,
+                )
+                if group_response.failure_reason is not None:
+                    return _ExtraFeatureResult(failure_reason=group_response.failure_reason)
+                record["group_features"] = group_response.response.payload
+            if intent.include_route_pressure:
+                route_response = _dispatch_required(
+                    dispatcher,
+                    GetRoutePressureFeatures(
+                        group_id=group_id,
+                        expansion_tiles=3,
+                        window_size_tiles=None,
+                        max_regions=None,
+                    ),
+                    trace,
+                )
+                if route_response.failure_reason is not None:
+                    return _ExtraFeatureResult(failure_reason=route_response.failure_reason)
+                record["route_pressure"] = route_response.response.payload
+            records.append(record)
+        return _ExtraFeatureResult(records=tuple(records))
+
+    def _decision_from_final_intent(
+        self,
+        dispatcher: PlannerBoundaryDispatcher,
+        intent: LlmIntent,
+        trace: "_TraceBuilder",
+    ) -> PlannerDecision:
+        if isinstance(intent, StopIntent):
+            decision = PlannerDecision.stop(intent.reason, raw_response=trace.payload())
+            self._emit_trace(decision.raw_response)
+            return decision
+        if isinstance(intent, ChoosePhysoptIntent):
+            action_request = BoundaryPhysoptRequest(
+                target=PhysoptTarget(
+                    mode=intent.target_mode,
+                    group_ids=intent.group_ids,
+                ),
+                options=intent.options,
+                temporary_setup_wns_target_ns=intent.temporary_setup_wns_target_ns,
+                rationale=intent.rationale,
+            )
+            return self._action_decision(dispatcher, action_request, trace)
+        if isinstance(intent, ChoosePhysoptDirectiveIntent):
+            action_request = BoundaryPhysoptDirectiveRequest(
+                directive=intent.directive,
+                temporary_setup_wns_target_ns=intent.temporary_setup_wns_target_ns,
+                rationale=intent.rationale,
+            )
+            return self._action_decision(dispatcher, action_request, trace)
+        return self._invalid(f"unexpected final intent: {type(intent).__name__}", trace)
+
+    def _action_decision(
+        self,
+        dispatcher: PlannerBoundaryDispatcher,
+        action_request: PlannerBoundaryRequest,
+        trace: "_TraceBuilder",
+    ) -> PlannerDecision:
+        response = dispatcher.handle(action_request)
+        trace.add_boundary_response(action_request, response)
+        if not response.ok:
+            return self._invalid(_response_error_reason(response), trace)
+        if response.planned_action is None:
+            return self._invalid("boundary action response missing planned_action", trace)
+        decision = PlannerDecision.choose_action(
+            response.planned_action,
+            raw_response=trace.payload(),
+        )
+        self._emit_trace(decision.raw_response)
+        return decision
+
+    def _invalid(self, reason: str, trace: "_TraceBuilder") -> PlannerDecision:
+        trace.validation_error = reason
+        decision = PlannerDecision.invalid(reason, raw_response=trace.payload())
+        self._emit_trace(decision.raw_response)
+        return decision
+
+    def _emit_trace(self, payload: Mapping[str, Any] | None) -> None:
+        if payload is None:
+            return
+        if self.trace_sink is not None:
+            self.trace_sink(payload)
+
+
+@dataclass(frozen=True)
+class _InitialFeatures:
+    failure_reason: str | None = None
+    global_features: Mapping[str, Any] | None = None
+    group_index: Mapping[str, Any] = field(default_factory=dict)
+    available_group_ids: tuple[str, ...] = ()
+    most_critical_group_features: Mapping[str, Any] | None = None
+    most_critical_route_pressure: Mapping[str, Any] | None = None
+    overlap_summary_with_group_context: Mapping[str, Any] | None = None
+
+
+@dataclass(frozen=True)
+class _BoundaryDispatchResult:
+    response: PlannerBoundaryResponse
+    failure_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class _ExtraFeatureResult:
+    records: tuple[Mapping[str, Any], ...] = ()
+    failure_reason: str | None = None
+
+
+@dataclass
+class _TraceBuilder:
+    backend: str
+    prompt_schema_version: str = LLM_PROMPT_SCHEMA_VERSION
+    prompt_hashes: list[str] = field(default_factory=list)
+    raw_response_hashes: list[str] = field(default_factory=list)
+    llm_calls: list[dict[str, Any]] = field(default_factory=list)
+    boundary_request_trace: list[dict[str, Any]] = field(default_factory=list)
+    decoded_intent: Mapping[str, Any] | None = None
+    feature_request_rounds: int = 0
+    duration_sec: float = 0.0
+    validation_error: str | None = None
+    debug: str = ""
+
+    def add_prompt(self, prompt: str) -> None:
+        digest = _sha256_text(prompt)
+        self.prompt_hashes.append(digest)
+        self.llm_calls.append(
+            {
+                "prompt_hash": digest,
+                "raw_response_hash": None,
+                "duration_sec": None,
+                "exit_status": None,
+                "failure_reason": None,
+            }
+        )
+
+    def add_response(self, response: LlmResponse) -> None:
+        digest = _sha256_text(response.raw_text)
+        self.raw_response_hashes.append(digest)
+        self.duration_sec += float(response.duration_sec)
+        if not self.llm_calls:
+            self.llm_calls.append({"prompt_hash": None})
+        self.llm_calls[-1].update(
+            {
+                "raw_response_hash": digest,
+                "duration_sec": float(response.duration_sec),
+                "exit_status": response.exit_status,
+                "failure_reason": response.failure_reason,
+                "backend": response.backend_name,
+            }
+        )
+
+    def set_decoded_intent(self, intent: LlmIntent) -> None:
+        payload = intent.to_json_dict()
+        self.decoded_intent = payload
+        debug_text = payload.get("debug")
+        if isinstance(debug_text, str):
+            self.debug = debug_text
+
+    def add_boundary_response(
+        self,
+        request: PlannerBoundaryRequest,
+        response: PlannerBoundaryResponse,
+    ) -> None:
+        self.boundary_request_trace.append(
+            {
+                "request_kind": request_kind(request),
+                "response_kind": response.kind,
+                "ok": response.ok,
+                "errors": [error.to_json_dict() for error in response.errors],
+                "planned_action": (
+                    None
+                    if response.planned_action is None
+                    else response.planned_action.to_json_dict()
+                ),
+            }
+        )
+
+    def payload(self) -> dict[str, Any]:
+        result: dict[str, Any] = {
+            "backend": self.backend,
+            "prompt_schema_version": self.prompt_schema_version,
+            "prompt_hashes": list(self.prompt_hashes),
+            "raw_response_hashes": list(self.raw_response_hashes),
+            "decoded_intent": self.decoded_intent,
+            "feature_request_rounds": self.feature_request_rounds,
+            "boundary_request_trace": list(self.boundary_request_trace),
+            "duration_sec": self.duration_sec,
+            "llm_calls": list(self.llm_calls),
+        }
+        if self.debug:
+            result["debug"] = self.debug
+        if self.validation_error:
+            result["validation_error"] = self.validation_error
+        return result
+
+
+def _dispatch_required(
+    dispatcher: PlannerBoundaryDispatcher,
+    request: PlannerBoundaryRequest,
+    trace: _TraceBuilder,
+) -> _BoundaryDispatchResult:
+    try:
+        response = dispatcher.handle(request)
+    except Exception as exc:
+        return _BoundaryDispatchResult(
+            response=PlannerBoundaryResponse.failure(
+                kind="boundary_exception",
+                request_kind=request_kind(request),
+                code="boundary_exception",
+                message=f"{exc.__class__.__name__}: {exc}",
+            ),
+            failure_reason=f"{request_kind(request)} failed: {exc}",
+        )
+    trace.add_boundary_response(request, response)
+    if not response.ok:
+        return _BoundaryDispatchResult(
+            response=response,
+            failure_reason=_response_error_reason(response),
+        )
+    return _BoundaryDispatchResult(response=response)
+
+
+def _response_error_reason(response: PlannerBoundaryResponse) -> str:
+    if response.errors:
+        error = response.errors[0]
+        if error.field:
+            return f"{response.request_kind or response.kind} failed: {error.code} at {error.field}: {error.message}"
+        return f"{response.request_kind or response.kind} failed: {error.code}: {error.message}"
+    return f"{response.request_kind or response.kind} failed"
+
+
+def _most_critical_group_id(payload: Mapping[str, Any] | None) -> str | None:
+    if not isinstance(payload, Mapping):
+        return None
+    for key in ("candidate_group_id", "group_id", "id"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    group = payload.get("group")
+    if isinstance(group, Mapping):
+        for key in ("candidate_group_id", "group_id", "id"):
+            value = group.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
+def _llm_debug(config: Any) -> bool:
+    return bool(getattr(config, "debug", False))
+
+
+def _prompt_timeout_sec(config: Any) -> float:
+    value = getattr(config, "prompt_timeout_sec", 120)
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
+        return 120.0
+    return float(value)
+
+
+def _reasoning_effort(config: Any) -> str | None:
+    value = getattr(config, "codex_reasoning_effort", None)
+    return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _feature_request_round_limit(config: Any) -> int:
+    value = getattr(config, "max_feature_request_rounds_per_iteration", 1)
+    if isinstance(value, bool) or not isinstance(value, int) or value < 0:
+        return 1
+    return value
+
+
+def _optional_int(value: Any) -> int | None:
+    if isinstance(value, bool) or not isinstance(value, int):
+        return None
+    return value
+
+
+def _runtime_stop_policy(planning_context: Mapping[str, Any]) -> Mapping[str, Any]:
+    value = planning_context.get("runtime_stop_policy")
+    return value if isinstance(value, Mapping) else {}
+
+
+def _backend_name(backend: LlmBackend) -> str:
+    value = getattr(backend, "backend_name", None)
+    if isinstance(value, str) and value.strip():
+        return value.strip()
+    return type(backend).__name__
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+__all__ = ["LlmPlanner"]

@@ -15,8 +15,13 @@ The planner package lives in `src/fpl26_agent/planning/`.
 - legacy feature snapshot for compatibility planners
 - current metrics
 - compact action specs from `ActionRegistry`
-- previous attempts
+- compact prompt-level previous attempts
 - remaining time budget
+
+When runtime stop policies are active, `planning_context` also contains a nested
+`runtime_stop_policy` object with `attempts_since_last_promotion`,
+`no_promotion_attempt_limit`, and `is_last_no_promotion_attempt`. This is a
+planner hint only; the runtime loop enforces wall-clock and no-promotion stops.
 
 `PlannedAction` contains:
 
@@ -90,7 +95,7 @@ Default runtime planner requests include compact global, group-index, most-criti
 
 The `design_size` block is lazy provider data: it is requested from the RapidWright worker only when `get_global_features()` is called, validated against the current checkpoint identity, and cached by lifecycle-derived design state. Full device resource counts are not exposed to the planner; only utilization fractions are. A utilization value of `0.0042` means 0.42% of that resource class is used.
 
-Previous attempts are planner history data, not global design facts. Rejected and no-design-change attempts can update `PlanningRequest.previous_attempts` and `planning_context.previous_attempts` without invalidating or overlaying the cached current-design feature views. A future planner-boundary method may expose previous-attempt history separately.
+Previous attempts are planner history data, not global design facts. `PlanningRequest.previous_attempts` carries compact prompt-level records built from existing candidate/action/provenance data, including rejected and no-design-change attempts. The older feature-provider attempt overlay remains separate for feature/global-context compatibility and must not replace current-design feature views with rejected after-state data.
 
 ## Planner Boundary Requests
 
@@ -149,19 +154,21 @@ kind=stop, reason=planner_no_action
 
 The benchmark still accepts `current-policy` for compatibility naming. In the final runtime-loop path, a forced `current-policy` scenario with an explicit action is translated to a scripted compatibility action. There is no live deterministic admission/ranking module in production source after the cleanup.
 
-## Future LLM Planner
+## LLM Planner
 
-A future LLM planner should implement `ActionPlanner`.
+`LlmPlanner` implements `ActionPlanner` for the LLM control seam. It gathers compact planner-boundary feature payloads, renders the deterministic prompt, calls a configured backend, decodes one strict JSON intent, optionally handles a bounded extra-feature request round, and dispatches final action intents through `ActionGateway`.
 
 The safe integration point is:
 
 1. Receive `PlanningRequest`.
-2. Present a compact feature view or snapshot summary and `ActionSpec` list.
-3. Ask the model for a bounded action choice.
-4. Parse a structured response into `PlannerDecision`.
-5. Let Python validate action ID and params against `ActionRegistry`.
+2. Require `PlanningRequest.feature_provider`.
+3. Gather compact boundary features through `PlannerBoundaryDispatcher`.
+4. Present the prompt and allowed JSON response union to the backend.
+5. Decode a strict intent into Python objects.
+6. Let `ActionGateway` and `ActionRegistry` validate action IDs and params.
+7. Return a normal `PlannerDecision`.
 
-This repository has backend plumbing for manual terminal input, an isolated local Codex CLI process, and strict local LLM intent schemas. It does not yet implement an LLM planner, prompt templates, or an OpenRouter client. When remote LLM access is added, it must use OpenRouter with `OPENROUTER_API_KEY` and must not contact any other LLM service.
+The LLM does not receive planner-boundary method authority. It returns JSON only. Python owns feature requests, action validation, runtime execution, and promotion. Benchmark/CLI selection for live `llm-manual` or `llm-codex` modes is separate benchmark wiring and is not part of the planner class itself. When remote LLM access is added, it must use OpenRouter with `OPENROUTER_API_KEY` and must not contact any other LLM service.
 
 ## Hard Boundary
 
