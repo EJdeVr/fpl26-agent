@@ -7,6 +7,9 @@ from typing import Any
 from fpl26_agent.planner_boundary.feature_gateway import FeatureProviderProtocol
 from fpl26_agent.planner_boundary.requests import BoundaryPhysoptRequest, PhysoptTarget
 from fpl26_agent.recipes.physopt_portfolio import ALLOWED_PHYSOPT_OPTION_NAMES
+from fpl26_agent.recipes.physopt_timing_constraint import (
+    TEMPORARY_SETUP_WNS_TARGET_PARAM,
+)
 
 
 @dataclass(frozen=True)
@@ -32,6 +35,10 @@ def translate_physopt_request(
         feature_provider=feature_provider,
     )
     params.update(target_params)
+    if request.temporary_setup_wns_target_ns is not None:
+        params[TEMPORARY_SETUP_WNS_TARGET_PARAM] = (
+            request.temporary_setup_wns_target_ns
+        )
     return params
 
 

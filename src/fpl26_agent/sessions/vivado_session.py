@@ -79,6 +79,7 @@ class CandidateGroupPhysOptRun:
     global_timing: tuple[CandidateGroupPhysOptGlobalTiming, ...]
     reports: Mapping[str, object]
     cleanup_succeeded: bool
+    temporary_timing_constraint: Mapping[str, object] | None = None
 
     def to_dict(self) -> dict[str, object]:
         return {
@@ -93,6 +94,9 @@ class CandidateGroupPhysOptRun:
             "global_timing": [item.to_dict() for item in self.global_timing],
             "reports": _json_ready(self.reports),
             "cleanup_succeeded": self.cleanup_succeeded,
+            "temporary_timing_constraint": _json_ready(
+                self.temporary_timing_constraint
+            ),
         }
 
 
@@ -636,6 +640,7 @@ class VivadoSession:
         target_candidate_group_ids: Sequence[str],
         group_path_commands: Sequence[str],
         cleanup_group_path_commands: Sequence[str],
+        temporary_timing_constraint: Mapping[str, object] | None,
         report_dir: str | Path,
         timeout_sec: int | float,
     ) -> CandidateGroupPhysOptRun:
@@ -677,6 +682,7 @@ class VivadoSession:
             target_candidate_group_ids=group_ids,
             group_path_commands=create_commands,
             cleanup_group_path_commands=cleanup_commands,
+            temporary_timing_constraint=temporary_timing_constraint,
             reports=reports,
         )
         result = self.run_tcl(
@@ -746,6 +752,7 @@ class VivadoSession:
             global_timing=global_timing,
             reports=_json_ready(reports),
             cleanup_succeeded=success.get("cleanup_succeeded") == "true",
+            temporary_timing_constraint=_candidate_physopt_timing_constraint(success),
         )
 
     def run_physopt_directive_design(
@@ -753,6 +760,7 @@ class VivadoSession:
         *,
         preset_name: str,
         directive: str,
+        temporary_timing_constraint: Mapping[str, object] | None,
         report_dir: str | Path,
         timeout_sec: int | float,
     ) -> CandidateGroupPhysOptRun:
@@ -765,6 +773,7 @@ class VivadoSession:
             project_root=self.project_root,
             preset_name=preset_name,
             directive=directive,
+            temporary_timing_constraint=temporary_timing_constraint,
             reports=reports,
         )
         result = self.run_tcl(
@@ -835,6 +844,7 @@ class VivadoSession:
             global_timing=global_timing,
             reports=_json_ready(reports),
             cleanup_succeeded=success.get("cleanup_succeeded") == "true",
+            temporary_timing_constraint=_candidate_physopt_timing_constraint(success),
         )
 
     def run_route_repair(
@@ -1208,6 +1218,185 @@ proc fpl26_put_record {record_name fields} {
 """.strip()
 
 
+_TCL_TEMPORARY_CLOCK_CONSTRAINT_HELPERS = r"""
+proc fpl26_physopt_clock_float_close {left right} {
+    return [expr {abs(double($left) - double($right)) <= 0.000001}]
+}
+
+proc fpl26_physopt_clock_waveform_close {left right} {
+    if {[llength $left] != [llength $right]} {
+        return 0
+    }
+    for {set index 0} {$index < [llength $left]} {incr index} {
+        if {![fpl26_physopt_clock_float_close [lindex $left $index] [lindex $right $index]]} {
+            return 0
+        }
+    }
+    return 1
+}
+
+proc fpl26_physopt_clock_format_float {value} {
+    return [format %.6f $value]
+}
+
+proc fpl26_physopt_clock_format_float_list {values} {
+    set result {}
+    foreach value $values {
+        lappend result [fpl26_physopt_clock_format_float $value]
+    }
+    return $result
+}
+
+proc fpl26_physopt_clock_constraint_fields {} {
+    if {!$::fpl26_physopt_temp_constraint_requested} {
+        return [list temporary_constraint_applied false]
+    }
+    return [list \
+        temporary_constraint_applied $::fpl26_physopt_temp_constraint_applied \
+        temporary_constraint_restored $::fpl26_physopt_temp_constraint_restored \
+        temporary_constraint_clock_name $::fpl26_physopt_temp_constraint_clock_name \
+        temporary_constraint_requested_setup_wns_target_ns [fpl26_physopt_clock_format_float $::fpl26_physopt_temp_constraint_requested_setup_wns_target_ns] \
+        temporary_constraint_original_period_ns [fpl26_physopt_clock_format_float $::fpl26_physopt_temp_constraint_original_period_ns] \
+        temporary_constraint_original_setup_wns_ns [fpl26_physopt_clock_format_float $::fpl26_physopt_temp_constraint_original_setup_wns_ns] \
+        temporary_constraint_temporary_period_ns [fpl26_physopt_clock_format_float $::fpl26_physopt_temp_constraint_temporary_period_ns] \
+        temporary_constraint_vivado_original_period_ns [fpl26_physopt_clock_format_float $::fpl26_physopt_temp_constraint_vivado_original_period_ns] \
+        temporary_constraint_original_waveform_ns [join [fpl26_physopt_clock_format_float_list $::fpl26_physopt_temp_constraint_original_waveform] {|}] \
+        temporary_constraint_temporary_waveform_ns [join [fpl26_physopt_clock_format_float_list $::fpl26_physopt_temp_constraint_temporary_waveform] {|}] \
+        temporary_constraint_clock_source $::fpl26_physopt_temp_constraint_source_name \
+        temporary_constraint_generated_clock_rejected $::fpl26_physopt_temp_constraint_generated_clock_rejected]
+}
+
+proc fpl26_physopt_init_clock_constraint_state {} {
+    set ::fpl26_physopt_temp_constraint_requested false
+    set ::fpl26_physopt_temp_constraint_applied false
+    set ::fpl26_physopt_temp_constraint_restored false
+    set ::fpl26_physopt_temp_constraint_generated_clock_rejected false
+    set ::fpl26_physopt_temp_constraint_clock_name {}
+    set ::fpl26_physopt_temp_constraint_requested_setup_wns_target_ns 0.0
+    set ::fpl26_physopt_temp_constraint_original_period_ns 0.0
+    set ::fpl26_physopt_temp_constraint_original_setup_wns_ns 0.0
+    set ::fpl26_physopt_temp_constraint_temporary_period_ns 0.0
+    set ::fpl26_physopt_temp_constraint_vivado_original_period_ns 0.0
+    set ::fpl26_physopt_temp_constraint_original_waveform {}
+    set ::fpl26_physopt_temp_constraint_temporary_waveform {}
+    set ::fpl26_physopt_temp_constraint_source {}
+    set ::fpl26_physopt_temp_constraint_source_name {}
+}
+
+proc fpl26_physopt_resolve_clock_source {clock} {
+    set source [get_property SOURCE $clock]
+    if {[llength $source] == 1 && $source ne ""} {
+        return [lindex $source 0]
+    }
+    if {[catch {set source_pins [get_property SOURCE_PINS $clock]} message]} {
+        error [format "temporary clock constraint could not query SOURCE_PINS: %s" $message]
+    }
+    if {[llength $source_pins] != 1 || $source_pins eq ""} {
+        error [format "temporary clock constraint expected one source object, got %d" [llength $source_pins]]
+    }
+    set source_name [lindex $source_pins 0]
+    set ports [get_ports -quiet $source_name]
+    if {[llength $ports] == 1} {
+        return [lindex $ports 0]
+    }
+    set pins [get_pins -hierarchical -quiet $source_name]
+    if {[llength $pins] == 1} {
+        return [lindex $pins 0]
+    }
+    error [format "temporary clock constraint could not resolve source pin '%s'" $source_name]
+}
+
+proc fpl26_physopt_apply_temporary_clock_constraint {} {
+    if {!$::fpl26_physopt_temp_constraint_requested} {
+        return
+    }
+    set clocks [get_clocks -quiet $::fpl26_physopt_temp_constraint_clock_name]
+    if {[llength $clocks] != 1} {
+        error [format "temporary clock constraint expected one clock '%s', got %d" \
+            $::fpl26_physopt_temp_constraint_clock_name [llength $clocks]]
+    }
+    set clock [lindex $clocks 0]
+    if {[catch {set is_generated [get_property IS_GENERATED $clock]} message]} {
+        error [format "temporary clock constraint could not query IS_GENERATED: %s" $message]
+    }
+    if {$is_generated} {
+        set ::fpl26_physopt_temp_constraint_generated_clock_rejected true
+        error "temporary clock constraint does not support generated clocks"
+    }
+    if {[catch {set is_virtual [get_property IS_VIRTUAL $clock]} message]} {
+        error [format "temporary clock constraint could not query IS_VIRTUAL: %s" $message]
+    }
+    if {$is_virtual} {
+        error "temporary clock constraint does not support virtual clocks"
+    }
+    set vivado_period [get_property PERIOD $clock]
+    if {![string is double -strict $vivado_period]} {
+        error "temporary clock constraint original PERIOD was not numeric"
+    }
+    set ::fpl26_physopt_temp_constraint_vivado_original_period_ns $vivado_period
+    if {![fpl26_physopt_clock_float_close $vivado_period $::fpl26_physopt_temp_constraint_original_period_ns]} {
+        error [format "temporary clock constraint period mismatch: python=%.6f vivado=%.6f" \
+            $::fpl26_physopt_temp_constraint_original_period_ns $vivado_period]
+    }
+    set waveform [get_property WAVEFORM $clock]
+    if {[llength $waveform] < 2 || ([llength $waveform] % 2) != 0} {
+        error "temporary clock constraint WAVEFORM must contain an even number of edges"
+    }
+    set source [fpl26_physopt_resolve_clock_source $clock]
+    set ::fpl26_physopt_temp_constraint_source $source
+    set ::fpl26_physopt_temp_constraint_source_name $source
+    set ::fpl26_physopt_temp_constraint_original_waveform $waveform
+    set scale [expr {$::fpl26_physopt_temp_constraint_temporary_period_ns / double($vivado_period)}]
+    set temporary_waveform {}
+    foreach edge $waveform {
+        if {![string is double -strict $edge]} {
+            error "temporary clock constraint WAVEFORM edge was not numeric"
+        }
+        lappend temporary_waveform [expr {double($edge) * $scale}]
+    }
+    set ::fpl26_physopt_temp_constraint_temporary_waveform $temporary_waveform
+    if {[catch {
+        create_clock -name $::fpl26_physopt_temp_constraint_clock_name \
+            -period $::fpl26_physopt_temp_constraint_temporary_period_ns \
+            -waveform $temporary_waveform \
+            $::fpl26_physopt_temp_constraint_source
+    } message]} {
+        error [format "temporary clock constraint create_clock failed: %s" $message]
+    }
+    set ::fpl26_physopt_temp_constraint_applied true
+}
+
+proc fpl26_physopt_restore_temporary_clock_constraint {} {
+    if {!$::fpl26_physopt_temp_constraint_applied || $::fpl26_physopt_temp_constraint_restored} {
+        return
+    }
+    if {[catch {
+        create_clock -name $::fpl26_physopt_temp_constraint_clock_name \
+            -period $::fpl26_physopt_temp_constraint_vivado_original_period_ns \
+            -waveform $::fpl26_physopt_temp_constraint_original_waveform \
+            $::fpl26_physopt_temp_constraint_source
+    } message]} {
+        error [format "temporary clock constraint restore failed: %s" $message]
+    }
+    set clocks [get_clocks -quiet $::fpl26_physopt_temp_constraint_clock_name]
+    if {[llength $clocks] != 1} {
+        error "temporary clock constraint restore did not resolve exactly one clock"
+    }
+    set restored_clock [lindex $clocks 0]
+    set restored_period [get_property PERIOD $restored_clock]
+    set restored_waveform [get_property WAVEFORM $restored_clock]
+    if {![fpl26_physopt_clock_float_close $restored_period $::fpl26_physopt_temp_constraint_vivado_original_period_ns]} {
+        error [format "temporary clock constraint restore period mismatch: expected=%.6f actual=%.6f" \
+            $::fpl26_physopt_temp_constraint_vivado_original_period_ns $restored_period]
+    }
+    if {![fpl26_physopt_clock_waveform_close $restored_waveform $::fpl26_physopt_temp_constraint_original_waveform]} {
+        error "temporary clock constraint restore waveform mismatch"
+    }
+    set ::fpl26_physopt_temp_constraint_restored true
+}
+""".strip()
+
+
 def tcl_word(value: str | Path) -> str:
     text = str(value)
     if isinstance(value, Path):
@@ -1219,6 +1408,33 @@ def tcl_word(value: str | Path) -> str:
 
 def tcl_list_word(values: Sequence[str | Path]) -> str:
     return "[list " + " ".join(tcl_word(value) for value in values) + "]"
+
+
+def _tcl_float(value: float) -> str:
+    return f"{float(value):.6f}"
+
+
+def _required_constraint_string(
+    payload: Mapping[str, object],
+    key: str,
+) -> str:
+    value = payload.get(key)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"temporary_timing_constraint.{key} must be a string")
+    return value.strip()
+
+
+def _required_constraint_float(
+    payload: Mapping[str, object],
+    key: str,
+) -> float:
+    value = payload.get(key)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise ValueError(f"temporary_timing_constraint.{key} must be numeric")
+    result = float(value)
+    if not (float("-inf") < result < float("inf")):
+        raise ValueError(f"temporary_timing_constraint.{key} must be finite")
+    return result
 
 
 def resolve_executable(executable: str) -> str:
@@ -1352,6 +1568,57 @@ def _candidate_physopt_options_script(
     return [f"set fpl26_physopt_options [list {option_words}]"]
 
 
+def _temporary_clock_constraint_setup_lines(
+    temporary_timing_constraint: Mapping[str, object] | None,
+) -> list[str]:
+    lines = ["fpl26_physopt_init_clock_constraint_state"]
+    if temporary_timing_constraint is None:
+        return lines
+    clock_name = _required_constraint_string(
+        temporary_timing_constraint,
+        "clock_name",
+    )
+    requested_target = _required_constraint_float(
+        temporary_timing_constraint,
+        "requested_setup_wns_target_ns",
+    )
+    original_period = _required_constraint_float(
+        temporary_timing_constraint,
+        "original_period_ns",
+    )
+    original_wns = _required_constraint_float(
+        temporary_timing_constraint,
+        "original_setup_wns_ns",
+    )
+    temporary_period = _required_constraint_float(
+        temporary_timing_constraint,
+        "temporary_period_ns",
+    )
+    lines.extend(
+        [
+            "set ::fpl26_physopt_temp_constraint_requested true",
+            f"set ::fpl26_physopt_temp_constraint_clock_name {tcl_word(clock_name)}",
+            (
+                "set ::fpl26_physopt_temp_constraint_requested_setup_wns_target_ns "
+                f"{_tcl_float(requested_target)}"
+            ),
+            (
+                "set ::fpl26_physopt_temp_constraint_original_period_ns "
+                f"{_tcl_float(original_period)}"
+            ),
+            (
+                "set ::fpl26_physopt_temp_constraint_original_setup_wns_ns "
+                f"{_tcl_float(original_wns)}"
+            ),
+            (
+                "set ::fpl26_physopt_temp_constraint_temporary_period_ns "
+                f"{_tcl_float(temporary_period)}"
+            ),
+        ]
+    )
+    return lines
+
+
 def _candidate_physopt_script(
     *,
     project_root: Path,
@@ -1363,6 +1630,7 @@ def _candidate_physopt_script(
     target_candidate_group_ids: Sequence[str],
     group_path_commands: Sequence[str],
     cleanup_group_path_commands: Sequence[str],
+    temporary_timing_constraint: Mapping[str, object] | None,
     reports: Mapping[str, object],
 ) -> str:
     report_dir = Path(str(reports["report_dir"]))
@@ -1427,6 +1695,7 @@ def _candidate_physopt_script(
     return "\n".join(
         [
             _TCL_STATUS_HELPERS,
+            _TCL_TEMPORARY_CLOCK_CONSTRAINT_HELPERS,
             f"source {tcl_word(project_root / 'tcl' / 'feature_extraction.tcl')}",
             "",
             r"""
@@ -1499,6 +1768,7 @@ proc fpl26_candidate_physopt_emit_local_timing {label group_id path_group_name r
             "set fpl26_candidate_physopt_message {}",
             "set fpl26_candidate_physopt_cleanup_succeeded false",
             "set fpl26_candidate_physopt_created_groups [list]",
+            *_temporary_clock_constraint_setup_lines(temporary_timing_constraint),
             "if {[catch {",
             "  set fpl26_candidate_physopt_step global_timing_before",
             "  fpl26_candidate_physopt_emit_global_timing "
@@ -1509,6 +1779,8 @@ proc fpl26_candidate_physopt_emit_local_timing {label group_id path_group_name r
             "  }",
             "  set fpl26_candidate_physopt_step local_timing_before",
             *[f"  {line}" for line in before_local_lines],
+            "  set fpl26_candidate_physopt_step apply_temporary_clock_constraint",
+            "  fpl26_physopt_apply_temporary_clock_constraint",
             f"  set fpl26_candidate_physopt_group_ids {tcl_list_word(target_candidate_group_ids)}",
             f"  set fpl26_candidate_physopt_path_groups {tcl_list_word(path_group_names)}",
             "  " + _generic_physopt_command_display_script(
@@ -1532,6 +1804,8 @@ proc fpl26_candidate_physopt_emit_local_timing {label group_id path_group_name r
             "    set fpl26_candidate_physopt_reason physopt_command_failed",
             "    error $fpl26_candidate_physopt_message",
             "  }",
+            "  set fpl26_candidate_physopt_step restore_temporary_clock_constraint",
+            "  fpl26_physopt_restore_temporary_clock_constraint",
             "  set fpl26_candidate_physopt_step local_timing_after",
             *[f"  {line}" for line in after_local_lines],
             "  set fpl26_candidate_physopt_step global_timing_after",
@@ -1551,6 +1825,12 @@ proc fpl26_candidate_physopt_emit_local_timing {label group_id path_group_name r
             "  }",
             "  set fpl26_candidate_physopt_cleanup_succeeded true",
             "} fpl26_candidate_physopt_caught]} {",
+            "  if {[catch {fpl26_physopt_restore_temporary_clock_constraint} "
+            "fpl26_candidate_physopt_restore_message]} {",
+            "    set fpl26_candidate_physopt_reason temporary_clock_restore_failed",
+            "    set fpl26_candidate_physopt_message "
+            "$fpl26_candidate_physopt_restore_message",
+            "  }",
             '  if {$fpl26_candidate_physopt_reason eq ""} {',
             "    set fpl26_candidate_physopt_reason $fpl26_candidate_physopt_step",
             "  }",
@@ -1563,7 +1843,8 @@ proc fpl26_candidate_physopt_emit_local_timing {label group_id path_group_name r
             "physopt_mode $fpl26_candidate_physopt_mode "
             "step $fpl26_candidate_physopt_step "
             "reason $fpl26_candidate_physopt_reason "
-            "message $fpl26_candidate_physopt_message]",
+            "message $fpl26_candidate_physopt_message "
+            "{*}[fpl26_physopt_clock_constraint_fields]]",
             "  error $fpl26_candidate_physopt_message",
             "} else {",
             "  fpl26_put_record FPL26_CANDIDATE_PHYSOPT [list "
@@ -1573,7 +1854,8 @@ proc fpl26_candidate_physopt_emit_local_timing {label group_id path_group_name r
             "target_candidate_group_ids [join $fpl26_candidate_physopt_group_ids {|}] "
             "path_group_names [join $fpl26_candidate_physopt_path_groups {|}] "
             "physopt_command $fpl26_candidate_physopt_command "
-            "cleanup_succeeded $fpl26_candidate_physopt_cleanup_succeeded]",
+            "cleanup_succeeded $fpl26_candidate_physopt_cleanup_succeeded "
+            "{*}[fpl26_physopt_clock_constraint_fields]]",
             "}",
         ]
     )
@@ -1616,6 +1898,7 @@ def _directive_physopt_script(
     project_root: Path,
     preset_name: str,
     directive: str,
+    temporary_timing_constraint: Mapping[str, object] | None,
     reports: Mapping[str, object],
 ) -> str:
     report_dir = Path(str(reports["report_dir"]))
@@ -1623,6 +1906,7 @@ def _directive_physopt_script(
     return "\n".join(
         [
             _TCL_STATUS_HELPERS,
+            _TCL_TEMPORARY_CLOCK_CONSTRAINT_HELPERS,
             f"source {tcl_word(project_root / 'tcl' / 'feature_extraction.tcl')}",
             "",
             r"""
@@ -1651,10 +1935,13 @@ proc fpl26_candidate_physopt_emit_global_timing {label report_file} {
             "set fpl26_candidate_physopt_message {}",
             "set fpl26_candidate_physopt_cleanup_succeeded true",
             f"set fpl26_candidate_physopt_command {tcl_word(command)}",
+            *_temporary_clock_constraint_setup_lines(temporary_timing_constraint),
             "if {[catch {",
             "  set fpl26_candidate_physopt_step global_timing_before",
             "  fpl26_candidate_physopt_emit_global_timing "
             f"{{before}} {tcl_word(Path(str(reports['global_timing_before'])))}",
+            "  set fpl26_candidate_physopt_step apply_temporary_clock_constraint",
+            "  fpl26_physopt_apply_temporary_clock_constraint",
             "  set fpl26_physopt_directive_options "
             f"[list -directive {tcl_word(directive)}]",
             "  set fpl26_candidate_physopt_step phys_opt_design",
@@ -1663,6 +1950,8 @@ proc fpl26_candidate_physopt_emit_global_timing {label report_file} {
             "    set fpl26_candidate_physopt_reason physopt_command_failed",
             "    error $fpl26_candidate_physopt_message",
             "  }",
+            "  set fpl26_candidate_physopt_step restore_temporary_clock_constraint",
+            "  fpl26_physopt_restore_temporary_clock_constraint",
             "  set fpl26_candidate_physopt_step global_timing_after",
             "  fpl26_candidate_physopt_emit_global_timing "
             f"{{after}} {tcl_word(Path(str(reports['global_timing_after'])))}",
@@ -1674,6 +1963,12 @@ proc fpl26_candidate_physopt_emit_global_timing {label report_file} {
             "    error $fpl26_candidate_physopt_message",
             "  }",
             "} fpl26_candidate_physopt_caught]} {",
+            "  if {[catch {fpl26_physopt_restore_temporary_clock_constraint} "
+            "fpl26_candidate_physopt_restore_message]} {",
+            "    set fpl26_candidate_physopt_reason temporary_clock_restore_failed",
+            "    set fpl26_candidate_physopt_message "
+            "$fpl26_candidate_physopt_restore_message",
+            "  }",
             '  if {$fpl26_candidate_physopt_reason eq ""} {',
             "    set fpl26_candidate_physopt_reason $fpl26_candidate_physopt_step",
             "  }",
@@ -1686,7 +1981,8 @@ proc fpl26_candidate_physopt_emit_global_timing {label report_file} {
             "physopt_mode $fpl26_candidate_physopt_mode "
             "step $fpl26_candidate_physopt_step "
             "reason $fpl26_candidate_physopt_reason "
-            "message $fpl26_candidate_physopt_message]",
+            "message $fpl26_candidate_physopt_message "
+            "{*}[fpl26_physopt_clock_constraint_fields]]",
             "  error $fpl26_candidate_physopt_message",
             "} else {",
             "  fpl26_put_record FPL26_CANDIDATE_PHYSOPT [list "
@@ -1696,7 +1992,8 @@ proc fpl26_candidate_physopt_emit_global_timing {label report_file} {
             "target_candidate_group_ids {} "
             "path_group_names {} "
             "physopt_command $fpl26_candidate_physopt_command "
-            "cleanup_succeeded $fpl26_candidate_physopt_cleanup_succeeded]",
+            "cleanup_succeeded $fpl26_candidate_physopt_cleanup_succeeded "
+            "{*}[fpl26_physopt_clock_constraint_fields]]",
             "}",
         ]
     )
@@ -1752,6 +2049,64 @@ def _json_ready(value: object) -> object:
     if isinstance(value, (tuple, list)):
         return [_json_ready(item) for item in value]
     return value
+
+
+def _candidate_physopt_timing_constraint(
+    fields: Mapping[str, str],
+) -> dict[str, object] | None:
+    if fields.get("temporary_constraint_applied") != "true":
+        return None
+    return {
+        "applied": True,
+        "restored": fields.get("temporary_constraint_restored") == "true",
+        "clock_name": fields.get("temporary_constraint_clock_name"),
+        "requested_setup_wns_target_ns": _optional_status_float(
+            fields.get("temporary_constraint_requested_setup_wns_target_ns")
+        ),
+        "original_period_ns": _optional_status_float(
+            fields.get("temporary_constraint_original_period_ns")
+        ),
+        "original_setup_wns_ns": _optional_status_float(
+            fields.get("temporary_constraint_original_setup_wns_ns")
+        ),
+        "temporary_period_ns": _optional_status_float(
+            fields.get("temporary_constraint_temporary_period_ns")
+        ),
+        "vivado_original_period_ns": _optional_status_float(
+            fields.get("temporary_constraint_vivado_original_period_ns")
+        ),
+        "original_waveform_ns": _status_float_list(
+            fields.get("temporary_constraint_original_waveform_ns")
+        ),
+        "temporary_waveform_ns": _status_float_list(
+            fields.get("temporary_constraint_temporary_waveform_ns")
+        ),
+        "clock_source": fields.get("temporary_constraint_clock_source"),
+        "generated_clock_rejected": (
+            fields.get("temporary_constraint_generated_clock_rejected") == "true"
+        ),
+    }
+
+
+def _optional_status_float(value: str | None) -> float | None:
+    if value is None or value == "":
+        return None
+    try:
+        return float(value)
+    except ValueError:
+        return None
+
+
+def _status_float_list(value: str | None) -> list[float]:
+    if value is None or value == "":
+        return []
+    result: list[float] = []
+    for item in value.split("|"):
+        try:
+            result.append(float(item))
+        except ValueError:
+            return []
+    return result
 
 
 def _parse_status_fields(line: str) -> dict[str, str]:

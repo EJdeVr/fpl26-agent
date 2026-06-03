@@ -96,6 +96,9 @@
               "local_timing",
               "global_timing",
               "cleanup_succeeded",
+              "temporary_timing_constraint",
+              "temporary_setup_wns_target_effective_ns",
+              "temporary_setup_wns_target_source",
               "evidence_used",
               "expected_risks",
               "post_run_checks"
@@ -167,6 +170,57 @@
                 }
               },
               "cleanup_succeeded": { "type": ["boolean", "null"] },
+              "temporary_timing_constraint": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "required": [
+                  "applied",
+                  "restored",
+                  "clock_name",
+                  "requested_setup_wns_target_ns",
+                  "original_period_ns",
+                  "original_setup_wns_ns",
+                  "temporary_period_ns",
+                  "vivado_original_period_ns",
+                  "original_waveform_ns",
+                  "temporary_waveform_ns",
+                  "clock_source",
+                  "generated_clock_rejected"
+                ],
+                "properties": {
+                  "applied": { "const": true },
+                  "restored": { "const": true },
+                  "clock_name": { "type": "string", "minLength": 1 },
+                  "requested_setup_wns_target_ns": { "type": "number" },
+                  "original_period_ns": { "type": "number", "exclusiveMinimum": 0 },
+                  "original_setup_wns_ns": { "type": "number" },
+                  "temporary_period_ns": { "type": "number", "exclusiveMinimum": 0 },
+                  "vivado_original_period_ns": { "type": "number", "exclusiveMinimum": 0 },
+                  "original_waveform_ns": {
+                    "type": "array",
+                    "minItems": 2,
+                    "items": { "type": "number" }
+                  },
+                  "temporary_waveform_ns": {
+                    "type": "array",
+                    "minItems": 2,
+                    "items": { "type": "number" }
+                  },
+                  "clock_source": { "type": "string", "minLength": 1 },
+                  "generated_clock_rejected": { "const": false }
+                }
+              },
+              "temporary_setup_wns_target_effective_ns": {
+                "type": ["number", "null"]
+              },
+              "temporary_setup_wns_target_source": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "planner_requested",
+                  "auto_positive_wns_default"
+                ]
+              },
               "evidence_used": {
                 "type": "array",
                 "items": { "type": "string" }
@@ -232,6 +286,9 @@
               "local_timing",
               "global_timing",
               "cleanup_succeeded",
+              "temporary_timing_constraint",
+              "temporary_setup_wns_target_effective_ns",
+              "temporary_setup_wns_target_source",
               "evidence_used",
               "expected_risks",
               "post_run_checks"
@@ -365,6 +422,57 @@
                 }
               },
               "cleanup_succeeded": { "type": ["boolean", "null"] },
+              "temporary_timing_constraint": {
+                "type": ["object", "null"],
+                "additionalProperties": false,
+                "required": [
+                  "applied",
+                  "restored",
+                  "clock_name",
+                  "requested_setup_wns_target_ns",
+                  "original_period_ns",
+                  "original_setup_wns_ns",
+                  "temporary_period_ns",
+                  "vivado_original_period_ns",
+                  "original_waveform_ns",
+                  "temporary_waveform_ns",
+                  "clock_source",
+                  "generated_clock_rejected"
+                ],
+                "properties": {
+                  "applied": { "const": true },
+                  "restored": { "const": true },
+                  "clock_name": { "type": "string", "minLength": 1 },
+                  "requested_setup_wns_target_ns": { "type": "number" },
+                  "original_period_ns": { "type": "number", "exclusiveMinimum": 0 },
+                  "original_setup_wns_ns": { "type": "number" },
+                  "temporary_period_ns": { "type": "number", "exclusiveMinimum": 0 },
+                  "vivado_original_period_ns": { "type": "number", "exclusiveMinimum": 0 },
+                  "original_waveform_ns": {
+                    "type": "array",
+                    "minItems": 2,
+                    "items": { "type": "number" }
+                  },
+                  "temporary_waveform_ns": {
+                    "type": "array",
+                    "minItems": 2,
+                    "items": { "type": "number" }
+                  },
+                  "clock_source": { "type": "string", "minLength": 1 },
+                  "generated_clock_rejected": { "const": false }
+                }
+              },
+              "temporary_setup_wns_target_effective_ns": {
+                "type": ["number", "null"]
+              },
+              "temporary_setup_wns_target_source": {
+                "type": "string",
+                "enum": [
+                  "none",
+                  "planner_requested",
+                  "auto_positive_wns_default"
+                ]
+              },
               "evidence_used": {
                 "type": "array",
                 "items": { "type": "string" }

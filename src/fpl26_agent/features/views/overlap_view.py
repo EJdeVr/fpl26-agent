@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 from collections.abc import Mapping, Sequence
+from math import isfinite
 from typing import Any
 
 from fpl26_agent.features.views.common import (
@@ -13,14 +14,16 @@ from fpl26_agent.features.views.common import (
 )
 
 
-OVERLAP_SUMMARY_VIEW_SCHEMA_VERSION = "overlap_summary_view_v2"
+OVERLAP_SUMMARY_WITH_GROUP_CONTEXT_VIEW_SCHEMA_VERSION = (
+    "overlap_summary_with_group_context_view_v1"
+)
 PAIR_OVERLAP_VIEW_SCHEMA_VERSION = "pair_overlap_view_v2"
 
 
-def build_overlap_summary_view(
+def build_overlap_summary_with_group_context_view(
     snapshot_or_candidate_path_group_snapshot: Mapping[str, Any] | Any,
 ) -> dict[str, Any]:
-    """Project compact overlap relationships from existing cross-group evidence."""
+    """Project overlap relationships with compact candidate-group context."""
 
     candidate_snapshot = candidate_path_group_snapshot_payload(
         snapshot_or_candidate_path_group_snapshot
@@ -29,7 +32,7 @@ def build_overlap_summary_view(
     context = _context_or_empty(candidate_snapshot.get("cross_group_context"))
     return {
         "reference_group_id": context.get("reference_group_id"),
-        **project_overlap_context_for_matrix(
+        **project_overlap_context_with_group_context_for_matrix(
             context,
             projected_groups=projected_groups,
         ),
@@ -88,7 +91,7 @@ def build_pair_overlap_view(
     }
 
 
-def project_overlap_context_for_matrix(
+def project_overlap_context_with_group_context_for_matrix(
     value: Any,
     *,
     projected_groups: Sequence[Mapping[str, Any]],
@@ -108,6 +111,7 @@ def project_overlap_context_for_matrix(
         projected = project_relationship_for_matrix(
             candidate_group_id,
             relationship,
+            candidate_group_context=group,
         )
         if _has_routed_overlap(projected):
             projected_relationships.append(projected)
@@ -117,20 +121,28 @@ def project_overlap_context_for_matrix(
 def project_relationship_for_matrix(
     other_candidate_group_id: str,
     relationship: Any,
+    *,
+    candidate_group_context: Mapping[str, Any] | None = None,
 ) -> dict[str, Any]:
+    context = (
+        {}
+        if candidate_group_context is None
+        else _project_candidate_group_context(candidate_group_context)
+    )
     return {
         "candidate_group_id": other_candidate_group_id,
         **_project_route_overlap(
             relationship.get("route_overlap") if isinstance(relationship, Mapping) else None
         ),
+        **context,
     }
 
 
 def _group_index(
     candidate_snapshot: Mapping[str, Any],
-) -> list[dict[str, str]]:
+) -> list[dict[str, Any]]:
     groups = sequence(candidate_snapshot.get("candidate_path_groups"), "candidate_path_groups")
-    projected_groups: list[dict[str, str]] = []
+    projected_groups: list[dict[str, Any]] = []
     seen_group_ids: set[str] = set()
     for index, group_value in enumerate(groups):
         group = mapping(group_value, f"candidate_path_groups[{index}]")
@@ -141,8 +153,71 @@ def _group_index(
         if group_id in seen_group_ids:
             raise FeatureViewProjectionError(f"duplicate candidate group id {group_id!r}")
         seen_group_ids.add(group_id)
-        projected_groups.append({"candidate_group_id": group_id})
+        projected_groups.append(
+            {
+                "candidate_group_id": group_id,
+                **_project_candidate_group_context(group),
+            }
+        )
     return projected_groups
+
+
+def _project_candidate_group_context(group: Mapping[str, Any]) -> dict[str, Any]:
+    wns = group.get("candidate_group_wns_ns")
+    path_count = group.get("candidate_group_path_count")
+    if wns is not None or path_count is not None:
+        return {
+            "candidate_group_wns_ns": _finite_number(
+                wns,
+                "candidate_group_wns_ns",
+            ),
+            "candidate_group_path_count": _non_negative_int(
+                path_count,
+                "candidate_group_path_count",
+            ),
+        }
+
+    group_timing = group.get("group_timing")
+    if isinstance(group_timing, Mapping):
+        return {
+            "candidate_group_wns_ns": _finite_number(
+                group_timing.get("worst_slack_ns"),
+                "group_timing.worst_slack_ns",
+            ),
+            "candidate_group_path_count": _non_negative_int(
+                group_timing.get("path_count"),
+                "group_timing.path_count",
+            ),
+        }
+
+    covered_paths = sequence(group.get("covered_seed_paths"), "covered_seed_paths")
+    slacks: list[float | int] = []
+    for index, path_value in enumerate(covered_paths):
+        path = mapping(path_value, f"covered_seed_paths[{index}]")
+        slack = path.get("slack_ns")
+        slacks.append(_finite_number(slack, "covered_seed_paths[].slack_ns"))
+    if not slacks:
+        raise FeatureViewProjectionError("covered_seed_paths must not be empty")
+    return {
+        "candidate_group_wns_ns": min(slacks),
+        "candidate_group_path_count": len(slacks),
+    }
+
+
+def _finite_number(value: Any, field_name: str) -> float | int:
+    if (
+        not isinstance(value, (int, float))
+        or isinstance(value, bool)
+        or not isfinite(value)
+    ):
+        raise FeatureViewProjectionError(f"{field_name} must be a finite number")
+    return value
+
+
+def _non_negative_int(value: Any, field_name: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise FeatureViewProjectionError(f"{field_name} must be a non-negative integer")
+    return value
 
 
 def _context_or_empty(value: Any) -> Mapping[str, Any]:

@@ -10,9 +10,9 @@ from fpl26_agent.features.views.group_view import (
     build_group_feature_view,
 )
 from fpl26_agent.features.views.overlap_view import (
-    OVERLAP_SUMMARY_VIEW_SCHEMA_VERSION,
+    OVERLAP_SUMMARY_WITH_GROUP_CONTEXT_VIEW_SCHEMA_VERSION,
     PAIR_OVERLAP_VIEW_SCHEMA_VERSION,
-    build_overlap_summary_view,
+    build_overlap_summary_with_group_context_view,
     build_pair_overlap_view,
 )
 from fpl26_agent.features.views.path_group_index_view import (
@@ -37,7 +37,7 @@ __all__ = [
     "GROUP_FEATURE_VIEW_SCHEMA_VERSION",
     "LLM_GLOBAL_CONTEXT_SCHEMA_VERSION",
     "MOST_CRITICAL_PATH_GROUP_VIEW_SCHEMA_VERSION",
-    "OVERLAP_SUMMARY_VIEW_SCHEMA_VERSION",
+    "OVERLAP_SUMMARY_WITH_GROUP_CONTEXT_VIEW_SCHEMA_VERSION",
     "PAIR_OVERLAP_VIEW_SCHEMA_VERSION",
     "PATH_GROUP_INDEX_VIEW_SCHEMA_VERSION",
     "PLANNING_CONTEXT_VIEW_SCHEMA_VERSION",
@@ -47,7 +47,7 @@ __all__ = [
     "build_group_feature_view",
     "build_global_feature_view",
     "build_most_critical_path_group_view",
-    "build_overlap_summary_view",
+    "build_overlap_summary_with_group_context_view",
     "build_pair_overlap_view",
     "build_path_group_index_view",
     "build_planning_context_view",

@@ -17,6 +17,9 @@ from fpl26_agent.planner_boundary.requests import (
 )
 from fpl26_agent.planner_boundary.responses import PlannerBoundaryResponse
 from fpl26_agent.planning.base import PlannedAction
+from fpl26_agent.recipes.physopt_timing_constraint import (
+    TEMPORARY_SETUP_WNS_TARGET_PARAM,
+)
 from fpl26_agent.types import ActionId
 
 
@@ -90,6 +93,9 @@ class ActionGateway:
                     "group_ids": list(request.target.group_ids),
                 },
                 "options": list(request.options),
+                TEMPORARY_SETUP_WNS_TARGET_PARAM: (
+                    request.temporary_setup_wns_target_ns
+                ),
             },
             evidence_refs=request.evidence_refs,
             planned_action=planned_action,
@@ -102,6 +108,10 @@ class ActionGateway:
         try:
             spec = self._validated_physopt_directive_spec(request.action_id)
             params = {"directive": request.directive}
+            if request.temporary_setup_wns_target_ns is not None:
+                params[TEMPORARY_SETUP_WNS_TARGET_PARAM] = (
+                    request.temporary_setup_wns_target_ns
+                )
             self.action_registry.validate_params(request.action_id, params)
         except BoundaryActionValidationError as exc:
             return _failure(request, exc.code, exc.message, field=exc.field)
@@ -134,6 +144,9 @@ class ActionGateway:
                 "planned_action": planned_action.to_json_dict(),
                 "action": spec.compact_dict(),
                 "directive": request.directive,
+                TEMPORARY_SETUP_WNS_TARGET_PARAM: (
+                    request.temporary_setup_wns_target_ns
+                ),
             },
             evidence_refs=request.evidence_refs,
             planned_action=planned_action,

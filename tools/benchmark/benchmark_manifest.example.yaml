@@ -25,7 +25,7 @@ scenarios:
       - type: list_path_groups
       - type: get_most_critical_group
       - type: get_most_critical_group
-      - type: get_overlap_summary
+      - type: get_overlap_summary_with_group_context
     max_iterations: 0
   - id: physopt_design_most_critical
     runtime: loop
@@ -43,6 +43,23 @@ scenarios:
           mode: most_critical_group
         rationale: benchmark boundary smoke
     max_iterations: 1
+  - id: physopt_design_most_critical_target_minus_0p5
+    runtime: loop
+    planner: boundary
+    controller: planner_boundary
+    requests:
+      - type: get_global_features
+      - type: list_path_groups
+      - type: get_most_critical_group
+      - type: propose_physopt
+        action_id: physopt.design
+        options:
+          - routing_opt
+        target:
+          mode: most_critical_group
+        temporary_setup_wns_target_ns: -0.5
+        rationale: benchmark boundary smoke with temporary WNS target
+    max_iterations: 1
   - id: physopt_directive_explore
     runtime: loop
     planner: boundary
@@ -53,6 +70,18 @@ scenarios:
         action_id: physopt.directive
         directive: Explore
         rationale: benchmark directive boundary smoke
+    max_iterations: 1
+  - id: physopt_directive_explore_target_minus_0p5
+    runtime: loop
+    planner: boundary
+    controller: planner_boundary
+    requests:
+      - type: get_global_features
+      - type: propose_physopt_directive
+        action_id: physopt.directive
+        directive: Explore
+        temporary_setup_wns_target_ns: -0.5
+        rationale: benchmark directive boundary smoke with temporary WNS target
     max_iterations: 1
   - id: physopt_design_smoke
     runtime: loop

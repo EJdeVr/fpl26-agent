@@ -16,10 +16,12 @@ from fpl26_agent.features.views.global_view import (
     build_global_feature_view,
 )
 from fpl26_agent.features.views.group_view import project_group_feature_entry
-from fpl26_agent.features.views.overlap_view import project_overlap_context_for_matrix
+from fpl26_agent.features.views.overlap_view import (
+    project_overlap_context_with_group_context_for_matrix,
+)
 
 LLM_CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION = (
-    "llm_physopt_candidate_path_group_snapshot_v3"
+    "llm_physopt_candidate_path_group_snapshot_v4"
 )
 
 
@@ -107,7 +109,7 @@ def _project_candidate_snapshot(
         "schema_version": LLM_CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION,
         "iteration": non_negative_int(snapshot.get("iteration", 0), "iteration"),
         "candidate_path_groups": projected_groups,
-        "cross_group_context": project_overlap_context_for_matrix(
+        "cross_group_context": project_overlap_context_with_group_context_for_matrix(
             snapshot.get("cross_group_context"),
             projected_groups=projected_groups,
         ),

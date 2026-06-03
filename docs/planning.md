@@ -94,7 +94,7 @@ Previous attempts are planner history data, not global design facts. Rejected an
 
 ## Planner Boundary Requests
 
-`src/fpl26_agent/planner_boundary/` provides a narrow Python request layer for feature views and safe physopt proposals. `PlannerBoundaryDispatcher` accepts feature request objects such as `GetGlobalFeatures`, `ListPathGroups`, `GetMostCriticalGroupFeatures`, `GetPathGroupFeatures`, `GetOverlapSummary`, `GetOverlapFeatures`, `GetRoutePressureFeatures`, and `GetRuntimeScope`.
+`src/fpl26_agent/planner_boundary/` provides a narrow Python request layer for feature views and safe physopt proposals. `PlannerBoundaryDispatcher` accepts feature request objects such as `GetGlobalFeatures`, `ListPathGroups`, `GetMostCriticalGroupFeatures`, `GetPathGroupFeatures`, `GetOverlapSummaryWithGroupContext`, `GetOverlapFeatures`, `GetRoutePressureFeatures`, and `GetRuntimeScope`.
 
 Feature requests delegate to `FeatureGateway`, which delegates to `FeatureProvider`. Responses are compact `PlannerBoundaryResponse` envelopes with structured errors for invalid requests or unknown group IDs. Runtime-scope requests may expose generated Tcl needed for execution; ordinary feature responses do not expose raw/generated Tcl text.
 
@@ -161,7 +161,7 @@ The safe integration point is:
 4. Parse a structured response into `PlannerDecision`.
 5. Let Python validate action ID and params against `ActionRegistry`.
 
-This repository does not currently implement live LLM calls, an OpenRouter client, prompt templates, network policy, or JSON schemas. When added, remote LLM access must use OpenRouter with `OPENROUTER_API_KEY` and must not contact any other LLM service.
+This repository has backend plumbing for manual terminal input, an isolated local Codex CLI process, and strict local LLM intent schemas. It does not yet implement an LLM planner, prompt templates, or an OpenRouter client. When remote LLM access is added, it must use OpenRouter with `OPENROUTER_API_KEY` and must not contact any other LLM service.
 
 ## Hard Boundary
 

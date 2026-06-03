@@ -4,6 +4,10 @@ from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
 from typing import Any, ClassVar, Literal, TypeAlias
 
+from fpl26_agent.recipes.physopt_timing_constraint import (
+    normalize_temporary_setup_wns_target,
+)
+
 
 _FORBIDDEN_ACTION_REQUEST_FIELDS = {
     "checkpoint",
@@ -75,8 +79,8 @@ class GetPathGroupFeatures:
 
 
 @dataclass(frozen=True)
-class GetOverlapSummary:
-    kind: ClassVar[str] = "get_overlap_summary"
+class GetOverlapSummaryWithGroupContext:
+    kind: ClassVar[str] = "get_overlap_summary_with_group_context"
 
 
 @dataclass(frozen=True)
@@ -131,6 +135,7 @@ class BoundaryPhysoptRequest:
     target: PhysoptTarget
     action_id: str = "physopt.design"
     options: tuple[str, ...] = ()
+    temporary_setup_wns_target_ns: float | None = None
     rationale: str = ""
     evidence_refs: tuple[str, ...] = ()
     kind: ClassVar[str] = "boundary_physopt_request"
@@ -150,6 +155,13 @@ class BoundaryPhysoptRequest:
         )
         object.__setattr__(
             self,
+            "temporary_setup_wns_target_ns",
+            normalize_temporary_setup_wns_target(
+                self.temporary_setup_wns_target_ns
+            ),
+        )
+        object.__setattr__(
+            self,
             "evidence_refs",
             _non_empty_string_tuple(self.evidence_refs, field="evidence_refs"),
         )
@@ -162,6 +174,7 @@ ProposePhysopt = BoundaryPhysoptRequest
 class BoundaryPhysoptDirectiveRequest:
     directive: str
     action_id: str = "physopt.directive"
+    temporary_setup_wns_target_ns: float | None = None
     rationale: str = ""
     evidence_refs: tuple[str, ...] = ()
     kind: ClassVar[str] = "boundary_physopt_directive_request"
@@ -175,6 +188,13 @@ class BoundaryPhysoptDirectiveRequest:
             raise ValueError("rationale must be a string")
         object.__setattr__(self, "action_id", self.action_id.strip())
         object.__setattr__(self, "directive", self.directive.strip())
+        object.__setattr__(
+            self,
+            "temporary_setup_wns_target_ns",
+            normalize_temporary_setup_wns_target(
+                self.temporary_setup_wns_target_ns
+            ),
+        )
         object.__setattr__(
             self,
             "evidence_refs",
@@ -191,7 +211,7 @@ PlannerBoundaryRequest: TypeAlias = (
     | ListPathGroups
     | GetMostCriticalGroupFeatures
     | GetPathGroupFeatures
-    | GetOverlapSummary
+    | GetOverlapSummaryWithGroupContext
     | GetOverlapFeatures
     | GetRuntimeScope
     | BoundaryPhysoptRequest
@@ -242,9 +262,9 @@ def decode_planner_boundary_request(payload: Mapping[str, Any]) -> PlannerBounda
     if kind == GetPathGroupFeatures.kind:
         _reject_unknown_fields(payload, {"kind", "group_id"})
         return GetPathGroupFeatures(group_id=payload.get("group_id"))
-    if kind == GetOverlapSummary.kind:
+    if kind == GetOverlapSummaryWithGroupContext.kind:
         _reject_unknown_fields(payload, {"kind"})
-        return GetOverlapSummary()
+        return GetOverlapSummaryWithGroupContext()
     if kind == GetOverlapFeatures.kind:
         _reject_unknown_fields(payload, {"kind", "left_group_id", "right_group_id"})
         return GetOverlapFeatures(
@@ -258,13 +278,24 @@ def decode_planner_boundary_request(payload: Mapping[str, Any]) -> PlannerBounda
         _reject_forbidden_action_fields(payload)
         _reject_unknown_fields(
             payload,
-            {"kind", "action_id", "options", "target", "rationale", "evidence_refs"},
+            {
+                "kind",
+                "action_id",
+                "options",
+                "target",
+                "temporary_setup_wns_target_ns",
+                "rationale",
+                "evidence_refs",
+            },
         )
         target = _decode_physopt_target(payload.get("target"))
         return BoundaryPhysoptRequest(
             target=target,
             action_id=payload.get("action_id", "physopt.design"),
             options=payload.get("options", ()),
+            temporary_setup_wns_target_ns=payload.get(
+                "temporary_setup_wns_target_ns"
+            ),
             rationale=payload.get("rationale", ""),
             evidence_refs=payload.get("evidence_refs", ()),
         )
@@ -272,11 +303,21 @@ def decode_planner_boundary_request(payload: Mapping[str, Any]) -> PlannerBounda
         _reject_forbidden_action_fields(payload)
         _reject_unknown_fields(
             payload,
-            {"kind", "action_id", "directive", "rationale", "evidence_refs"},
+            {
+                "kind",
+                "action_id",
+                "directive",
+                "temporary_setup_wns_target_ns",
+                "rationale",
+                "evidence_refs",
+            },
         )
         return BoundaryPhysoptDirectiveRequest(
             action_id=payload.get("action_id", "physopt.directive"),
             directive=payload.get("directive"),
+            temporary_setup_wns_target_ns=payload.get(
+                "temporary_setup_wns_target_ns"
+            ),
             rationale=payload.get("rationale", ""),
             evidence_refs=payload.get("evidence_refs", ()),
         )

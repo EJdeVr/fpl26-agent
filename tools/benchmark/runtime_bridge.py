@@ -623,11 +623,6 @@ def run_one_scenario(
             planner_decision is not None
             and planner_decision.action is not None
             and (not dry_run or planner_decision.action.params)
-            and not _defer_runtime_loop_default_params(
-                scenario_spec=scenario_spec,
-                action_id=planner_decision.action.action_id,
-                params=planner_decision.action.params,
-            )
         ):
             action_registry.validate_params(
                 planner_decision.action.action_id,

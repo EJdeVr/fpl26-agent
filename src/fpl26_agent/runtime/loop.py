@@ -596,7 +596,7 @@ def _planning_context(feature_provider: Any | None) -> Mapping[str, Any] | None:
             include_global=True,
             include_group_index=True,
             include_most_critical_group=True,
-            include_overlap_summary=True,
+            include_overlap_summary_with_group_context=True,
         )
     )
     if hasattr(context, "to_dict"):
@@ -626,9 +626,9 @@ def _snapshot_summary(planning_context: Mapping[str, Any] | None) -> Mapping[str
         timing = global_features.get("timing")
         if isinstance(timing, Mapping):
             summary["timing"] = dict(timing)
-    overlap_summary = planning_context.get("overlap_summary")
+    overlap_summary = planning_context.get("overlap_summary_with_group_context")
     if isinstance(overlap_summary, Mapping):
-        summary["overlap_summary_available"] = True
+        summary["overlap_summary_with_group_context_available"] = True
     return summary
 
 

@@ -26,6 +26,11 @@ from fpl26_agent.recipes.physopt_portfolio import (
     ALLOWED_PHYSOPT_OPTION_NAMES,
     PhysoptPortfolioRecipe,
 )
+from fpl26_agent.recipes.physopt_timing_constraint import (
+    TEMPORARY_SETUP_WNS_TARGET_MAX_NS,
+    TEMPORARY_SETUP_WNS_TARGET_MIN_NS,
+    TEMPORARY_SETUP_WNS_TARGET_PARAM,
+)
 from fpl26_agent.types import ActionId, EquivalenceMode
 
 
@@ -210,6 +215,7 @@ def _physopt_params_schema() -> dict[str, Any]:
                     "pattern": "^(pg_[0-9a-f]{10}([0-9a-f]{2})?|PG_AUTO_[0-9]+)$",
                 },
             },
+            TEMPORARY_SETUP_WNS_TARGET_PARAM: _temporary_setup_wns_target_schema(),
             "evidence_used": {
                 "type": "array",
                 "maxItems": 24,
@@ -250,6 +256,7 @@ def _physopt_directive_params_schema() -> dict[str, Any]:
                 "type": "string",
                 "enum": list(PHYSOPT_DIRECTIVE_NAMES),
             },
+            TEMPORARY_SETUP_WNS_TARGET_PARAM: _temporary_setup_wns_target_schema(),
             "evidence_used": {
                 "type": "array",
                 "maxItems": 24,
@@ -266,6 +273,14 @@ def _physopt_directive_params_schema() -> dict[str, Any]:
                 "items": {"type": "string", "minLength": 1},
             },
         },
+    }
+
+
+def _temporary_setup_wns_target_schema() -> dict[str, Any]:
+    return {
+        "type": "number",
+        "minimum": TEMPORARY_SETUP_WNS_TARGET_MIN_NS,
+        "maximum": TEMPORARY_SETUP_WNS_TARGET_MAX_NS,
     }
 
 
@@ -324,6 +339,9 @@ def _execution_result(
             "physopt_directive_name",
             "target_candidate_group_ids",
             "physopt_command",
+            "temporary_timing_constraint",
+            "temporary_setup_wns_target_effective_ns",
+            "temporary_setup_wns_target_source",
             "reports",
             "local_timing",
             "global_timing",

@@ -284,6 +284,23 @@ class LoggingConfig:
 
 
 @dataclass(frozen=True)
+class RuntimeConfig:
+    run_wall_time_limit_sec: int
+    no_promotion_attempt_limit: int
+
+
+@dataclass(frozen=True)
+class LlmConfig:
+    enabled: bool
+    backend: str
+    debug: bool
+    prompt_timeout_sec: int
+    codex_cli_executable: str
+    codex_reasoning_effort: str
+    max_feature_request_rounds_per_iteration: int
+
+
+@dataclass(frozen=True)
 class AgentConfig:
     schema_version: int
     contest_clock: str
@@ -294,6 +311,8 @@ class AgentConfig:
     feature_extraction: FeatureExtractionConfig
     policy: PolicyThresholds
     logging: LoggingConfig
+    runtime: RuntimeConfig
+    llm: LlmConfig
     repo_root: Path
     config_path: Path
     benchmark_id: str | None = None
@@ -382,6 +401,8 @@ def load_config(
     )
     policy_raw = _require_mapping(raw, "policy")
     logging_raw = _require_mapping(raw, "logging")
+    runtime_raw = _optional_mapping(raw, "runtime")
+    llm_raw = _optional_mapping(raw, "llm")
 
     return AgentConfig(
         schema_version=schema_version,
@@ -646,6 +667,48 @@ def load_config(
             level=_require_nonempty_str(logging_raw, "level").upper(),
             json=_require_bool(logging_raw, "json"),
         ),
+        runtime=RuntimeConfig(
+            run_wall_time_limit_sec=_optional_positive_int(
+                runtime_raw,
+                "run_wall_time_limit_sec",
+                default=5400,
+            ),
+            no_promotion_attempt_limit=_optional_positive_int(
+                runtime_raw,
+                "no_promotion_attempt_limit",
+                default=5,
+            ),
+        ),
+        llm=LlmConfig(
+            enabled=_optional_bool(llm_raw, "enabled", default=False),
+            backend=_optional_enum(
+                llm_raw,
+                "backend",
+                default="manual",
+                allowed={"manual", "codex"},
+            ),
+            debug=_optional_bool(llm_raw, "debug", default=False),
+            prompt_timeout_sec=_optional_positive_int(
+                llm_raw,
+                "prompt_timeout_sec",
+                default=120,
+            ),
+            codex_cli_executable=_optional_nonempty_str(
+                llm_raw,
+                "codex_cli_executable",
+                default="codex",
+            ),
+            codex_reasoning_effort=_optional_nonempty_str(
+                llm_raw,
+                "codex_reasoning_effort",
+                default="low",
+            ),
+            max_feature_request_rounds_per_iteration=_optional_positive_int(
+                llm_raw,
+                "max_feature_request_rounds_per_iteration",
+                default=1,
+            ),
+        ),
         repo_root=root,
         config_path=path,
         benchmark_id=benchmark_id,
@@ -823,6 +886,32 @@ def _require_nonempty_str(mapping: Mapping[str, Any], key: str) -> str:
     value = mapping.get(key)
     if not isinstance(value, str) or not value.strip():
         raise ValueError(f"Config key '{key}' must be a non-empty string")
+    return value
+
+
+def _optional_nonempty_str(
+    mapping: Mapping[str, Any],
+    key: str,
+    *,
+    default: str,
+) -> str:
+    value = mapping.get(key, default)
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Config key '{key}' must be a non-empty string")
+    return value
+
+
+def _optional_enum(
+    mapping: Mapping[str, Any],
+    key: str,
+    *,
+    default: str,
+    allowed: set[str],
+) -> str:
+    value = _optional_nonempty_str(mapping, key, default=default)
+    if value not in allowed:
+        choices = ", ".join(sorted(allowed))
+        raise ValueError(f"Config key '{key}' must be one of: {choices}")
     return value
 
 

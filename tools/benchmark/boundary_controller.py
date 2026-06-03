@@ -17,7 +17,7 @@ from fpl26_agent.planner_boundary import (
     GetGlobalFeatures,
     GetMostCriticalGroupFeatures,
     GetOverlapFeatures,
-    GetOverlapSummary,
+    GetOverlapSummaryWithGroupContext,
     GetPathGroupFeatures,
     GetRoutePressureFeatures,
     GetRuntimeScope,
@@ -27,6 +27,9 @@ from fpl26_agent.planner_boundary import (
     decode_planner_boundary_request,
 )
 from fpl26_agent.planner_boundary.requests import request_kind
+from fpl26_agent.recipes.physopt_timing_constraint import (
+    TEMPORARY_SETUP_WNS_TARGET_PARAM,
+)
 from fpl26_agent.planning import PlannerDecision, PlanningRequest
 
 
@@ -147,8 +150,14 @@ def dry_run_boundary_trace(
                 if isinstance(request, BoundaryPhysoptRequest):
                     record["options"] = list(request.options)
                     record["target"] = _target_dict(request)
+                    record[TEMPORARY_SETUP_WNS_TARGET_PARAM] = (
+                        request.temporary_setup_wns_target_ns
+                    )
                 if isinstance(request, BoundaryPhysoptDirectiveRequest):
                     record["directive"] = request.directive
+                    record[TEMPORARY_SETUP_WNS_TARGET_PARAM] = (
+                        request.temporary_setup_wns_target_ns
+                    )
         trace.append(record)
     return tuple(trace)
 
@@ -300,8 +309,8 @@ def build_planner_boundary_get_all_features_artifact(
         dispatcher.handle(most_request),
     )
 
-    overlap_summary_request = GetOverlapSummary()
-    responses["get_overlap_summary"] = _feature_response_record(
+    overlap_summary_request = GetOverlapSummaryWithGroupContext()
+    responses["get_overlap_summary_with_group_context"] = _feature_response_record(
         overlap_summary_request,
         dispatcher.handle(overlap_summary_request),
     )
@@ -447,9 +456,15 @@ def _request_payload(request: object) -> dict[str, Any]:
         payload["action_id"] = request.action_id
         payload["options"] = list(request.options)
         payload["target"] = _target_dict(request)
+        payload[TEMPORARY_SETUP_WNS_TARGET_PARAM] = (
+            request.temporary_setup_wns_target_ns
+        )
     elif isinstance(request, BoundaryPhysoptDirectiveRequest):
         payload["action_id"] = request.action_id
         payload["directive"] = request.directive
+        payload[TEMPORARY_SETUP_WNS_TARGET_PARAM] = (
+            request.temporary_setup_wns_target_ns
+        )
     return payload
 
 
@@ -506,6 +521,9 @@ def _response_trace(
         record["action_id"] = boundary_request.action_id
         record["options"] = list(boundary_request.options)
         record["target"] = _target_dict(boundary_request)
+        record[TEMPORARY_SETUP_WNS_TARGET_PARAM] = (
+            boundary_request.temporary_setup_wns_target_ns
+        )
         record["validation_source"] = "ActionGateway/ActionRegistry"
         if response.planned_action is not None:
             planned = response.planned_action.to_json_dict()
@@ -522,6 +540,9 @@ def _response_trace(
     if isinstance(boundary_request, BoundaryPhysoptDirectiveRequest):
         record["action_id"] = boundary_request.action_id
         record["directive"] = boundary_request.directive
+        record[TEMPORARY_SETUP_WNS_TARGET_PARAM] = (
+            boundary_request.temporary_setup_wns_target_ns
+        )
         record["validation_source"] = "ActionGateway/ActionRegistry"
         if response.planned_action is not None:
             record["planned_action"] = response.planned_action.to_json_dict()

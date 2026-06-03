@@ -91,11 +91,19 @@ Use the manifest `physopt_design_most_critical` scenario for controller-boundary
 python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --filter vexriscv_re-place_2025.1 --scenarios feature_extraction,physopt_design_most_critical --max-dcps 1 --compile-worker always
 ```
 
+Use `physopt_design_most_critical_target_minus_0p5` to prove the same scoped path-group action with `temporary_setup_wns_target_ns: -0.5`. The recipe applies the temporary contest-clock constraint only around `phys_opt_design`, restores the original constraint, and records global and local before/after timing in the original absolute constraint sense:
+
+```powershell
+python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --filter vexriscv_re-place_2025.1 --scenarios physopt_design_most_critical_target_minus_0p5 --max-dcps 1 --max-iterations 1 --compile-worker always
+```
+
 Use the manifest `physopt_directive_explore` scenario for controller-boundary directive proof. It proposes `physopt.directive` with `Explore`, validates through `ActionGateway` and `ActionRegistry`, and executes `phys_opt_design -directive Explore` through the normal runtime loop:
 
 ```powershell
 python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --filter vexriscv_re-place_2025.1 --scenarios physopt_directive_explore --max-dcps 1 --max-iterations 1 --compile-worker always
 ```
+
+Use `physopt_directive_explore_target_minus_0p5` to prove directive execution with the same temporary target wrapper. The Vivado directive command remains exactly `phys_opt_design -directive Explore`.
 
 These runs require Vivado, Java/RapidWright, and local benchmark DCPs. Run them outside restrictive sandboxes so external tools can start.
 
@@ -122,9 +130,13 @@ Important fields:
 
 Planner-boundary scenarios use `controller: planner_boundary`, `planner: boundary` for action scenarios, and compact request records such as `get_global_features`, `list_path_groups`, `get_most_critical_group`, `propose_physopt`, and `propose_physopt_directive`. The benchmark rejects raw Tcl, generated Tcl text, checkpoint paths, direct recipe params, and arbitrary Vivado path-group names in boundary request records.
 
+`propose_physopt` and `propose_physopt_directive` may include `temporary_setup_wns_target_ns` between `-20.0` and `0.0` ns. Benchmark traces and recipe provenance record the requested target, original period/WNS, temporary period, original/restored waveforms, and whether the temporary constraint was applied and restored.
+
+When a physopt request omits `temporary_setup_wns_target_ns` and the measured contest-clock setup WNS is positive, recipes automatically use an effective temporary target of `-0.2` ns. Provenance records this as `temporary_setup_wns_target_source: auto_positive_wns_default`.
+
 When a manifest is supplied, `--scenarios` filters manifest scenario IDs. Without a manifest, `--scenarios` keeps the ad hoc CLI scenario behavior.
 
-The light convention is `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1`, one iteration, scripted `physopt.design`, the manifest `physopt_design_most_critical` boundary scenario, or the manifest `physopt_directive_explore` directive-boundary scenario.
+The light convention is `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1`, one iteration, scripted `physopt.design`, the manifest `physopt_design_most_critical` boundary scenario, the manifest `physopt_directive_explore` directive-boundary scenario, or their `*_target_minus_0p5` temporary-target variants when proving the timing-target wrapper.
 
 ## Outputs
 
@@ -149,7 +161,7 @@ If a field is unavailable, the file should still exist and say why.
 
 Planner-boundary scenarios include `controller` and compact `boundary_request_trace` evidence in `summary.json`, `summary.md`, and `planner_trace.jsonl`. The trace records decoded request class, dispatcher/gateway, FeatureProvider group provenance, ActionGateway/ActionRegistry validation, raw-Tcl rejection status, and the planned action returned to the runtime loop.
 
-Completed runtime scenarios also include `planner_boundary_get_all_features_path` in `summary.json` and write `artifacts/planner_boundary_get_all_features.json`. This file records the exact `PlannerBoundaryResponse` envelopes for `get_global_features`, `list_path_groups`, `get_most_critical_group_features`, `get_group_features` for every emitted group, `get_overlap_summary`, `get_overlap_features` for every deterministic group pair, `get_runtime_scope` for the emitted groups, and a list of group-scoped `get_route_pressure_features` responses. Each route-utilization payload contains only `candidate_group_id`, `route_utilization_bbox_tiles`, `routing_pip_utilization`, and `sliding_window_pip_utilization`. Full-design route utilization is not requested or represented in this artifact because it is too heavy for large designs.
+Completed runtime scenarios also include `planner_boundary_get_all_features_path` in `summary.json` and write `artifacts/planner_boundary_get_all_features.json`. This file records the exact `PlannerBoundaryResponse` envelopes for `get_global_features`, `list_path_groups`, `get_most_critical_group_features`, `get_group_features` for every emitted group, `get_overlap_summary_with_group_context`, `get_overlap_features` for every deterministic group pair, `get_runtime_scope` for the emitted groups, and a list of group-scoped `get_route_pressure_features` responses. The overlap summary includes each overlapping candidate group's route-overlap fields plus `candidate_group_wns_ns` and `candidate_group_path_count` from existing emitted group evidence. Each route-utilization payload contains only `candidate_group_id`, `route_utilization_bbox_tiles`, `routing_pip_utilization`, and `sliding_window_pip_utilization`. Full-design route utilization is not requested or represented in this artifact because it is too heavy for large designs.
 
 ## Diagnostics Profile
 

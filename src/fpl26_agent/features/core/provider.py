@@ -27,9 +27,9 @@ from fpl26_agent.features.views.group_view import (
     build_group_feature_view,
 )
 from fpl26_agent.features.views.overlap_view import (
-    OVERLAP_SUMMARY_VIEW_SCHEMA_VERSION,
+    OVERLAP_SUMMARY_WITH_GROUP_CONTEXT_VIEW_SCHEMA_VERSION,
     PAIR_OVERLAP_VIEW_SCHEMA_VERSION,
-    build_overlap_summary_view,
+    build_overlap_summary_with_group_context_view,
     build_pair_overlap_view,
 )
 from fpl26_agent.features.views.path_group_index_view import (
@@ -433,14 +433,16 @@ class FeatureProvider:
             ),
         )
 
-    def get_overlap_summary(self) -> Mapping[str, Any]:
+    def get_overlap_summary_with_group_context(self) -> Mapping[str, Any]:
         result = self.get_full_production_result()
         return self._cached_view(
-            stage="overlap_summary",
-            schema_version=OVERLAP_SUMMARY_VIEW_SCHEMA_VERSION,
+            stage="overlap_summary_with_group_context",
+            schema_version=OVERLAP_SUMMARY_WITH_GROUP_CONTEXT_VIEW_SCHEMA_VERSION,
             config={},
             dependency_values=(result.feature_snapshot.candidate_path_group_snapshot,),
-            compute=lambda: build_overlap_summary_view(result.feature_snapshot),
+            compute=lambda: build_overlap_summary_with_group_context_view(
+                result.feature_snapshot
+            ),
         )
 
     def get_runtime_scope(self, group_ids: Sequence[str]) -> Mapping[str, Any]:

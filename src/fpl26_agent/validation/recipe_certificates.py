@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import json
+import math
 from dataclasses import dataclass
 from enum import Enum
 from pathlib import Path
@@ -1669,6 +1670,18 @@ def _validate_physopt_certificate(
         "physopt global timing before/after is incomplete",
     )
     _expect(
+        _valid_temporary_timing_constraint(
+            scope_data.get("temporary_timing_constraint")
+        ),
+        errors,
+        "physopt temporary timing constraint was not safely restored",
+    )
+    _expect(
+        _valid_temporary_setup_wns_target_metadata(scope_data),
+        errors,
+        "physopt temporary WNS target metadata is invalid",
+    )
+    _expect(
         isinstance(scope_data.get("timeout_sec"), int) and scope_data["timeout_sec"] > 0,
         errors,
         "physopt timeout_sec must be a positive integer",
@@ -1744,6 +1757,18 @@ def _validate_physopt_directive_certificate(payload: Mapping[str, Any]) -> list[
         _valid_physopt_global_timing(scope_data.get("global_timing")),
         errors,
         "physopt directive global timing before/after is incomplete",
+    )
+    _expect(
+        _valid_temporary_timing_constraint(
+            scope_data.get("temporary_timing_constraint")
+        ),
+        errors,
+        "physopt directive temporary timing constraint was not safely restored",
+    )
+    _expect(
+        _valid_temporary_setup_wns_target_metadata(scope_data),
+        errors,
+        "physopt directive temporary WNS target metadata is invalid",
     )
     _expect(
         isinstance(scope_data.get("timeout_sec"), int) and scope_data["timeout_sec"] > 0,
@@ -1911,6 +1936,49 @@ def _valid_physopt_global_timing(value: object) -> bool:
         if not isinstance(item.get("report_file"), str):
             return False
     return True
+
+
+def _valid_temporary_timing_constraint(value: object) -> bool:
+    if value is None:
+        return True
+    if not isinstance(value, Mapping):
+        return False
+    if value.get("applied") is not True:
+        return False
+    if value.get("restored") is not True:
+        return False
+    if value.get("generated_clock_rejected") is not False:
+        return False
+    if not isinstance(value.get("clock_name"), str) or not value["clock_name"]:
+        return False
+    if not isinstance(value.get("clock_source"), str) or not value["clock_source"]:
+        return False
+    for key in (
+        "requested_setup_wns_target_ns",
+        "original_period_ns",
+        "original_setup_wns_ns",
+        "temporary_period_ns",
+        "vivado_original_period_ns",
+    ):
+        if not _is_number(value.get(key)):
+            return False
+    if float(value["temporary_period_ns"]) <= 0.0:
+        return False
+    if abs(float(value["original_period_ns"]) - float(value["vivado_original_period_ns"])) > 0.000001:
+        return False
+    original_waveform = value.get("original_waveform_ns")
+    temporary_waveform = value.get("temporary_waveform_ns")
+    if not _valid_waveform_values(original_waveform):
+        return False
+    if not _valid_waveform_values(temporary_waveform):
+        return False
+    return len(original_waveform) == len(temporary_waveform)
+
+
+def _valid_waveform_values(value: object) -> bool:
+    if not isinstance(value, list) or len(value) < 2 or len(value) % 2 != 0:
+        return False
+    return all(_is_number(item) for item in value)
 
 
 def _validate_selective_reroute_certificate(payload: Mapping[str, Any]) -> list[str]:
@@ -2516,6 +2584,23 @@ def _changed_objects_match(left: object, right: object) -> bool:
         if set(_string_list(left.get(key))) != set(_string_list(right.get(key))):
             return False
     return True
+
+
+def _valid_temporary_setup_wns_target_metadata(
+    scope_data: Mapping[str, Any],
+) -> bool:
+    source = scope_data.get("temporary_setup_wns_target_source")
+    effective_target = scope_data.get("temporary_setup_wns_target_effective_ns")
+    if source == "none":
+        return effective_target is None
+    if source not in {"planner_requested", "auto_positive_wns_default"}:
+        return False
+    if isinstance(effective_target, bool) or not isinstance(
+        effective_target,
+        (int, float),
+    ):
+        return False
+    return math.isfinite(float(effective_target))
 
 
 def _repair_scope_match(left: object, right: object) -> bool:

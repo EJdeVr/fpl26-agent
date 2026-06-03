@@ -57,9 +57,15 @@ The runtime loop can execute:
 
 Path groups are optional. With no path-group params, the recipe runs global `phys_opt_design` plus the selected options. Use `target_path_group_ids` for generated candidate group IDs from the current evidence-first `candidate_path_group_snapshot`. Planner-supplied Tcl and arbitrary Vivado path-group names are never execution authority.
 
+`temporary_setup_wns_target_ns` is an optional per-call aggressiveness knob. When supplied, the recipe computes a temporary contest-clock period from the current measured contest-clock period and WNS, reissues the contest clock constraint before `phys_opt_design`, restores the original clock constraint immediately after `phys_opt_design`, and only then records after-timing and writes the candidate checkpoint. The recorded global and path-group before/after timing remains in the original absolute constraint sense. The value must be between `-20.0` and `0.0` ns.
+
+If the planner omits `temporary_setup_wns_target_ns` and the measured contest-clock setup WNS is already positive, physopt recipes automatically use `-0.2` ns as the effective temporary target. Provenance records `temporary_setup_wns_target_effective_ns` and `temporary_setup_wns_target_source`, where the source is `planner_requested`, `auto_positive_wns_default`, or `none`.
+
 The external planner boundary accepts only `physopt.design` plus target modes of `global`, `most_critical_group`, or explicit generated group IDs. `ActionGateway` validates generated group IDs through `FeatureProvider`, validates options against the allowed list, and returns a `PlannedAction` for the normal runtime loop. It does not expose raw Tcl, generated Tcl, arbitrary params, checkpoint paths, or Vivado path-group names.
 
 `physopt.directive` is a separate Vivado-only action for AMD directive flows. It wraps `PhysoptDirectiveRecipe` and always runs exactly `phys_opt_design -directive <Directive>`. Directives are case-sensitive and limited to `Default`, `Explore`, `AggressiveExplore`, `ExploreWithHoldFix`, `ExploreWithAggressiveHoldFix`, `AddRetime`, `AlternateFlowWithRetiming`, `AlternateReplication`, `AggressiveFanoutOpt`, and `RuntimeOptimized`. It does not accept `physopt_options`, path groups, raw Tcl, generated Tcl, or arbitrary Vivado args.
+
+`physopt.directive` also accepts `temporary_setup_wns_target_ns`; the temporary clock wrapper is outside the directive command, so the Vivado command remains exactly `phys_opt_design -directive <Directive>` and does not mix directive mode with other Vivado args.
 
 The external planner boundary exposes `physopt.directive` through `propose_physopt_directive` / `BoundaryPhysoptDirectiveRequest`. `ActionGateway` validates the directive through `ActionRegistry` and returns a `PlannedAction` for the normal runtime loop. Directive requests have no target field because Vivado directive mode is intentionally not mixed with option or path-group arguments.
 

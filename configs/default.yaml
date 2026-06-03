@@ -84,3 +84,16 @@ policy:
 logging:
   level: INFO
   json: false
+
+runtime:
+  run_wall_time_limit_sec: 5400
+  no_promotion_attempt_limit: 5
+
+llm:
+  enabled: false
+  backend: manual
+  debug: false
+  prompt_timeout_sec: 120
+  codex_cli_executable: codex
+  codex_reasoning_effort: low
+  max_feature_request_rounds_per_iteration: 1

@@ -16,6 +16,15 @@ from fpl26_agent.recipes.base import (
 )
 from fpl26_agent.sessions.vivado_session import CandidateGroupPhysOptRun
 from fpl26_agent.types import ActionId
+from fpl26_agent.recipes.physopt_timing_constraint import (
+    EffectiveTemporarySetupWnsTarget,
+    TEMPORARY_SETUP_WNS_TARGET_PARAM,
+    TEMPORARY_SETUP_WNS_TARGET_SOURCE_NONE,
+    TEMPORARY_SETUP_WNS_TARGET_SOURCE_PARAM,
+    build_temporary_timing_constraint,
+    normalize_temporary_setup_wns_target,
+    resolve_effective_temporary_setup_wns_target,
+)
 
 
 PHYSOPT_DIRECTIVE_RECIPE_NAME = "physopt_directive"
@@ -44,6 +53,7 @@ PHYSOPT_DIRECTIVE_TOOL_FAILED = "physopt_directive_tool_failed"
 class PhysoptDirectiveNormalizedParams:
     directive: str
     timeout_sec: int
+    temporary_setup_wns_target_ns: float | None = None
     evidence_used: tuple[str, ...] = ()
     expected_risks: tuple[str, ...] = ()
     post_run_checks: tuple[str, ...] = ()
@@ -57,6 +67,8 @@ class PhysoptDirectiveNormalizedParams:
             "directive": self.directive,
             "timeout_sec": self.timeout_sec,
         }
+        if self.temporary_setup_wns_target_ns is not None:
+            params[TEMPORARY_SETUP_WNS_TARGET_PARAM] = self.temporary_setup_wns_target_ns
         if self.evidence_used:
             params["evidence_used"] = list(self.evidence_used)
         if self.expected_risks:
@@ -71,6 +83,7 @@ class PhysoptDirectiveNormalizedParams:
         preset_ref: str | None,
         source_checkpoint_identity: Mapping[str, Any] | None,
         physopt_run: CandidateGroupPhysOptRun | None = None,
+        effective_temporary_target: EffectiveTemporarySetupWnsTarget | None = None,
     ) -> dict[str, Any]:
         return {
             "preset_ref": preset_ref,
@@ -89,6 +102,21 @@ class PhysoptDirectiveNormalizedParams:
             "local_timing": [],
             "global_timing": {} if physopt_run is None else _global_timing_summary(physopt_run),
             "cleanup_succeeded": None if physopt_run is None else physopt_run.cleanup_succeeded,
+            "temporary_timing_constraint": (
+                None
+                if physopt_run is None
+                else _json_ready(physopt_run.temporary_timing_constraint)
+            ),
+            "temporary_setup_wns_target_effective_ns": (
+                None
+                if effective_temporary_target is None
+                else effective_temporary_target.target_ns
+            ),
+            TEMPORARY_SETUP_WNS_TARGET_SOURCE_PARAM: (
+                TEMPORARY_SETUP_WNS_TARGET_SOURCE_NONE
+                if effective_temporary_target is None
+                else effective_temporary_target.source
+            ),
             "evidence_used": list(self.evidence_used),
             "expected_risks": list(self.expected_risks),
             "post_run_checks": list(self.post_run_checks),
@@ -116,14 +144,34 @@ class PhysoptDirectiveRecipe:
                 normalized=normalized,
             )
 
+        effective_temporary_target: EffectiveTemporarySetupWnsTarget | None = None
         action_params = normalized.to_action_params()
         physopt_run: CandidateGroupPhysOptRun | None = None
         try:
             if request.open_checkpoint_before_execution:
                 request.vivado_session.open_checkpoint(request.scratch_checkpoint_path)
+            effective_temporary_target = resolve_effective_temporary_setup_wns_target(
+                requested_target_ns=normalized.temporary_setup_wns_target_ns,
+                snapshot=request.snapshot,
+            )
+            action_params = _action_params_with_effective_temporary_target(
+                action_params,
+                effective_temporary_target,
+            )
+            temporary_constraint = build_temporary_timing_constraint(
+                target_setup_wns_ns=effective_temporary_target.target_ns,
+                snapshot=request.snapshot,
+                contest_clock=request.contest_clock,
+            )
+            session_temporary_constraint = (
+                None
+                if temporary_constraint is None
+                else temporary_constraint.to_session_dict()
+            )
             physopt_run = request.vivado_session.run_physopt_directive_design(
                 preset_name=request.action_id,
                 directive=normalized.directive,
+                temporary_timing_constraint=session_temporary_constraint,
                 report_dir=_report_dir(request),
                 timeout_sec=normalized.timeout_sec,
             )
@@ -135,6 +183,7 @@ class PhysoptDirectiveRecipe:
                 failure_reason_code=PHYSOPT_DIRECTIVE_TOOL_FAILED,
                 normalized=normalized,
                 physopt_run=physopt_run,
+                effective_temporary_target=effective_temporary_target,
                 failure_detail=f"{exc.__class__.__name__}: {exc}",
             )
 
@@ -144,6 +193,7 @@ class PhysoptDirectiveRecipe:
             mutation_status=RecipeMutationStatus.MUTATED_SCRATCH,
             normalized=normalized,
             physopt_run=physopt_run,
+            effective_temporary_target=effective_temporary_target,
         )
         return RecipeExecutionResult.mutated_scratch(
             scratch_checkpoint_path=request.scratch_checkpoint_path,
@@ -162,6 +212,7 @@ def normalize_physopt_directive_params(
         raise ValueError(UNSUPPORTED_PHYSOPT_DIRECTIVE_ACTION)
     unexpected = set(params) - {
         "directive",
+        TEMPORARY_SETUP_WNS_TARGET_PARAM,
         "timeout_sec",
         "evidence_used",
         "expected_risks",
@@ -177,6 +228,9 @@ def normalize_physopt_directive_params(
     return PhysoptDirectiveNormalizedParams(
         directive=directive,
         timeout_sec=estimated_runtime_sec,
+        temporary_setup_wns_target_ns=normalize_temporary_setup_wns_target(
+            params.get(TEMPORARY_SETUP_WNS_TARGET_PARAM)
+        ),
         evidence_used=_string_tuple(params.get("evidence_used"), "evidence_used"),
         expected_risks=_string_tuple(params.get("expected_risks"), "expected_risks"),
         post_run_checks=_string_tuple(params.get("post_run_checks"), "post_run_checks"),
@@ -185,6 +239,17 @@ def normalize_physopt_directive_params(
 
 def is_physopt_directive_action(action_id: str) -> bool:
     return action_id in PHYSOPT_DIRECTIVE_ACTION_IDS
+
+
+def _action_params_with_effective_temporary_target(
+    action_params: Mapping[str, Any],
+    effective_temporary_target: EffectiveTemporarySetupWnsTarget,
+) -> dict[str, Any]:
+    result = dict(action_params)
+    if effective_temporary_target.target_ns is not None:
+        result[TEMPORARY_SETUP_WNS_TARGET_PARAM] = effective_temporary_target.target_ns
+    result[TEMPORARY_SETUP_WNS_TARGET_SOURCE_PARAM] = effective_temporary_target.source
+    return result
 
 
 def _global_timing_summary(run: CandidateGroupPhysOptRun) -> dict[str, Any]:
@@ -205,6 +270,7 @@ def _failed_result(
     failure_reason_code: str,
     normalized: PhysoptDirectiveNormalizedParams | None = None,
     physopt_run: CandidateGroupPhysOptRun | None = None,
+    effective_temporary_target: EffectiveTemporarySetupWnsTarget | None = None,
     failure_detail: str | None = None,
 ) -> RecipeExecutionResult:
     provenance = _provenance(
@@ -214,6 +280,7 @@ def _failed_result(
         failure_reason_code=failure_reason_code,
         normalized=normalized,
         physopt_run=physopt_run,
+        effective_temporary_target=effective_temporary_target,
         failure_detail=failure_detail,
     )
     return RecipeExecutionResult.failed(
@@ -231,6 +298,7 @@ def _provenance(
     mutation_status: RecipeMutationStatus,
     normalized: PhysoptDirectiveNormalizedParams | None = None,
     physopt_run: CandidateGroupPhysOptRun | None = None,
+    effective_temporary_target: EffectiveTemporarySetupWnsTarget | None = None,
     failure_reason_code: str | None = None,
     failure_detail: str | None = None,
 ) -> RecipeProvenance:
@@ -254,6 +322,11 @@ def _provenance(
             "local_timing": [],
             "global_timing": {},
             "cleanup_succeeded": None,
+            "temporary_timing_constraint": None,
+            "temporary_setup_wns_target_effective_ns": None,
+            TEMPORARY_SETUP_WNS_TARGET_SOURCE_PARAM: (
+                TEMPORARY_SETUP_WNS_TARGET_SOURCE_NONE
+            ),
             "evidence_used": [],
             "expected_risks": [],
             "post_run_checks": [],
@@ -266,6 +339,7 @@ def _provenance(
                 request.source_checkpoint_identity
             ),
             physopt_run=physopt_run,
+            effective_temporary_target=effective_temporary_target,
         )
         if failure_detail is not None:
             scope_data["failure_detail"] = failure_detail
@@ -327,6 +401,16 @@ def _report_dir(request: RecipeExecutionRequest) -> Path:
 def _safe_report_segment(value: str) -> str:
     cleaned = re.sub(r"[^A-Za-z0-9_.-]", "_", value)
     return cleaned or "physopt_directive_candidate"
+
+
+def _json_ready(value: Any) -> Any:
+    if isinstance(value, Path):
+        return str(value)
+    if isinstance(value, Mapping):
+        return {str(key): _json_ready(item) for key, item in value.items()}
+    if isinstance(value, (tuple, list)):
+        return [_json_ready(item) for item in value]
+    return value
 
 
 def _string_tuple(value: Any, field_name: str) -> tuple[str, ...]:

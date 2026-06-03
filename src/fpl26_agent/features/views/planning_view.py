@@ -18,7 +18,7 @@ class FeatureViewProvider(Protocol):
         left_group_id: str,
         right_group_id: str,
     ) -> Mapping[str, Any]: ...
-    def get_overlap_summary(self) -> Mapping[str, Any]: ...
+    def get_overlap_summary_with_group_context(self) -> Mapping[str, Any]: ...
     def get_runtime_scope(self, group_ids: Sequence[str]) -> Mapping[str, Any]: ...
 
 
@@ -29,7 +29,7 @@ class FeatureViewRequest:
     include_most_critical_group: bool = False
     group_ids: tuple[str, ...] = ()
     overlap_pairs: tuple[tuple[str, str], ...] = ()
-    include_overlap_summary: bool = False
+    include_overlap_summary_with_group_context: bool = False
     runtime_scope_group_ids: tuple[str, ...] = ()
 
 
@@ -41,7 +41,7 @@ class FeatureViewResponse:
     most_critical_group: Mapping[str, Any] | None = None
     groups: Mapping[str, Mapping[str, Any]] = field(default_factory=dict)
     overlap_pairs: tuple[Mapping[str, Any], ...] = ()
-    overlap_summary: Mapping[str, Any] | None = None
+    overlap_summary_with_group_context: Mapping[str, Any] | None = None
     runtime_scope: Mapping[str, Any] | None = None
     previous_attempts: tuple[Mapping[str, Any], ...] = ()
 
@@ -59,8 +59,10 @@ class FeatureViewResponse:
             }
         if self.overlap_pairs:
             payload["overlap_pairs"] = [dict(view) for view in self.overlap_pairs]
-        if self.overlap_summary is not None:
-            payload["overlap_summary"] = dict(self.overlap_summary)
+        if self.overlap_summary_with_group_context is not None:
+            payload["overlap_summary_with_group_context"] = dict(
+                self.overlap_summary_with_group_context
+            )
         if self.runtime_scope is not None:
             payload["runtime_scope"] = dict(self.runtime_scope)
         if self.previous_attempts:
@@ -96,8 +98,10 @@ def build_planning_context_view(
         ),
         groups=groups,
         overlap_pairs=overlap_pairs,
-        overlap_summary=(
-            provider.get_overlap_summary() if request.include_overlap_summary else None
+        overlap_summary_with_group_context=(
+            provider.get_overlap_summary_with_group_context()
+            if request.include_overlap_summary_with_group_context
+            else None
         ),
         runtime_scope=(
             provider.get_runtime_scope(request.runtime_scope_group_ids)

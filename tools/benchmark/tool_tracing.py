@@ -706,6 +706,7 @@ class CountingVivadoSession:
         target_candidate_group_ids,
         group_path_commands,
         cleanup_group_path_commands,
+        temporary_timing_constraint,
         report_dir,
         timeout_sec: int,
     ) -> object:
@@ -717,6 +718,7 @@ class CountingVivadoSession:
             "physopt_options": list(physopt_options),
             "path_group_names": list(path_group_names),
             "target_candidate_group_ids": list(target_candidate_group_ids),
+            "temporary_timing_constraint": json_ready(temporary_timing_constraint),
             "timeout_sec": timeout_sec,
             "status": "started",
         }
@@ -732,6 +734,7 @@ class CountingVivadoSession:
                 target_candidate_group_ids=target_candidate_group_ids,
                 group_path_commands=group_path_commands,
                 cleanup_group_path_commands=cleanup_group_path_commands,
+                temporary_timing_constraint=temporary_timing_constraint,
                 report_dir=report_dir,
                 timeout_sec=timeout_sec,
             )
@@ -755,6 +758,78 @@ class CountingVivadoSession:
             raise
         call["status"] = "succeeded"
         call["duration_sec"] = round(time.perf_counter() - started, 6)
+        call["temporary_timing_constraint_result"] = getattr(
+            result,
+            "temporary_timing_constraint",
+            None,
+        )
+        self._timeline.event(
+            "recipe.execute.end",
+            duration_sec=call["duration_sec"],
+            details={
+                "recipe_family": "physopt",
+                **call,
+                "physopt_call_count": len(self.physopt_calls),
+            },
+        )
+        return result
+
+    def run_physopt_directive_design(
+        self,
+        *,
+        preset_name: str,
+        directive: str,
+        temporary_timing_constraint,
+        report_dir,
+        timeout_sec: int,
+    ) -> object:
+        started = time.perf_counter()
+        call = {
+            "preset_name": preset_name,
+            "physopt_directive": directive,
+            "physopt_mode": "directive",
+            "physopt_options": ["-directive", directive],
+            "path_group_names": [],
+            "target_candidate_group_ids": [],
+            "temporary_timing_constraint": json_ready(temporary_timing_constraint),
+            "timeout_sec": timeout_sec,
+            "status": "started",
+        }
+        self.physopt_calls.append(call)
+        self._timeline.event("recipe.execute.start", details={"recipe_family": "physopt", **call})
+        try:
+            result = self._inner.run_physopt_directive_design(
+                preset_name=preset_name,
+                directive=directive,
+                temporary_timing_constraint=temporary_timing_constraint,
+                report_dir=report_dir,
+                timeout_sec=timeout_sec,
+            )
+        except Exception as exc:
+            call["status"] = "failed"
+            call["duration_sec"] = round(time.perf_counter() - started, 6)
+            call["error_class"] = exc.__class__.__name__
+            call["error"] = str(exc)
+            self._timeline.event(
+                "recipe.execute.end",
+                status="failed",
+                duration_sec=call["duration_sec"],
+                details={
+                    "recipe_family": "physopt",
+                    **call,
+                    "physopt_call_count": len(self.physopt_calls),
+                },
+                error=exc,
+                traceback_text=traceback.format_exc(),
+            )
+            raise
+        call["status"] = "succeeded"
+        call["duration_sec"] = round(time.perf_counter() - started, 6)
+        call["temporary_timing_constraint_result"] = getattr(
+            result,
+            "temporary_timing_constraint",
+            None,
+        )
         self._timeline.event(
             "recipe.execute.end",
             duration_sec=call["duration_sec"],

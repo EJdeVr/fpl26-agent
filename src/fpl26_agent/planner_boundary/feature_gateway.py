@@ -10,7 +10,7 @@ from fpl26_agent.planner_boundary.requests import (
     GetGlobalFeatures,
     GetMostCriticalGroupFeatures,
     GetOverlapFeatures,
-    GetOverlapSummary,
+    GetOverlapSummaryWithGroupContext,
     GetPathGroupFeatures,
     GetRoutePressureFeatures,
     GetRuntimeScope,
@@ -34,7 +34,7 @@ class FeatureProviderProtocol(Protocol):
     def get_group_index(self) -> Mapping[str, Any]: ...
     def get_group_features(self, group_id: str) -> Mapping[str, Any]: ...
     def get_most_critical_group_features(self) -> Mapping[str, Any] | None: ...
-    def get_overlap_summary(self) -> Mapping[str, Any]: ...
+    def get_overlap_summary_with_group_context(self) -> Mapping[str, Any]: ...
     def get_overlap_features(
         self,
         left_group_id: str,
@@ -73,8 +73,8 @@ class FeatureGateway:
                 return self.get_most_critical_group_features()
             if isinstance(request, GetPathGroupFeatures):
                 return self.get_group_features(request.group_id)
-            if isinstance(request, GetOverlapSummary):
-                return self.get_overlap_summary()
+            if isinstance(request, GetOverlapSummaryWithGroupContext):
+                return self.get_overlap_summary_with_group_context()
             if isinstance(request, GetOverlapFeatures):
                 return self.get_overlap_features(
                     request.left_group_id,
@@ -172,12 +172,12 @@ class FeatureGateway:
             evidence_refs=(f"feature:path_group:{group_id}",),
         )
 
-    def get_overlap_summary(self) -> PlannerBoundaryResponse:
+    def get_overlap_summary_with_group_context(self) -> PlannerBoundaryResponse:
         return self._success(
-            kind="overlap_summary",
-            request_kind=GetOverlapSummary.kind,
-            payload=self.provider.get_overlap_summary(),
-            evidence_refs=("feature:overlap_summary",),
+            kind="overlap_summary_with_group_context",
+            request_kind=GetOverlapSummaryWithGroupContext.kind,
+            payload=self.provider.get_overlap_summary_with_group_context(),
+            evidence_refs=("feature:overlap_summary_with_group_context",),
         )
 
     def get_overlap_features(
