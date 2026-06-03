@@ -748,6 +748,95 @@ class VivadoSession:
             cleanup_succeeded=success.get("cleanup_succeeded") == "true",
         )
 
+    def run_physopt_directive_design(
+        self,
+        *,
+        preset_name: str,
+        directive: str,
+        report_dir: str | Path,
+        timeout_sec: int | float,
+    ) -> CandidateGroupPhysOptRun:
+        _validate_physopt_directive_name(directive)
+        report_root = Path(report_dir).resolve()
+        report_root.mkdir(parents=True, exist_ok=True)
+        reports = _candidate_physopt_report_paths(report_root, ())
+        physopt_command = _directive_physopt_command(directive)
+        script = _directive_physopt_script(
+            project_root=self.project_root,
+            preset_name=preset_name,
+            directive=directive,
+            reports=reports,
+        )
+        result = self.run_tcl(
+            script,
+            timeout_sec=timeout_sec,
+            operation="physopt_directive",
+        )
+        output_lines = result.stdout.splitlines()
+        error_line = next(
+            (
+                line
+                for line in output_lines
+                if line.startswith("FPL26_CANDIDATE_PHYSOPT_ERROR ")
+            ),
+            None,
+        )
+        if error_line is not None:
+            raise VivadoSessionError(f"Vivado directive physopt failed: {error_line}")
+        success_line = next(
+            (
+                line
+                for line in output_lines
+                if line.startswith("FPL26_CANDIDATE_PHYSOPT ")
+            ),
+            None,
+        )
+        if success_line is None:
+            raise VivadoSessionError(
+                "Vivado directive physopt did not emit a success record"
+            )
+        success = _parse_status_fields(success_line)
+        if success.get("schema_version") != "1" or success.get("status") != "ok":
+            raise VivadoSessionError(
+                f"Malformed Vivado directive physopt record: {success_line}"
+            )
+        local_timing = tuple(
+            _parse_candidate_physopt_local_timing(line)
+            for line in output_lines
+            if line.startswith("FPL26_CANDIDATE_PHYSOPT_LOCAL_TIMING ")
+        )
+        if local_timing:
+            raise VivadoSessionError(
+                "Vivado directive physopt unexpectedly emitted local timing records"
+            )
+        global_timing = tuple(
+            _parse_candidate_physopt_global_timing(line)
+            for line in output_lines
+            if line.startswith("FPL26_CANDIDATE_PHYSOPT_GLOBAL_TIMING ")
+        )
+        if {item.label for item in global_timing} != {"before", "after"}:
+            raise VivadoSessionError(
+                "Vivado directive physopt did not emit before/after global timing records"
+            )
+        if success.get("physopt_command") != physopt_command:
+            raise VivadoSessionError(
+                f"Vivado directive physopt command mismatch: {success_line}"
+            )
+        return CandidateGroupPhysOptRun(
+            stdout=result.stdout,
+            physopt_directive=directive,
+            physopt_options=(),
+            path_group_names=(),
+            target_candidate_group_ids=(),
+            group_path_commands=(),
+            cleanup_group_path_commands=(),
+            physopt_command=physopt_command,
+            local_timing=(),
+            global_timing=global_timing,
+            reports=_json_ready(reports),
+            cleanup_succeeded=success.get("cleanup_succeeded") == "true",
+        )
+
     def run_route_repair(
         self,
         *,
@@ -1196,6 +1285,17 @@ def _candidate_physopt_command(
     return " ".join(parts)
 
 
+def _directive_physopt_command(directive: str) -> str:
+    return f"phys_opt_design -directive {directive}"
+
+
+def _validate_physopt_directive_name(directive: str) -> None:
+    if not isinstance(directive, str) or not directive:
+        raise ValueError("directive must be a non-empty string")
+    if not directive.replace("_", "").isalnum():
+        raise ValueError(f"Invalid physopt directive: {directive!r}")
+
+
 def _validate_physopt_options(options: Sequence[str]) -> None:
     for option in options:
         if not isinstance(option, str) or not option.startswith("-"):
@@ -1509,6 +1609,97 @@ def _validate_tcl_snippet(command: str, *, field_name: str) -> None:
         "group_path -name" in lowered or "group_path -default" in lowered
     ):
         raise ValueError(f"{field_name} contains unsupported group_path Tcl")
+
+
+def _directive_physopt_script(
+    *,
+    project_root: Path,
+    preset_name: str,
+    directive: str,
+    reports: Mapping[str, object],
+) -> str:
+    report_dir = Path(str(reports["report_dir"]))
+    command = _directive_physopt_command(directive)
+    return "\n".join(
+        [
+            _TCL_STATUS_HELPERS,
+            f"source {tcl_word(project_root / 'tcl' / 'feature_extraction.tcl')}",
+            "",
+            r"""
+proc fpl26_candidate_physopt_emit_global_timing {label report_file} {
+    set summary_text [report_timing_summary -return_string -no_detailed_paths]
+    set summary_values [fpl26_feature_parse_timing_summary_values $summary_text]
+    set setup_wns_ns [fpl26_feature_summary_value $summary_values {wnsns} setup_wns_ns]
+    set setup_tns_ns [fpl26_feature_summary_value $summary_values {tnsns} setup_tns_ns]
+    if {[catch {report_timing_summary -no_detailed_paths -file $report_file} report_message]} {
+        error [format "report_timing_summary file write failed: %s" $report_message]
+    }
+    fpl26_put_record FPL26_CANDIDATE_PHYSOPT_GLOBAL_TIMING [list \
+        schema_version 1 status ok label $label \
+        setup_wns_ns [format %.6f $setup_wns_ns] \
+        setup_tns_ns [format %.6f $setup_tns_ns] \
+        report_file $report_file]
+}
+""".strip(),
+            f"file mkdir {tcl_word(report_dir)}",
+            f"set fpl26_candidate_physopt_preset {tcl_word(preset_name)}",
+            f"set fpl26_candidate_physopt_directive {tcl_word(directive)}",
+            "set fpl26_candidate_physopt_mode directive",
+            "set fpl26_candidate_physopt_status ok",
+            "set fpl26_candidate_physopt_step complete",
+            "set fpl26_candidate_physopt_reason {}",
+            "set fpl26_candidate_physopt_message {}",
+            "set fpl26_candidate_physopt_cleanup_succeeded true",
+            f"set fpl26_candidate_physopt_command {tcl_word(command)}",
+            "if {[catch {",
+            "  set fpl26_candidate_physopt_step global_timing_before",
+            "  fpl26_candidate_physopt_emit_global_timing "
+            f"{{before}} {tcl_word(Path(str(reports['global_timing_before'])))}",
+            "  set fpl26_physopt_directive_options "
+            f"[list -directive {tcl_word(directive)}]",
+            "  set fpl26_candidate_physopt_step phys_opt_design",
+            "  if {[catch {phys_opt_design {*}$fpl26_physopt_directive_options} "
+            "fpl26_candidate_physopt_message]} {",
+            "    set fpl26_candidate_physopt_reason physopt_command_failed",
+            "    error $fpl26_candidate_physopt_message",
+            "  }",
+            "  set fpl26_candidate_physopt_step global_timing_after",
+            "  fpl26_candidate_physopt_emit_global_timing "
+            f"{{after}} {tcl_word(Path(str(reports['global_timing_after'])))}",
+            "  set fpl26_candidate_physopt_step report_phys_opt",
+            "  if {[catch {report_phys_opt "
+            f"-file {tcl_word(Path(str(reports['report_phys_opt'])))}"
+            "} fpl26_candidate_physopt_message]} {",
+            "    set fpl26_candidate_physopt_reason report_phys_opt_failed",
+            "    error $fpl26_candidate_physopt_message",
+            "  }",
+            "} fpl26_candidate_physopt_caught]} {",
+            '  if {$fpl26_candidate_physopt_reason eq ""} {',
+            "    set fpl26_candidate_physopt_reason $fpl26_candidate_physopt_step",
+            "  }",
+            '  if {$fpl26_candidate_physopt_message eq ""} {',
+            "    set fpl26_candidate_physopt_message $fpl26_candidate_physopt_caught",
+            "  }",
+            "  fpl26_put_record FPL26_CANDIDATE_PHYSOPT_ERROR [list "
+            "schema_version 1 status error preset $fpl26_candidate_physopt_preset "
+            "physopt_directive $fpl26_candidate_physopt_directive "
+            "physopt_mode $fpl26_candidate_physopt_mode "
+            "step $fpl26_candidate_physopt_step "
+            "reason $fpl26_candidate_physopt_reason "
+            "message $fpl26_candidate_physopt_message]",
+            "  error $fpl26_candidate_physopt_message",
+            "} else {",
+            "  fpl26_put_record FPL26_CANDIDATE_PHYSOPT [list "
+            "schema_version 1 status ok preset $fpl26_candidate_physopt_preset "
+            "physopt_directive $fpl26_candidate_physopt_directive "
+            "physopt_mode $fpl26_candidate_physopt_mode "
+            "target_candidate_group_ids {} "
+            "path_group_names {} "
+            "physopt_command $fpl26_candidate_physopt_command "
+            "cleanup_succeeded $fpl26_candidate_physopt_cleanup_succeeded]",
+            "}",
+        ]
+    )
 
 
 def _parse_candidate_physopt_local_timing(

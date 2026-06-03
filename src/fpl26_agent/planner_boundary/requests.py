@@ -158,6 +158,33 @@ class BoundaryPhysoptRequest:
 ProposePhysopt = BoundaryPhysoptRequest
 
 
+@dataclass(frozen=True)
+class BoundaryPhysoptDirectiveRequest:
+    directive: str
+    action_id: str = "physopt.directive"
+    rationale: str = ""
+    evidence_refs: tuple[str, ...] = ()
+    kind: ClassVar[str] = "boundary_physopt_directive_request"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.action_id, str) or not self.action_id.strip():
+            raise ValueError("action_id must be a non-empty string")
+        if not isinstance(self.directive, str) or not self.directive.strip():
+            raise ValueError("directive must be a non-empty string")
+        if not isinstance(self.rationale, str):
+            raise ValueError("rationale must be a string")
+        object.__setattr__(self, "action_id", self.action_id.strip())
+        object.__setattr__(self, "directive", self.directive.strip())
+        object.__setattr__(
+            self,
+            "evidence_refs",
+            _non_empty_string_tuple(self.evidence_refs, field="evidence_refs"),
+        )
+
+
+ProposePhysoptDirective = BoundaryPhysoptDirectiveRequest
+
+
 PlannerBoundaryRequest: TypeAlias = (
     GetGlobalFeatures
     | GetRoutePressureFeatures
@@ -168,6 +195,7 @@ PlannerBoundaryRequest: TypeAlias = (
     | GetOverlapFeatures
     | GetRuntimeScope
     | BoundaryPhysoptRequest
+    | BoundaryPhysoptDirectiveRequest
 )
 
 
@@ -237,6 +265,18 @@ def decode_planner_boundary_request(payload: Mapping[str, Any]) -> PlannerBounda
             target=target,
             action_id=payload.get("action_id", "physopt.design"),
             options=payload.get("options", ()),
+            rationale=payload.get("rationale", ""),
+            evidence_refs=payload.get("evidence_refs", ()),
+        )
+    if kind in {BoundaryPhysoptDirectiveRequest.kind, "propose_physopt_directive"}:
+        _reject_forbidden_action_fields(payload)
+        _reject_unknown_fields(
+            payload,
+            {"kind", "action_id", "directive", "rationale", "evidence_refs"},
+        )
+        return BoundaryPhysoptDirectiveRequest(
+            action_id=payload.get("action_id", "physopt.directive"),
+            directive=payload.get("directive"),
             rationale=payload.get("rationale", ""),
             evidence_refs=payload.get("evidence_refs", ()),
         )

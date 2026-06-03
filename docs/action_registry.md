@@ -49,6 +49,7 @@ By default, planner-visible registry specs are executable-only. Pass `include_me
 The runtime loop can execute:
 
 - `physopt.design`
+- `physopt.directive`
 
 `physopt.design` is a Vivado-only physical-optimization action implemented by `PhysOptAction`. It wraps `PhysoptPortfolioRecipe` rather than duplicating Tcl behavior.
 
@@ -57,6 +58,10 @@ The runtime loop can execute:
 Path groups are optional. With no path-group params, the recipe runs global `phys_opt_design` plus the selected options. Use `target_path_group_ids` for generated candidate group IDs from the current evidence-first `candidate_path_group_snapshot`. Planner-supplied Tcl and arbitrary Vivado path-group names are never execution authority.
 
 The external planner boundary accepts only `physopt.design` plus target modes of `global`, `most_critical_group`, or explicit generated group IDs. `ActionGateway` validates generated group IDs through `FeatureProvider`, validates options against the allowed list, and returns a `PlannedAction` for the normal runtime loop. It does not expose raw Tcl, generated Tcl, arbitrary params, checkpoint paths, or Vivado path-group names.
+
+`physopt.directive` is a separate Vivado-only action for AMD directive flows. It wraps `PhysoptDirectiveRecipe` and always runs exactly `phys_opt_design -directive <Directive>`. Directives are case-sensitive and limited to `Default`, `Explore`, `AggressiveExplore`, `ExploreWithHoldFix`, `ExploreWithAggressiveHoldFix`, `AddRetime`, `AlternateFlowWithRetiming`, `AlternateReplication`, `AggressiveFanoutOpt`, and `RuntimeOptimized`. It does not accept `physopt_options`, path groups, raw Tcl, generated Tcl, or arbitrary Vivado args.
+
+The external planner boundary exposes `physopt.directive` through `propose_physopt_directive` / `BoundaryPhysoptDirectiveRequest`. `ActionGateway` validates the directive through `ActionRegistry` and returns a `PlannedAction` for the normal runtime loop. Directive requests have no target field because Vivado directive mode is intentionally not mixed with option or path-group arguments.
 
 Other configured presets may exist as metadata-only entries when requested explicitly. They are not exposed to planners by default, and `registry.get_action(action_id)` raises for unsupported metadata-only actions.
 

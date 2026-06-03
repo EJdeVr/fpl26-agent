@@ -73,7 +73,7 @@ def build_arg_parser() -> argparse.ArgumentParser:
         default=None,
         help=(
             "Comma-separated scenario list. Valid values: "
-            "physopt.design, policy, feature_extraction. "
+            "physopt.design, physopt.directive, policy, feature_extraction. "
             "With a manifest, this filters manifest scenario ids."
         ),
     )

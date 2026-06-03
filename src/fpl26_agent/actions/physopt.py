@@ -18,6 +18,10 @@ from fpl26_agent.actions.base import (
 )
 from fpl26_agent.actions.presets import ActionPreset
 from fpl26_agent.recipes.base import RecipeExecutionRequest, RecipeExecutionResult
+from fpl26_agent.recipes.physopt_directive import (
+    PHYSOPT_DIRECTIVE_NAMES,
+    PhysoptDirectiveRecipe,
+)
 from fpl26_agent.recipes.physopt_portfolio import (
     ALLOWED_PHYSOPT_OPTION_NAMES,
     PhysoptPortfolioRecipe,
@@ -29,6 +33,10 @@ _PHYSOPT_ACTION_TEXT: dict[str, tuple[str, str]] = {
     ActionId.PHYSOPT_DESIGN.value: (
         "Physopt Design",
         "Run Vivado phys_opt_design with a validated option list.",
+    ),
+    ActionId.PHYSOPT_DIRECTIVE.value: (
+        "Physopt Directive",
+        "Run Vivado phys_opt_design with a validated directive.",
     ),
 }
 
@@ -50,6 +58,10 @@ def build_physopt_action_specs(
             action_id=ActionId.PHYSOPT_DESIGN.value,
             presets=presets,
         ),
+        _physopt_spec(
+            action_id=ActionId.PHYSOPT_DIRECTIVE.value,
+            presets=presets,
+        ),
     )
 
 
@@ -59,13 +71,13 @@ class PhysOptAction:
         *,
         spec: ActionSpec,
         action_preset: ActionPreset,
-        recipe: PhysoptPortfolioRecipe | None = None,
+        recipe: PhysoptPortfolioRecipe | PhysoptDirectiveRecipe | None = None,
     ) -> None:
         if spec.action_id != action_preset.action_id:
             raise ValueError("PhysOptAction spec and action preset must match")
         self._spec = spec
         self._action_preset = action_preset
-        self._recipe = recipe or PhysoptPortfolioRecipe()
+        self._recipe = recipe or _recipe_for_action_id(spec.action_id)
 
     @property
     def spec(self) -> ActionSpec:
@@ -165,7 +177,7 @@ def _physopt_spec(
         action_id=action_id,
         name=name,
         description=description,
-        params_schema=_physopt_params_schema(),
+        params_schema=_physopt_params_schema_for(action_id),
         tool_contract=_PHYSOPT_CONTRACT,
         equivalence_mode=EquivalenceMode.RECIPE_CERTIFICATE,
         estimated_runtime_sec=_preset_runtime_sec(preset),
@@ -213,6 +225,46 @@ def _physopt_params_schema() -> dict[str, Any]:
                 "maxItems": 12,
                 "items": {"type": "string", "minLength": 1},
             }
+        },
+    }
+
+
+def _recipe_for_action_id(action_id: str) -> PhysoptPortfolioRecipe | PhysoptDirectiveRecipe:
+    if action_id == ActionId.PHYSOPT_DIRECTIVE.value:
+        return PhysoptDirectiveRecipe()
+    return PhysoptPortfolioRecipe()
+
+
+def _physopt_params_schema_for(action_id: str) -> dict[str, Any]:
+    if action_id == ActionId.PHYSOPT_DIRECTIVE.value:
+        return _physopt_directive_params_schema()
+    return _physopt_params_schema()
+
+
+def _physopt_directive_params_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "properties": {
+            "directive": {
+                "type": "string",
+                "enum": list(PHYSOPT_DIRECTIVE_NAMES),
+            },
+            "evidence_used": {
+                "type": "array",
+                "maxItems": 24,
+                "items": {"type": "string", "minLength": 1},
+            },
+            "expected_risks": {
+                "type": "array",
+                "maxItems": 12,
+                "items": {"type": "string", "minLength": 1},
+            },
+            "post_run_checks": {
+                "type": "array",
+                "maxItems": 12,
+                "items": {"type": "string", "minLength": 1},
+            },
         },
     }
 
@@ -269,6 +321,7 @@ def _execution_result(
     scope_data = recipe_result.provenance.scope_data
     if isinstance(scope_data, Mapping):
         for key in (
+            "physopt_directive_name",
             "target_candidate_group_ids",
             "physopt_command",
             "reports",

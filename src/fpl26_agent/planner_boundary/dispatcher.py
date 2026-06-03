@@ -61,6 +61,9 @@ def _is_feature_request(request: object) -> bool:
 
 
 def _is_action_request(request: object) -> bool:
-    from fpl26_agent.planner_boundary.requests import BoundaryPhysoptRequest
+    from fpl26_agent.planner_boundary.requests import (
+        BoundaryPhysoptDirectiveRequest,
+        BoundaryPhysoptRequest,
+    )
 
-    return isinstance(request, BoundaryPhysoptRequest)
+    return isinstance(request, (BoundaryPhysoptRequest, BoundaryPhysoptDirectiveRequest))

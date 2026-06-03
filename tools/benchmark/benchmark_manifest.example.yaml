@@ -43,6 +43,17 @@ scenarios:
           mode: most_critical_group
         rationale: benchmark boundary smoke
     max_iterations: 1
+  - id: physopt_directive_explore
+    runtime: loop
+    planner: boundary
+    controller: planner_boundary
+    requests:
+      - type: get_global_features
+      - type: propose_physopt_directive
+        action_id: physopt.directive
+        directive: Explore
+        rationale: benchmark directive boundary smoke
+    max_iterations: 1
   - id: physopt_design_smoke
     runtime: loop
     planner: scripted

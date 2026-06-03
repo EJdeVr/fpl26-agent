@@ -31,6 +31,7 @@ FEATURE_EXTRACTION_SCENARIO = "feature_extraction"
 DEFAULT_SCENARIOS = ("physopt.design",)
 SMOKE_ACTION_SCENARIOS = (
     "physopt.design",
+    "physopt.directive",
 )
 
 
@@ -276,7 +277,7 @@ def scenario_specs_from_inputs(
         boundary_action = boundary_action_id(requests)
         if action_id is not None and boundary_action is not None and action_id != boundary_action:
             raise ValueError(
-                f"Scenario {scenario_id!r} action_id must match propose_physopt action_id"
+                f"Scenario {scenario_id!r} action_id must match boundary action request action_id"
             )
         if action_id is None:
             action_id = boundary_action
@@ -298,7 +299,7 @@ def scenario_specs_from_inputs(
         elif controller == BOUNDARY_CONTROLLER and boundary_action is not None:
             if planner != BOUNDARY_PLANNER:
                 raise ValueError(
-                    f"Scenario {scenario_id!r} propose_physopt requests require planner 'boundary'"
+                    f"Scenario {scenario_id!r} boundary action requests require planner 'boundary'"
                 )
         max_iterations = item.get("max_iterations")
         if scenario_id == FEATURE_EXTRACTION_SCENARIO and max_iterations is None:

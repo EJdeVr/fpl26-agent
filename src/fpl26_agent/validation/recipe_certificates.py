@@ -11,6 +11,7 @@ from jsonschema import Draft202012Validator
 
 from fpl26_agent.config import repo_root
 from fpl26_agent.recipes.base import RecipeScopeKind, stable_scope_digest
+from fpl26_agent.recipes.physopt_directive import PHYSOPT_DIRECTIVE_NAMES
 from fpl26_agent.recipes.physopt_portfolio import PHYSOPT_OPTION_TO_ARG
 from fpl26_agent.types import ActionId, EquivalenceReasonCode
 from fpl26_agent.utils.json_io import read_json
@@ -34,6 +35,7 @@ _REROUTE_ACTIONS = {
 }
 _PHYSOPT_ACTIONS = {
     ActionId.PHYSOPT_DESIGN.value,
+    ActionId.PHYSOPT_DIRECTIVE.value,
 }
 _PHYSICAL_ONLY_ACTIONS = _REROUTE_ACTIONS | _PHYSOPT_ACTIONS
 _REPLICATION_ACTIONS = {
@@ -1526,6 +1528,8 @@ def _validate_physopt_certificate(
     action_id: str,
 ) -> list[str]:
     errors: list[str] = []
+    if action_id == ActionId.PHYSOPT_DIRECTIVE.value:
+        return _validate_physopt_directive_certificate(payload)
     scope_data = payload.get("scope_data")
     if not isinstance(scope_data, Mapping):
         return ["physopt scope_data must be an object"]
@@ -1668,6 +1672,83 @@ def _validate_physopt_certificate(
         isinstance(scope_data.get("timeout_sec"), int) and scope_data["timeout_sec"] > 0,
         errors,
         "physopt timeout_sec must be a positive integer",
+    )
+    return errors
+
+
+def _validate_physopt_directive_certificate(payload: Mapping[str, Any]) -> list[str]:
+    errors: list[str] = []
+    scope_data = payload.get("scope_data")
+    if not isinstance(scope_data, Mapping):
+        return ["physopt directive scope_data must be an object"]
+    directive = scope_data.get("physopt_directive_name")
+    _expect(payload.get("recipe_name") == "physopt_directive", errors, "invalid physopt directive recipe_name")
+    _expect(payload.get("scope_kind") == "physopt_design", errors, "invalid physopt directive scope_kind")
+    _expect(
+        directive in PHYSOPT_DIRECTIVE_NAMES,
+        errors,
+        "physopt directive name is invalid",
+    )
+    _expect(
+        scope_data.get("path_group_source") == "none",
+        errors,
+        "physopt directive path_group_source must be none",
+    )
+    _expect(
+        scope_data.get("path_group_names") == [],
+        errors,
+        "physopt directive must not list path groups",
+    )
+    _expect(
+        scope_data.get("target_candidate_group_ids") == [],
+        errors,
+        "physopt directive must not list target candidate groups",
+    )
+    _expect(
+        scope_data.get("selected_group_validation") == [],
+        errors,
+        "physopt directive must not list selected group validation",
+    )
+    _expect(
+        scope_data.get("group_path_commands") == [],
+        errors,
+        "physopt directive must not list group_path_commands",
+    )
+    _expect(
+        scope_data.get("cleanup_group_path_commands") == [],
+        errors,
+        "physopt directive must not list cleanup_group_path_commands",
+    )
+    expected_options = ("-directive", str(directive))
+    _expect(
+        tuple(scope_data.get("options") or ()) == expected_options,
+        errors,
+        "physopt directive options are not the deterministic command line",
+    )
+    _expect(
+        scope_data.get("physopt_command") == f"phys_opt_design -directive {directive}",
+        errors,
+        "physopt directive command is not deterministic",
+    )
+    _expect(
+        _valid_physopt_reports(scope_data.get("reports")),
+        errors,
+        "physopt directive reports are missing",
+    )
+    _expect(
+        scope_data.get("local_timing") == [],
+        errors,
+        "physopt directive local timing must be empty",
+    )
+    _expect(
+        _valid_physopt_global_timing(scope_data.get("global_timing")),
+        errors,
+        "physopt directive global timing before/after is incomplete",
+    )
+    _expect(
+        isinstance(scope_data.get("timeout_sec"), int) and scope_data["timeout_sec"] > 0,
+        errors,
+        "physopt directive timeout_sec must be a positive integer",
     )
     return errors
 

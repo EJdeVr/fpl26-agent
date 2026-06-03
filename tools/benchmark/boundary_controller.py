@@ -11,6 +11,7 @@ from fpl26_agent.features.core.cache import FeatureStageCache
 from fpl26_agent.features.core.design_state import FeatureDesignState
 from fpl26_agent.planner_boundary import (
     ActionGateway,
+    BoundaryPhysoptDirectiveRequest,
     BoundaryPhysoptRequest,
     FeatureGateway,
     GetGlobalFeatures,
@@ -37,6 +38,7 @@ PLANNER_BOUNDARY_GET_ALL_FEATURES_PRODUCER = "tools.benchmark.boundary_controlle
 _REQUEST_KIND_ALIASES = {
     "get_most_critical_group": "get_most_critical_group_features",
     "propose_physopt": "propose_physopt",
+    "propose_physopt_directive": "propose_physopt_directive",
 }
 
 
@@ -58,12 +60,12 @@ def normalize_boundary_requests(
             )
         payload = _normalize_request_payload(item)
         request = decode_planner_boundary_request(payload)
-        if isinstance(request, BoundaryPhysoptRequest):
+        if _is_boundary_action_request(request):
             proposed_actions.append(request.action_id)
         normalized.append(payload)
     if len(proposed_actions) > 1:
         raise ValueError(
-            f"Scenario {scenario_id!r} supports at most one propose_physopt request"
+            f"Scenario {scenario_id!r} supports at most one boundary action request"
         )
     return tuple(normalized)
 
@@ -71,7 +73,7 @@ def normalize_boundary_requests(
 def boundary_action_id(requests: Sequence[Mapping[str, Any]]) -> str | None:
     for payload in requests:
         request = decode_planner_boundary_request(payload)
-        if isinstance(request, BoundaryPhysoptRequest):
+        if _is_boundary_action_request(request):
             return request.action_id
     return None
 
@@ -88,7 +90,7 @@ def validate_boundary_action_requests(
 ) -> None:
     for index, payload in enumerate(requests):
         request = decode_planner_boundary_request(payload)
-        if not isinstance(request, BoundaryPhysoptRequest):
+        if not _is_boundary_action_request(request):
             continue
         try:
             _validate_physopt_action(
@@ -119,7 +121,7 @@ def dry_run_boundary_trace(
                 "ok": True,
             }
         )
-        if isinstance(request, BoundaryPhysoptRequest):
+        if _is_boundary_action_request(request):
             try:
                 _validate_physopt_action(
                     request.action_id,
@@ -137,13 +139,16 @@ def dry_run_boundary_trace(
                 record.update(
                     {
                         "action_id": request.action_id,
-                        "options": list(request.options),
-                        "target": _target_dict(request),
                         "validation_source": "ActionRegistry",
                         "validation_status": "passed",
                         "planned_action_status": "requires_feature_provider",
                     }
                 )
+                if isinstance(request, BoundaryPhysoptRequest):
+                    record["options"] = list(request.options)
+                    record["target"] = _target_dict(request)
+                if isinstance(request, BoundaryPhysoptDirectiveRequest):
+                    record["directive"] = request.directive
         trace.append(record)
     return tuple(trace)
 
@@ -255,7 +260,7 @@ def execute_feature_boundary_requests_from_result(
     trace: list[dict[str, Any]] = []
     for index, payload in enumerate(requests):
         boundary_request = decode_planner_boundary_request(payload)
-        if isinstance(boundary_request, BoundaryPhysoptRequest):
+        if _is_boundary_action_request(boundary_request):
             trace.append(
                 {
                     **_request_trace_base(index, boundary_request),
@@ -438,6 +443,13 @@ def _request_payload(request: object) -> dict[str, Any]:
             else list(request.window_size_tiles)
         )
         payload["max_regions"] = request.max_regions
+    elif isinstance(request, BoundaryPhysoptRequest):
+        payload["action_id"] = request.action_id
+        payload["options"] = list(request.options)
+        payload["target"] = _target_dict(request)
+    elif isinstance(request, BoundaryPhysoptDirectiveRequest):
+        payload["action_id"] = request.action_id
+        payload["directive"] = request.directive
     return payload
 
 
@@ -507,6 +519,12 @@ def _response_trace(
                 ):
                     record["feature_provider_group_ids"] = list(target_ids)
                     record["group_id_source"] = "FeatureProvider"
+    if isinstance(boundary_request, BoundaryPhysoptDirectiveRequest):
+        record["action_id"] = boundary_request.action_id
+        record["directive"] = boundary_request.directive
+        record["validation_source"] = "ActionGateway/ActionRegistry"
+        if response.planned_action is not None:
+            record["planned_action"] = response.planned_action.to_json_dict()
     if response.kind == "route_pressure_features":
         record["payload"] = response.payload
     if response.kind in {"most_critical_group_features", "path_group_features"}:
@@ -530,9 +548,16 @@ def _request_trace_base(index: int, request: object) -> dict[str, Any]:
 
 
 def _gateway_name(request: object) -> str:
-    if isinstance(request, BoundaryPhysoptRequest):
+    if _is_boundary_action_request(request):
         return "ActionGateway"
     return "FeatureGateway"
+
+
+def _is_boundary_action_request(request: object) -> bool:
+    return isinstance(
+        request,
+        (BoundaryPhysoptRequest, BoundaryPhysoptDirectiveRequest),
+    )
 
 
 def _target_dict(request: BoundaryPhysoptRequest) -> dict[str, Any]:

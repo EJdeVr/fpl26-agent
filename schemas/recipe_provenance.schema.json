@@ -28,6 +28,7 @@
     "action_id": {
       "enum": [
         "physopt.design",
+        "physopt.directive",
         "reroute.hot_branch",
         "reroute.shared_subpath"
       ]
@@ -60,6 +61,127 @@
       "then": {
         "properties": {
           "failure_reason_code": { "type": "string", "minLength": 1 }
+        }
+      }
+    },
+    {
+      "if": {
+        "required": ["action_id"],
+        "properties": {
+          "action_id": {
+            "const": "physopt.directive"
+          }
+        }
+      },
+      "then": {
+        "properties": {
+          "scope_kind": { "const": "physopt_design" },
+          "scope_data": {
+            "type": "object",
+            "additionalProperties": false,
+            "required": [
+              "preset_ref",
+              "physopt_directive_name",
+              "path_group_source",
+              "path_group_names",
+              "target_candidate_group_ids",
+              "options",
+              "physopt_command",
+              "timeout_sec",
+              "source_checkpoint_identity",
+              "selected_group_validation",
+              "group_path_commands",
+              "cleanup_group_path_commands",
+              "reports",
+              "local_timing",
+              "global_timing",
+              "cleanup_succeeded",
+              "evidence_used",
+              "expected_risks",
+              "post_run_checks"
+            ],
+            "properties": {
+              "preset_ref": { "type": ["string", "null"], "minLength": 1 },
+              "physopt_directive_name": {
+                "type": ["string", "null"],
+                "enum": [
+                  "Default",
+                  "Explore",
+                  "AggressiveExplore",
+                  "ExploreWithHoldFix",
+                  "ExploreWithAggressiveHoldFix",
+                  "AddRetime",
+                  "AlternateFlowWithRetiming",
+                  "AlternateReplication",
+                  "AggressiveFanoutOpt",
+                  "RuntimeOptimized",
+                  null
+                ]
+              },
+              "path_group_source": { "const": "none" },
+              "path_group_names": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "target_candidate_group_ids": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "options": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "physopt_command": { "type": ["string", "null"], "minLength": 1 },
+              "timeout_sec": { "type": "integer", "minimum": 1 },
+              "source_checkpoint_identity": {
+                "type": ["object", "null"]
+              },
+              "selected_group_validation": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "group_path_commands": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "cleanup_group_path_commands": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "reports": { "type": "object" },
+              "local_timing": {
+                "type": "array",
+                "maxItems": 0
+              },
+              "global_timing": {
+                "type": "object",
+                "additionalProperties": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["setup_wns_ns", "setup_tns_ns", "report_file"],
+                  "properties": {
+                    "setup_wns_ns": { "type": ["number", "null"] },
+                    "setup_tns_ns": { "type": ["number", "null"] },
+                    "report_file": { "type": ["string", "null"], "minLength": 1 }
+                  }
+                }
+              },
+              "cleanup_succeeded": { "type": ["boolean", "null"] },
+              "evidence_used": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "expected_risks": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "post_run_checks": {
+                "type": "array",
+                "items": { "type": "string" }
+              },
+              "failure_detail": { "type": ["string", "null"], "minLength": 1 }
+            }
+          }
         }
       }
     },

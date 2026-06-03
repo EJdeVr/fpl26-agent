@@ -59,7 +59,13 @@ Use the manifest for controller-boundary proof:
 python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --filter vexriscv_re-place_2025.1 --scenarios feature_extraction,physopt_design_most_critical --max-dcps 1 --compile-worker always
 ```
 
-The manifest targets `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1` with scripted `physopt.design` actions, planner-boundary physopt requests, and no-action/null-planner scenarios for artifact-shape checks. Ad hoc CLI scenarios may use `feature_extraction`, `policy`, or `physopt.design`.
+Use the manifest directive scenario for controller-boundary `physopt.directive` proof:
+
+```powershell
+python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --filter vexriscv_re-place_2025.1 --scenarios physopt_directive_explore --max-dcps 1 --max-iterations 1 --compile-worker always
+```
+
+The manifest targets `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1` with scripted `physopt.design` actions, planner-boundary physopt requests, planner-boundary `physopt.directive` requests, and no-action/null-planner scenarios for artifact-shape checks. Ad hoc CLI scenarios may use `feature_extraction`, `policy`, `physopt.design`, or `physopt.directive`.
 
 By default, real benchmark runs delete bulky DCP bundles after recording checkpoint identities and JSON/Markdown evidence. Use `--save-output-dcp` to keep per-scenario `official_output.dcp`; use `--save-scratch-dcps` to keep scratch, lifecycle working-best, and preserved forensic candidate DCPs. The manifest equivalents are `run.save_output_dcp` and `run.save_scratch_dcps`.
 
@@ -93,6 +99,15 @@ scenarios:
           - routing_opt
         target:
           mode: most_critical_group
+  - id: physopt_directive_explore
+    runtime: loop
+    planner: boundary
+    controller: planner_boundary
+    requests:
+      - type: get_global_features
+      - type: propose_physopt_directive
+        action_id: physopt.directive
+        directive: Explore
 ```
 
 Boundary scenarios reject raw Tcl, generated Tcl text, direct recipe params, checkpoint paths, and arbitrary Vivado path-group names as planner input.

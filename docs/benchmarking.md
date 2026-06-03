@@ -91,6 +91,12 @@ Use the manifest `physopt_design_most_critical` scenario for controller-boundary
 python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --filter vexriscv_re-place_2025.1 --scenarios feature_extraction,physopt_design_most_critical --max-dcps 1 --compile-worker always
 ```
 
+Use the manifest `physopt_directive_explore` scenario for controller-boundary directive proof. It proposes `physopt.directive` with `Explore`, validates through `ActionGateway` and `ActionRegistry`, and executes `phys_opt_design -directive Explore` through the normal runtime loop:
+
+```powershell
+python tools/benchmark/run_recipe_portfolio_benchmark.py --manifest tools/benchmark/benchmark_manifest.example.yaml --filter vexriscv_re-place_2025.1 --scenarios physopt_directive_explore --max-dcps 1 --max-iterations 1 --compile-worker always
+```
+
 These runs require Vivado, Java/RapidWright, and local benchmark DCPs. Run them outside restrictive sandboxes so external tools can start.
 
 ## Manifest
@@ -114,11 +120,11 @@ Important fields:
 - `scenarios[].action_id`
 - `scenarios[].actions`
 
-Planner-boundary scenarios use `controller: planner_boundary`, `planner: boundary` for action scenarios, and compact request records such as `get_global_features`, `list_path_groups`, `get_most_critical_group`, and `propose_physopt`. The benchmark rejects raw Tcl, generated Tcl text, checkpoint paths, direct recipe params, and arbitrary Vivado path-group names in boundary request records.
+Planner-boundary scenarios use `controller: planner_boundary`, `planner: boundary` for action scenarios, and compact request records such as `get_global_features`, `list_path_groups`, `get_most_critical_group`, `propose_physopt`, and `propose_physopt_directive`. The benchmark rejects raw Tcl, generated Tcl text, checkpoint paths, direct recipe params, and arbitrary Vivado path-group names in boundary request records.
 
 When a manifest is supplied, `--scenarios` filters manifest scenario IDs. Without a manifest, `--scenarios` keeps the ad hoc CLI scenario behavior.
 
-The light convention is `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1`, one iteration, scripted `physopt.design`, or the manifest `physopt_design_most_critical` boundary scenario.
+The light convention is `vexriscv_re-place_2025.1` and `amd_mini-isp_2025.1`, one iteration, scripted `physopt.design`, the manifest `physopt_design_most_critical` boundary scenario, or the manifest `physopt_directive_explore` directive-boundary scenario.
 
 ## Outputs
 
@@ -177,4 +183,4 @@ A successful real scripted physopt smoke should show:
 
 Promotion is not guaranteed for every design and tool condition. If no candidate is attempted, the run must still prove clean stop behavior; promotion/rejection/rollback behavior must then be covered by unit or fake runtime-loop tests.
 
-A successful real planner-boundary physopt smoke should additionally show group IDs sourced from `FeatureProvider`, action preparation through `ActionGateway`, action validation through `ActionRegistry`, and candidate/provenance/equivalence or rejection evidence from the unchanged runtime and promotion-gate path.
+A successful real planner-boundary physopt smoke should additionally show group IDs sourced from `FeatureProvider` for targeted `physopt.design` requests, action preparation through `ActionGateway`, action validation through `ActionRegistry`, and candidate/provenance/equivalence or rejection evidence from the unchanged runtime and promotion-gate path. A successful real `physopt.directive` smoke should show the planned directive, exact `phys_opt_design -directive <Directive>` command provenance, global before/after timing, no path-group fields populated, and the same runtime promotion or rejection path.

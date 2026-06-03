@@ -1,0 +1,342 @@
+from __future__ import annotations
+
+import re
+from dataclasses import dataclass
+from pathlib import Path
+from typing import Any, Mapping
+
+from fpl26_agent.recipes.base import (
+    PHYSICAL_ONLY_RECIPE_EQUIVALENCE,
+    RecipeExecutionRequest,
+    RecipeExecutionResult,
+    RecipeMutationStatus,
+    RecipeProvenance,
+    RecipeScopeKind,
+    stable_scope_digest,
+)
+from fpl26_agent.sessions.vivado_session import CandidateGroupPhysOptRun
+from fpl26_agent.types import ActionId
+
+
+PHYSOPT_DIRECTIVE_RECIPE_NAME = "physopt_directive"
+PHYSOPT_DIRECTIVE_RECIPE_VERSION = "physopt-directive-v1"
+PHYSOPT_DIRECTIVE_NAMES = (
+    "Default",
+    "Explore",
+    "AggressiveExplore",
+    "ExploreWithHoldFix",
+    "ExploreWithAggressiveHoldFix",
+    "AddRetime",
+    "AlternateFlowWithRetiming",
+    "AlternateReplication",
+    "AggressiveFanoutOpt",
+    "RuntimeOptimized",
+)
+PHYSOPT_DIRECTIVE_ACTION_IDS = {ActionId.PHYSOPT_DIRECTIVE.value}
+
+INVALID_PHYSOPT_DIRECTIVE = "invalid_physopt_directive"
+UNSUPPORTED_PHYSOPT_DIRECTIVE_ACTION = "unsupported_physopt_directive_action"
+UNSUPPORTED_PHYSOPT_DIRECTIVE_PARAM = "unsupported_physopt_directive_param"
+PHYSOPT_DIRECTIVE_TOOL_FAILED = "physopt_directive_tool_failed"
+
+
+@dataclass(frozen=True)
+class PhysoptDirectiveNormalizedParams:
+    directive: str
+    timeout_sec: int
+    evidence_used: tuple[str, ...] = ()
+    expected_risks: tuple[str, ...] = ()
+    post_run_checks: tuple[str, ...] = ()
+
+    @property
+    def physopt_command(self) -> str:
+        return f"phys_opt_design -directive {self.directive}"
+
+    def to_action_params(self) -> dict[str, Any]:
+        params: dict[str, Any] = {
+            "directive": self.directive,
+            "timeout_sec": self.timeout_sec,
+        }
+        if self.evidence_used:
+            params["evidence_used"] = list(self.evidence_used)
+        if self.expected_risks:
+            params["expected_risks"] = list(self.expected_risks)
+        if self.post_run_checks:
+            params["post_run_checks"] = list(self.post_run_checks)
+        return params
+
+    def scope_data(
+        self,
+        *,
+        preset_ref: str | None,
+        source_checkpoint_identity: Mapping[str, Any] | None,
+        physopt_run: CandidateGroupPhysOptRun | None = None,
+    ) -> dict[str, Any]:
+        return {
+            "preset_ref": preset_ref,
+            "physopt_directive_name": self.directive,
+            "path_group_source": "none",
+            "path_group_names": [],
+            "target_candidate_group_ids": [],
+            "options": ["-directive", self.directive],
+            "physopt_command": self.physopt_command,
+            "timeout_sec": self.timeout_sec,
+            "source_checkpoint_identity": source_checkpoint_identity,
+            "selected_group_validation": [],
+            "group_path_commands": [],
+            "cleanup_group_path_commands": [],
+            "reports": {} if physopt_run is None else dict(physopt_run.reports),
+            "local_timing": [],
+            "global_timing": {} if physopt_run is None else _global_timing_summary(physopt_run),
+            "cleanup_succeeded": None if physopt_run is None else physopt_run.cleanup_succeeded,
+            "evidence_used": list(self.evidence_used),
+            "expected_risks": list(self.expected_risks),
+            "post_run_checks": list(self.post_run_checks),
+        }
+
+
+class PhysoptDirectiveRecipe:
+    name = PHYSOPT_DIRECTIVE_RECIPE_NAME
+    version = PHYSOPT_DIRECTIVE_RECIPE_VERSION
+    equivalence_mode = PHYSICAL_ONLY_RECIPE_EQUIVALENCE
+
+    def execute(self, request: RecipeExecutionRequest) -> RecipeExecutionResult:
+        normalized: PhysoptDirectiveNormalizedParams | None = None
+        try:
+            normalized = normalize_physopt_directive_params(
+                action_id=request.action_id,
+                params=request.action_params,
+                estimated_runtime_sec=request.catalog_entry.estimated_runtime_sec,
+            )
+        except ValueError as exc:
+            return _failed_result(
+                request=request,
+                action_params=dict(request.action_params),
+                failure_reason_code=str(exc),
+                normalized=normalized,
+            )
+
+        action_params = normalized.to_action_params()
+        physopt_run: CandidateGroupPhysOptRun | None = None
+        try:
+            if request.open_checkpoint_before_execution:
+                request.vivado_session.open_checkpoint(request.scratch_checkpoint_path)
+            physopt_run = request.vivado_session.run_physopt_directive_design(
+                preset_name=request.action_id,
+                directive=normalized.directive,
+                report_dir=_report_dir(request),
+                timeout_sec=normalized.timeout_sec,
+            )
+            request.vivado_session.save_checkpoint(request.scratch_checkpoint_path)
+        except Exception as exc:
+            return _failed_result(
+                request=request,
+                action_params=action_params,
+                failure_reason_code=PHYSOPT_DIRECTIVE_TOOL_FAILED,
+                normalized=normalized,
+                physopt_run=physopt_run,
+                failure_detail=f"{exc.__class__.__name__}: {exc}",
+            )
+
+        provenance = _provenance(
+            request=request,
+            action_params=action_params,
+            mutation_status=RecipeMutationStatus.MUTATED_SCRATCH,
+            normalized=normalized,
+            physopt_run=physopt_run,
+        )
+        return RecipeExecutionResult.mutated_scratch(
+            scratch_checkpoint_path=request.scratch_checkpoint_path,
+            action_params=action_params,
+            provenance=provenance,
+        )
+
+
+def normalize_physopt_directive_params(
+    *,
+    action_id: str,
+    params: Mapping[str, Any],
+    estimated_runtime_sec: int,
+) -> PhysoptDirectiveNormalizedParams:
+    if action_id not in PHYSOPT_DIRECTIVE_ACTION_IDS:
+        raise ValueError(UNSUPPORTED_PHYSOPT_DIRECTIVE_ACTION)
+    unexpected = set(params) - {
+        "directive",
+        "timeout_sec",
+        "evidence_used",
+        "expected_risks",
+        "post_run_checks",
+    }
+    if unexpected:
+        raise ValueError(UNSUPPORTED_PHYSOPT_DIRECTIVE_PARAM)
+    directive = params.get("directive")
+    if not isinstance(directive, str) or directive not in PHYSOPT_DIRECTIVE_NAMES:
+        raise ValueError(INVALID_PHYSOPT_DIRECTIVE)
+    if not isinstance(estimated_runtime_sec, int) or estimated_runtime_sec <= 0:
+        raise ValueError("invalid_physopt_directive_timeout")
+    return PhysoptDirectiveNormalizedParams(
+        directive=directive,
+        timeout_sec=estimated_runtime_sec,
+        evidence_used=_string_tuple(params.get("evidence_used"), "evidence_used"),
+        expected_risks=_string_tuple(params.get("expected_risks"), "expected_risks"),
+        post_run_checks=_string_tuple(params.get("post_run_checks"), "post_run_checks"),
+    )
+
+
+def is_physopt_directive_action(action_id: str) -> bool:
+    return action_id in PHYSOPT_DIRECTIVE_ACTION_IDS
+
+
+def _global_timing_summary(run: CandidateGroupPhysOptRun) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for item in run.global_timing:
+        result[item.label] = {
+            "setup_wns_ns": item.setup_wns_ns,
+            "setup_tns_ns": item.setup_tns_ns,
+            "report_file": str(item.report_file),
+        }
+    return result
+
+
+def _failed_result(
+    *,
+    request: RecipeExecutionRequest,
+    action_params: Mapping[str, Any],
+    failure_reason_code: str,
+    normalized: PhysoptDirectiveNormalizedParams | None = None,
+    physopt_run: CandidateGroupPhysOptRun | None = None,
+    failure_detail: str | None = None,
+) -> RecipeExecutionResult:
+    provenance = _provenance(
+        request=request,
+        action_params=action_params,
+        mutation_status=RecipeMutationStatus.FAILED,
+        failure_reason_code=failure_reason_code,
+        normalized=normalized,
+        physopt_run=physopt_run,
+        failure_detail=failure_detail,
+    )
+    return RecipeExecutionResult.failed(
+        scratch_checkpoint_path=request.scratch_checkpoint_path,
+        action_params=action_params,
+        provenance=provenance,
+        failure_reason_code=failure_reason_code,
+    )
+
+
+def _provenance(
+    *,
+    request: RecipeExecutionRequest,
+    action_params: Mapping[str, Any],
+    mutation_status: RecipeMutationStatus,
+    normalized: PhysoptDirectiveNormalizedParams | None = None,
+    physopt_run: CandidateGroupPhysOptRun | None = None,
+    failure_reason_code: str | None = None,
+    failure_detail: str | None = None,
+) -> RecipeProvenance:
+    if normalized is None:
+        scope_data: dict[str, Any] = {
+            "preset_ref": request.catalog_entry.preset_ref,
+            "physopt_directive_name": request.action_params.get("directive"),
+            "path_group_source": "none",
+            "path_group_names": [],
+            "target_candidate_group_ids": [],
+            "options": [],
+            "physopt_command": None,
+            "timeout_sec": request.catalog_entry.estimated_runtime_sec,
+            "source_checkpoint_identity": _checkpoint_identity_to_dict(
+                request.source_checkpoint_identity
+            ),
+            "selected_group_validation": [],
+            "group_path_commands": [],
+            "cleanup_group_path_commands": [],
+            "reports": {},
+            "local_timing": [],
+            "global_timing": {},
+            "cleanup_succeeded": None,
+            "evidence_used": [],
+            "expected_risks": [],
+            "post_run_checks": [],
+            "failure_detail": failure_detail,
+        }
+    else:
+        scope_data = normalized.scope_data(
+            preset_ref=request.catalog_entry.preset_ref,
+            source_checkpoint_identity=_checkpoint_identity_to_dict(
+                request.source_checkpoint_identity
+            ),
+            physopt_run=physopt_run,
+        )
+        if failure_detail is not None:
+            scope_data["failure_detail"] = failure_detail
+    scope_digest = stable_scope_digest(
+        scope_kind=RecipeScopeKind.PHYSOPT_DESIGN,
+        scope_data=scope_data,
+    )
+    return RecipeProvenance(
+        candidate_id=request.candidate_id,
+        iteration=request.iteration,
+        action_id=request.action_id,
+        preset_ref=request.catalog_entry.preset_ref,
+        action_params=dict(action_params),
+        scratch_checkpoint_path=Path(request.scratch_checkpoint_path),
+        mutation_status=mutation_status,
+        recipe_name=PHYSOPT_DIRECTIVE_RECIPE_NAME,
+        recipe_version=PHYSOPT_DIRECTIVE_RECIPE_VERSION,
+        scope_kind=RecipeScopeKind.PHYSOPT_DESIGN,
+        scope_data=scope_data,
+        scope_digest=scope_digest,
+        failure_reason_code=failure_reason_code,
+        equivalence_mode=PHYSICAL_ONLY_RECIPE_EQUIVALENCE,
+    )
+
+
+def _checkpoint_identity_to_dict(value: object | None) -> dict[str, object] | None:
+    if value is None:
+        return None
+    if hasattr(value, "to_dict"):
+        data = value.to_dict()
+    elif isinstance(value, Mapping):
+        data = value
+    else:
+        return None
+    if not isinstance(data, Mapping):
+        return None
+    path = data.get("path")
+    byte_count = data.get("byte_count")
+    sha256 = data.get("sha256")
+    if not isinstance(path, str) or not isinstance(byte_count, int):
+        return None
+    if not isinstance(sha256, str):
+        return None
+    return {
+        "path": path,
+        "byte_count": byte_count,
+        "sha256": sha256,
+    }
+
+
+def _report_dir(request: RecipeExecutionRequest) -> Path:
+    if request.artifact_dir is not None:
+        root = Path(request.artifact_dir)
+    else:
+        root = request.scratch_checkpoint_path.parent / "physopt_directive_reports"
+    return (root / _safe_report_segment(request.candidate_id)).resolve()
+
+
+def _safe_report_segment(value: str) -> str:
+    cleaned = re.sub(r"[^A-Za-z0-9_.-]", "_", value)
+    return cleaned or "physopt_directive_candidate"
+
+
+def _string_tuple(value: Any, field_name: str) -> tuple[str, ...]:
+    if value is None:
+        return ()
+    if not isinstance(value, tuple | list):
+        raise ValueError(f"invalid_{field_name}")
+    result: list[str] = []
+    for item in value:
+        if not isinstance(item, str) or not item.strip():
+            raise ValueError(f"invalid_{field_name}")
+        result.append(item.strip())
+    return tuple(result)

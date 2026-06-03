@@ -11,6 +11,7 @@ from fpl26_agent.planner_boundary.physopt_actions import (
     translate_physopt_request,
 )
 from fpl26_agent.planner_boundary.requests import (
+    BoundaryPhysoptDirectiveRequest,
     BoundaryPhysoptRequest,
     request_kind,
 )
@@ -34,6 +35,8 @@ class ActionGateway:
     def handle(self, request: object) -> PlannerBoundaryResponse:
         if isinstance(request, BoundaryPhysoptRequest):
             return self.prepare_physopt(request)
+        if isinstance(request, BoundaryPhysoptDirectiveRequest):
+            return self.prepare_physopt_directive(request)
         return PlannerBoundaryResponse.failure(
             kind="unsupported_request",
             request_kind=request_kind(request),
@@ -92,6 +95,50 @@ class ActionGateway:
             planned_action=planned_action,
         )
 
+    def prepare_physopt_directive(
+        self,
+        request: BoundaryPhysoptDirectiveRequest,
+    ) -> PlannerBoundaryResponse:
+        try:
+            spec = self._validated_physopt_directive_spec(request.action_id)
+            params = {"directive": request.directive}
+            self.action_registry.validate_params(request.action_id, params)
+        except BoundaryActionValidationError as exc:
+            return _failure(request, exc.code, exc.message, field=exc.field)
+        except ValueError as exc:
+            code = _validation_error_code(str(exc))
+            return _failure(
+                request,
+                code,
+                str(exc),
+                field="params" if code == "invalid_action_params" else "action_id",
+            )
+        except KeyError as exc:
+            return _failure(
+                request,
+                "non_executable_action",
+                str(exc),
+                field="action_id",
+            )
+
+        planned_action = PlannedAction(
+            action_id=request.action_id,
+            params=params,
+            rationale=request.rationale,
+            source="planner_boundary",
+        )
+        return PlannerBoundaryResponse.success(
+            kind="planned_action",
+            request_kind=BoundaryPhysoptDirectiveRequest.kind,
+            payload={
+                "planned_action": planned_action.to_json_dict(),
+                "action": spec.compact_dict(),
+                "directive": request.directive,
+            },
+            evidence_refs=request.evidence_refs,
+            planned_action=planned_action,
+        )
+
     def _validated_physopt_spec(self, action_id: str) -> ActionSpec:
         if action_id != ActionId.PHYSOPT_DESIGN.value:
             raise BoundaryActionValidationError(
@@ -123,9 +170,40 @@ class ActionGateway:
         self.action_registry.get_action(action_id)
         return spec
 
+    def _validated_physopt_directive_spec(self, action_id: str) -> ActionSpec:
+        if action_id != ActionId.PHYSOPT_DIRECTIVE.value:
+            raise BoundaryActionValidationError(
+                code="unsupported_physopt_action",
+                message="planner-boundary directive requests must use 'physopt.directive'",
+                field="action_id",
+            )
+        try:
+            self.action_registry.validate_action_id(action_id)
+        except ValueError as exc:
+            raise BoundaryActionValidationError(
+                code="unknown_action_id",
+                message=str(exc),
+                field="action_id",
+            ) from exc
+        spec = self.action_registry.get_spec(action_id)
+        if not spec.executable:
+            raise BoundaryActionValidationError(
+                code="non_executable_action",
+                message=f"action {action_id!r} is not executable",
+                field="action_id",
+            )
+        if "physopt" not in set(spec.tags):
+            raise BoundaryActionValidationError(
+                code="non_physopt_action",
+                message=f"action {action_id!r} is not a physopt action",
+                field="action_id",
+            )
+        self.action_registry.get_action(action_id)
+        return spec
+
 
 def _failure(
-    request: BoundaryPhysoptRequest,
+    request: object,
     code: str,
     message: str,
     *,
@@ -133,7 +211,7 @@ def _failure(
 ) -> PlannerBoundaryResponse:
     return PlannerBoundaryResponse.failure(
         kind="validation_error",
-        request_kind=BoundaryPhysoptRequest.kind,
+        request_kind=request_kind(request),
         code=code,
         message=message,
         field=field,

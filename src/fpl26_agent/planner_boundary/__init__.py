@@ -9,6 +9,7 @@ from fpl26_agent.planner_boundary.physopt_actions import (
     translate_physopt_target,
 )
 from fpl26_agent.planner_boundary.requests import (
+    BoundaryPhysoptDirectiveRequest,
     BoundaryPhysoptRequest,
     GetGlobalFeatures,
     GetMostCriticalGroupFeatures,
@@ -21,6 +22,7 @@ from fpl26_agent.planner_boundary.requests import (
     PhysoptTarget,
     PlannerBoundaryRequest,
     ProposePhysopt,
+    ProposePhysoptDirective,
     decode_planner_boundary_request,
 )
 from fpl26_agent.planner_boundary.responses import (
@@ -31,6 +33,7 @@ from fpl26_agent.planner_boundary.responses import (
 __all__ = [
     "ActionGateway",
     "BoundaryActionValidationError",
+    "BoundaryPhysoptDirectiveRequest",
     "BoundaryPhysoptRequest",
     "FeatureGateway",
     "GetGlobalFeatures",
@@ -47,6 +50,7 @@ __all__ = [
     "PlannerBoundaryRequest",
     "PlannerBoundaryResponse",
     "ProposePhysopt",
+    "ProposePhysoptDirective",
     "decode_planner_boundary_request",
     "translate_physopt_request",
     "translate_physopt_target",
