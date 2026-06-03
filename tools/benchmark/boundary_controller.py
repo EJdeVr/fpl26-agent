@@ -31,7 +31,7 @@ from fpl26_agent.planning import PlannerDecision, PlanningRequest
 
 BOUNDARY_CONTROLLER = "planner_boundary"
 BOUNDARY_PLANNER = "boundary"
-PLANNER_BOUNDARY_GET_ALL_FEATURES_SCHEMA_VERSION = "planner_boundary_get_all_features_v2"
+PLANNER_BOUNDARY_GET_ALL_FEATURES_SCHEMA_VERSION = "planner_boundary_get_all_features_v3"
 PLANNER_BOUNDARY_GET_ALL_FEATURES_PRODUCER = "tools.benchmark.boundary_controller"
 
 _REQUEST_KIND_ALIASES = {
@@ -336,22 +336,16 @@ def build_planner_boundary_get_all_features_artifact(
             },
         }
 
-    responses["get_route_pressure_features"] = {
-        "full_design": {
-            "status": "skipped",
-            "reason": "full_design_route_pressure_is_intentionally_not_collected",
-        },
-        "by_group": [
-            {
-                "group_id": group_id,
-                **_feature_response_record(
-                    GetRoutePressureFeatures(group_id=group_id),
-                    dispatcher.handle(GetRoutePressureFeatures(group_id=group_id)),
-                ),
-            }
-            for group_id in group_ids
-        ],
-    }
+    responses["get_route_pressure_features"] = [
+        {
+            "group_id": group_id,
+            **_feature_response_record(
+                GetRoutePressureFeatures(group_id=group_id),
+                dispatcher.handle(GetRoutePressureFeatures(group_id=group_id)),
+            ),
+        }
+        for group_id in group_ids
+    ]
     return {
         "schema_version": PLANNER_BOUNDARY_GET_ALL_FEATURES_SCHEMA_VERSION,
         "producer": PLANNER_BOUNDARY_GET_ALL_FEATURES_PRODUCER,

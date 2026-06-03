@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 from types import SimpleNamespace
 import unittest
 
@@ -152,7 +153,7 @@ class BenchmarkRuntimeBridgeTests(unittest.TestCase):
 
         self.assertEqual(
             artifact["schema_version"],
-            "planner_boundary_get_all_features_v2",
+            "planner_boundary_get_all_features_v3",
         )
         responses = artifact["responses"]
         self.assertEqual(
@@ -169,16 +170,75 @@ class BenchmarkRuntimeBridgeTests(unittest.TestCase):
             responses["get_runtime_scope"]["request"]["group_ids"],
             ["PG_AUTO_0"],
         )
+        route_pressure = responses["get_route_pressure_features"]
+        self.assertIsInstance(route_pressure, list)
+        self.assertEqual(len(route_pressure), 1)
+        self.assertNotIn("full_design", route_pressure)
+        self.assertNotIn("by_group", route_pressure)
+        self.assertEqual(route_pressure[0]["group_id"], "PG_AUTO_0")
         self.assertEqual(
-            responses["get_route_pressure_features"]["full_design"]["status"],
-            "skipped",
+            route_pressure[0]["request"],
+            {
+                "kind": "get_route_pressure_features",
+                "group_id": "PG_AUTO_0",
+                "expansion_tiles": 3,
+                "window_size_tiles": None,
+                "max_regions": None,
+            },
         )
         self.assertEqual(
-            responses["get_route_pressure_features"]["by_group"][0]["response"][
-                "payload"
-            ]["scope"],
-            "path_group_region",
+            route_pressure[0]["response"]["payload"]["candidate_group_id"],
+            "PG_AUTO_0",
         )
+        payload = route_pressure[0]["response"]["payload"]
+        self.assertEqual(
+            set(payload),
+            {
+                "candidate_group_id",
+                "route_utilization_bbox_tiles",
+                "routing_pip_utilization",
+                "sliding_window_pip_utilization",
+            },
+        )
+        self.assertEqual(
+            set(payload["routing_pip_utilization"]),
+            {
+                "available_pip_count",
+                "used_pip_count",
+                "used_pip_fraction",
+                "unique_routed_net_count",
+            },
+        )
+        self.assertEqual(
+            set(payload["sliding_window_pip_utilization"]),
+            {
+                "window_size_tiles",
+                "window_count",
+                "used_pip_fraction",
+            },
+        )
+        old_route_pressure_fields = {
+            "source",
+            "definition",
+            "computed",
+            "status",
+            "scope",
+            "route_pressure_mode",
+            "cache_metadata",
+            "cache_status",
+            "region_bbox_tiles",
+            "expanded_bbox_tiles",
+            "expansion_tiles",
+            "top_pressure_regions",
+            "used_pips_in_window",
+            "unique_nets_crossing_window",
+            "route_pressure_diagnostics",
+            "rapidwright_routing_pressure_summary",
+        }
+        self.assertTrue(old_route_pressure_fields.isdisjoint(payload))
+        encoded_payload = json.dumps(payload, sort_keys=True)
+        for field in old_route_pressure_fields:
+            self.assertNotIn(f'"{field}"', encoded_payload)
 
     def test_measure_only_scenario_allows_zero_candidates(self) -> None:
         classification = classify_control_loop_safety(
@@ -314,15 +374,35 @@ class _FakeBoundaryFeatureProvider:
     def get_route_pressure_features(
         self,
         *,
-        group_id=None,
-        expansion_tiles=20,
+        group_id,
+        expansion_tiles=3,
         window_size_tiles=None,
         max_regions=None,
     ):
         return {
-            "scope": "full_routed_dcp" if group_id is None else "path_group_region",
-            "group_id": group_id,
-            "expansion_tiles": expansion_tiles,
+            "candidate_group_id": group_id,
+            "route_utilization_bbox_tiles": {
+                "xmin": 385,
+                "xmax": 524,
+                "ymin": 272,
+                "ymax": 327,
+            },
+            "routing_pip_utilization": {
+                "available_pip_count": 1200000,
+                "used_pip_count": 68000,
+                "used_pip_fraction": 0.056667,
+                "unique_routed_net_count": 4200,
+            },
+            "sliding_window_pip_utilization": {
+                "window_size_tiles": {"width": 20, "height": 20},
+                "window_count": 6800,
+                "used_pip_fraction": {
+                    "min": 0.0042,
+                    "median": 0.0381,
+                    "p90": 0.0814,
+                    "max": 0.1332,
+                },
+            },
         }
 
     def get_group_index(self):

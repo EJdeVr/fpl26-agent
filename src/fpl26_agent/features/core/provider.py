@@ -221,8 +221,8 @@ class FeatureProvider:
     def get_route_pressure_features(
         self,
         *,
-        group_id: str | None = None,
-        expansion_tiles: int = 20,
+        group_id: str,
+        expansion_tiles: int = 3,
         window_size_tiles: tuple[int, int] | None = None,
         max_regions: int | None = None,
     ) -> Mapping[str, Any]:
@@ -245,14 +245,13 @@ class FeatureProvider:
                 rw_max_route_pressure_regions=region_limit,
                 scope=scope,
             )
-            return dict(response.result)
+            return _planner_route_utilization_payload(response.result)
 
-        mode = "full_design" if scope is None else "path_group_region"
         return self._cached_view(
             stage="route_pressure_features",
             schema_version=RAPIDWRIGHT_ROUTE_PRESSURE_FEATURES_SCHEMA,
             config={
-                "mode": mode,
+                "mode": "path_group_region",
                 "group_id": group_id,
                 "scope": scope,
                 "expansion_tiles": expansion_tiles,
@@ -265,12 +264,13 @@ class FeatureProvider:
 
     def _route_pressure_scope_for_group(
         self,
-        group_id: str | None,
+        group_id: str,
         *,
         expansion_tiles: int,
-    ) -> Mapping[str, Any] | None:
-        if group_id is None:
-            return None
+    ) -> Mapping[str, Any]:
+        if not isinstance(group_id, str) or not group_id.strip():
+            raise ValueError("group_id must be a non-empty string")
+        group_id = group_id.strip()
         if not isinstance(expansion_tiles, int) or isinstance(expansion_tiles, bool):
             raise ValueError("expansion_tiles must be an integer")
         if expansion_tiles < 0:
@@ -778,6 +778,27 @@ def _route_pressure_request_limits(
     if width < 1 or height < 1 or region_limit < 1:
         raise ValueError("route pressure limits must be positive")
     return int(width), int(height), int(region_limit)
+
+
+def _planner_route_utilization_payload(value: Any) -> Mapping[str, Any]:
+    if not isinstance(value, Mapping):
+        raise ValueError("route utilization worker response must be an object")
+    field_names = (
+        "candidate_group_id",
+        "route_utilization_bbox_tiles",
+        "routing_pip_utilization",
+        "sliding_window_pip_utilization",
+    )
+    missing = [key for key in field_names if key not in value]
+    if missing:
+        raise ValueError(
+            "route utilization worker response missing "
+            + ", ".join(sorted(missing))
+        )
+    return {
+        key: deepcopy(value[key])
+        for key in field_names
+    }
 
 
 def _candidate_group_by_id(

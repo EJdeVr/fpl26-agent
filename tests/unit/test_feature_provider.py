@@ -84,6 +84,33 @@ def test_provider_views_match_existing_view_builders() -> None:
     )
 
 
+def test_provider_route_pressure_features_are_group_local_with_default_expansion() -> None:
+    provider = _provider(lambda **_: _feature_result())
+
+    payload = provider.get_route_pressure_features(group_id="PG_AUTO_0")
+
+    assert set(payload) == {
+        "candidate_group_id",
+        "route_utilization_bbox_tiles",
+        "routing_pip_utilization",
+        "sliding_window_pip_utilization",
+    }
+    assert payload["candidate_group_id"] == "PG_AUTO_0"
+    calls = provider.rw_worker.route_pressure_calls
+    assert len(calls) == 1
+    assert calls[0]["rw_route_pressure_window_width_tiles"] == 5
+    assert calls[0]["rw_route_pressure_window_height_tiles"] == 5
+    assert calls[0]["scope"] == {
+        "mode": "path_group_region",
+        "group_id": "PG_AUTO_0",
+        "bbox_tiles": {"xmin": 8, "xmax": 16, "ymin": 18, "ymax": 27},
+        "expansion_tiles": 3,
+    }
+
+    with pytest.raises(ValueError, match="group_id"):
+        provider.get_route_pressure_features(group_id=None)  # type: ignore[arg-type]
+
+
 def test_provider_rejects_invalid_group_requests() -> None:
     provider = _provider(lambda **_: _feature_result(feature_snapshot=_two_group_snapshot_object()))
 
@@ -878,7 +905,56 @@ class FakeHoldRiskVivado:
 class FakeDesignSizeRwWorker:
     def __init__(self) -> None:
         self.calls: list[dict[str, Any]] = []
+        self.route_pressure_calls: list[dict[str, Any]] = []
 
     def compute_design_size_features(self, *, checkpoint: Any) -> Any:
         self.calls.append({"checkpoint": checkpoint.to_dict()})
         return SimpleNamespace(result=_design_size_report())
+
+    def compute_route_pressure_features(
+        self,
+        *,
+        checkpoint: Any,
+        rw_route_pressure_window_width_tiles: int,
+        rw_route_pressure_window_height_tiles: int,
+        rw_max_route_pressure_regions: int,
+        scope: dict[str, Any],
+    ) -> Any:
+        self.route_pressure_calls.append(
+            {
+                "checkpoint": checkpoint.to_dict(),
+                "rw_route_pressure_window_width_tiles": rw_route_pressure_window_width_tiles,
+                "rw_route_pressure_window_height_tiles": rw_route_pressure_window_height_tiles,
+                "rw_max_route_pressure_regions": rw_max_route_pressure_regions,
+                "scope": dict(scope),
+            }
+        )
+        return SimpleNamespace(
+            result={
+                "schema_version": "rapidwright_route_utilization_features_v1",
+                "checkpoint_identity": checkpoint.to_dict(),
+                "candidate_group_id": scope["group_id"],
+                "route_utilization_bbox_tiles": {
+                    "xmin": 5,
+                    "xmax": 19,
+                    "ymin": 15,
+                    "ymax": 30,
+                },
+                "routing_pip_utilization": {
+                    "available_pip_count": 176,
+                    "used_pip_count": 44,
+                    "used_pip_fraction": 0.25,
+                    "unique_routed_net_count": 8,
+                },
+                "sliding_window_pip_utilization": {
+                    "window_size_tiles": {"width": 5, "height": 5},
+                    "window_count": 9,
+                    "used_pip_fraction": {
+                        "min": 0.0,
+                        "median": 0.125,
+                        "p90": 0.25,
+                        "max": 0.25,
+                    },
+                },
+            }
+        )

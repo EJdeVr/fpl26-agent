@@ -15,7 +15,7 @@ from tests.unit.test_rapidwright_route_branch_evaluation_limits import (
 
 
 class RapidWrightRoutePressureCacheTests(unittest.TestCase):
-    def test_normal_enrichment_validator_does_not_require_route_pressure(self) -> None:
+    def test_normal_enrichment_validator_does_not_require_route_utilization(self) -> None:
         snapshot = candidate_path_group_snapshot()
         report = _enrichment_report(snapshot)
         report.pop("rapidwright_routing_pressure_summary", None)
@@ -27,131 +27,102 @@ class RapidWrightRoutePressureCacheTests(unittest.TestCase):
             candidate_path_group_snapshot=snapshot,
         )
 
-    def test_standalone_route_pressure_validator_accepts_cached_response(self) -> None:
-        report = _route_pressure_features_report(cache_status="hit")
+    def test_standalone_route_utilization_validator_accepts_minimal_response(self) -> None:
+        validate_route_pressure_features_report(
+            _route_utilization_features_report(),
+            checkpoint=_checkpoint(),
+        )
 
-        validate_route_pressure_features_report(report, checkpoint=_checkpoint())
+    def test_standalone_route_utilization_validator_rejects_old_fields(self) -> None:
+        for field in (
+            "source",
+            "definition",
+            "computed",
+            "status",
+            "scope",
+            "route_pressure_mode",
+            "cache_metadata",
+            "expansion_tiles",
+            "top_pressure_regions",
+            "expanded_bbox_tiles",
+            "region_bbox_tiles",
+            "used_pips_in_window",
+            "unique_nets_crossing_window",
+            "route_pressure_diagnostics",
+            "rapidwright_routing_pressure_summary",
+        ):
+            with self.subTest(field=field):
+                report = _route_utilization_features_report()
+                report[field] = "old"
+                with self.assertRaisesRegex(
+                    RapidWrightMappingError,
+                    "unsupported field",
+                ):
+                    validate_route_pressure_features_report(
+                        report,
+                        checkpoint=_checkpoint(),
+                    )
 
-    def test_standalone_route_pressure_validator_accepts_path_group_region_response(self) -> None:
-        report = _route_pressure_features_report(cache_status="computed")
-        summary = report["rapidwright_routing_pressure_summary"]
-        for payload in (report, summary, report["route_pressure_diagnostics"]):
-            payload["scope"] = "path_group_region"
-            payload["route_pressure_mode"] = "path_group_region"
-            payload["group_id"] = "PG_AUTO_0"
-            payload["expansion_tiles"] = 12
-            payload["region_bbox_tiles"] = {
-                "xmin": 10,
-                "xmax": 20,
-                "ymin": 30,
-                "ymax": 40,
-            }
-            payload["expanded_bbox_tiles"] = {
-                "xmin": 0,
-                "xmax": 32,
-                "ymin": 18,
-                "ymax": 52,
-            }
-        summary["cache_key"]["route_pressure_mode"] = "path_group_region"
-        report["route_pressure_diagnostics"]["cache_key"]["route_pressure_mode"] = (
-            "path_group_region"
+    def test_standalone_route_utilization_validator_rejects_missing_group_id(self) -> None:
+        report = _route_utilization_features_report()
+        report.pop("candidate_group_id")
+
+        with self.assertRaisesRegex(RapidWrightMappingError, "candidate_group_id"):
+            validate_route_pressure_features_report(report, checkpoint=_checkpoint())
+
+    def test_standalone_route_utilization_validator_rejects_fraction_outside_range(self) -> None:
+        report = _route_utilization_features_report()
+        report["routing_pip_utilization"]["used_pip_fraction"] = 1.25
+
+        with self.assertRaisesRegex(RapidWrightMappingError, "between 0.0 and 1.0"):
+            validate_route_pressure_features_report(report, checkpoint=_checkpoint())
+
+    def test_standalone_route_utilization_validator_rejects_incorrect_fraction(self) -> None:
+        report = _route_utilization_features_report()
+        report["routing_pip_utilization"]["used_pip_fraction"] = 0.5
+
+        with self.assertRaisesRegex(RapidWrightMappingError, "does not match"):
+            validate_route_pressure_features_report(report, checkpoint=_checkpoint())
+
+    def test_standalone_route_utilization_validator_treats_utilization_as_fraction(self) -> None:
+        report = _route_utilization_features_report()
+        self.assertLess(report["routing_pip_utilization"]["used_pip_fraction"], 1.0)
+        self.assertLess(
+            report["sliding_window_pip_utilization"]["used_pip_fraction"]["p90"],
+            1.0,
         )
 
         validate_route_pressure_features_report(report, checkpoint=_checkpoint())
 
-    def test_standalone_route_pressure_validator_rejects_uncomputed_response(self) -> None:
-        report = _route_pressure_features_report(cache_status="hit")
-        summary = report["rapidwright_routing_pressure_summary"]
-        summary["computed"] = False
-        summary["status"] = "unavailable"
-        summary["reason"] = "unit_test_unavailable"
-        summary["cache_status"] = "computed"
-        summary["cache_lookup_status"] = "miss"
-        summary["cache_reused"] = False
-        diagnostics = report["route_pressure_diagnostics"]
-        diagnostics["status"] = summary["status"]
-        diagnostics["cache_status"] = summary["cache_status"]
-        diagnostics["cache_lookup_status"] = summary["cache_lookup_status"]
-        diagnostics["cache_reused"] = summary["cache_reused"]
 
-        with self.assertRaisesRegex(RapidWrightMappingError, "computed must be true"):
-            validate_route_pressure_features_report(report, checkpoint=_checkpoint())
-
-    def test_standalone_route_pressure_validator_rejects_inconsistent_cache_hit_metadata(self) -> None:
-        report = _route_pressure_features_report(cache_status="hit")
-        report["rapidwright_routing_pressure_summary"]["cache_reused"] = False
-
-        with self.assertRaisesRegex(RapidWrightMappingError, "cache hit metadata"):
-            validate_route_pressure_features_report(report, checkpoint=_checkpoint())
-
-
-def _route_pressure_features_report(*, cache_status: str) -> dict:
-    summary = _route_pressure_summary(cache_status=cache_status)
+def _route_utilization_features_report() -> dict:
     return {
-        "schema_version": "rapidwright_route_pressure_features_v1",
-        "source": "routed_dcp",
+        "schema_version": "rapidwright_route_utilization_features_v1",
         "checkpoint_identity": _checkpoint(),
-        "rapidwright_routing_pressure_summary": summary,
-        "route_pressure_diagnostics": _route_pressure_diagnostics(summary),
-    }
-
-
-def _route_pressure_summary(*, cache_status: str) -> dict:
-    cache_hit = cache_status == "hit"
-    checkpoint = _checkpoint()
-    return {
-        "source": "routed_dcp",
-        "computed": True,
-        "definition": "Post-route routed-resource usage proxy; not Vivado congestion.",
-        "scope": "full_routed_dcp",
-        "route_pressure_mode": "full_design",
-        "status": "cache_reused" if cache_hit else "computed",
-        "cache_status": cache_status,
-        "cache_lookup_status": "hit" if cache_hit else "miss",
-        "cache_reused": cache_hit,
-        "cache_key": {
-            "checkpoint_path": checkpoint["path"],
-            "checkpoint_byte_count": checkpoint["byte_count"],
-            "checkpoint_sha256_prefix": checkpoint["sha256"][:16],
-            "window_size_tiles": [5, 5],
-            "max_route_pressure_regions": 10,
-            "route_pressure_mode": "full_design",
+        "candidate_group_id": "PG_AUTO_0",
+        "route_utilization_bbox_tiles": {
+            "xmin": 1,
+            "xmax": 8,
+            "ymin": 2,
+            "ymax": 9,
         },
-        "total_nets_visited": 12,
-        "routed_nets_with_pips": 8,
-        "routed_pips_considered": 44,
-        "skipped_pips_without_tile": 0,
-        "candidate_window_count": 9,
-        "max_route_pressure_regions": 10,
-        "window_size_tiles": [5, 5],
-        "top_pressure_regions": [
-            {
-                "region_id": "rw_pressure_0",
-                "bbox_tiles": {"xmin": 1, "xmax": 5, "ymin": 2, "ymax": 6},
-                "used_pips_in_window": 11,
-                "unique_nets_crossing_window": 4,
-            }
-        ],
-    }
-
-
-def _route_pressure_diagnostics(summary: dict) -> dict:
-    return {
-        "source": "routed_dcp",
-        "definition": summary["definition"],
-        "scope": summary["scope"],
-        "route_pressure_mode": summary["route_pressure_mode"],
-        "status": summary["status"],
-        "cache_status": summary["cache_status"],
-        "cache_lookup_status": summary["cache_lookup_status"],
-        "cache_reused": summary["cache_reused"],
-        "cache_key": summary["cache_key"],
-        "net_policy": "all routed nets with PIPs from loaded DCP; clock and static nets included",
-        "window_size_tiles": summary["window_size_tiles"],
-        "total_nets_visited": summary["total_nets_visited"],
-        "routed_nets_with_pips": summary["routed_nets_with_pips"],
-        "routed_pips_considered": summary["routed_pips_considered"],
-        "skipped_pips_without_tile": summary["skipped_pips_without_tile"],
-        "candidate_window_count": summary["candidate_window_count"],
-        "emitted_region_count": len(summary["top_pressure_regions"]),
+        "routing_pip_utilization": {
+            "available_pip_count": 176,
+            "used_pip_count": 44,
+            "used_pip_fraction": 0.25,
+            "unique_routed_net_count": 8,
+        },
+        "sliding_window_pip_utilization": {
+            "window_size_tiles": {
+                "width": 5,
+                "height": 7,
+            },
+            "window_count": 9,
+            "used_pip_fraction": {
+                "min": 0.0,
+                "median": 0.125,
+                "p90": 0.25,
+                "max": 0.25,
+            },
+        },
     }

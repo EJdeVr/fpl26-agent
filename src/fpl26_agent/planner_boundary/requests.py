@@ -26,15 +26,14 @@ class GetGlobalFeatures:
 
 @dataclass(frozen=True)
 class GetRoutePressureFeatures:
-    group_id: str | None = None
-    expansion_tiles: int = 20
+    group_id: str
+    expansion_tiles: int = 3
     window_size_tiles: tuple[int, int] | None = None
     max_regions: int | None = None
     kind: ClassVar[str] = "get_route_pressure_features"
 
     def __post_init__(self) -> None:
-        if self.group_id is not None:
-            object.__setattr__(self, "group_id", _group_id(self.group_id, "group_id"))
+        object.__setattr__(self, "group_id", _group_id(self.group_id, "group_id"))
         if not isinstance(self.expansion_tiles, int) or isinstance(
             self.expansion_tiles,
             bool,
@@ -196,7 +195,7 @@ def decode_planner_boundary_request(payload: Mapping[str, Any]) -> PlannerBounda
         )
         return GetRoutePressureFeatures(
             group_id=payload.get("group_id"),
-            expansion_tiles=payload.get("expansion_tiles", 20),
+            expansion_tiles=payload.get("expansion_tiles", 3),
             window_size_tiles=payload.get("window_size_tiles"),
             max_regions=payload.get("max_regions"),
         )

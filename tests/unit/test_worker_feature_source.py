@@ -105,9 +105,9 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertIn("computeRouteBranchEvidence", route_branch_source)
         self.assertIn("BranchGeometryService", route_branch_source)
         self.assertIn("routedBranchWalk", branch_geometry_source)
-        self.assertIn("RoutePressureCacheKey", route_pressure_source)
-        self.assertIn("copyForCacheHit", route_pressure_source)
         self.assertIn("computeRoutePressure", route_pressure_source)
+        self.assertIn("countAvailablePips", route_pressure_source)
+        self.assertIn("tile.getPIPs()", route_pressure_source)
         self.assertIn("OverlapResult compute(", overlap_source)
         self.assertNotIn("VivadoOverlapArea", overlap_source)
         self.assertIn("worstPathRoutePipSetSource", overlap_source)
@@ -167,18 +167,56 @@ class WorkerFeatureSourceTests(unittest.TestCase):
         self.assertNotIn("CongestionOverlapService", worst_route_method)
         self.assertNotIn("worstPathRoutePipSetSource", worst_route_method)
 
-    def test_full_design_route_pressure_is_standalone_worker_method(self) -> None:
+    def test_group_local_route_utilization_is_standalone_worker_method(self) -> None:
         server_source = java_source("RwWorkerServer.java")
         service_source = java_source("RoutePressureFeatureService.java")
+        route_service_source = java_source("RoutePressureService.java")
+        writer_source = java_source("CandidateGroupJsonWriter.java")
         engine_source = java_source("CandidateGroupEnrichmentEngine.java")
 
         self.assertIn("new RoutePressureFeatureService(dcpStore)", server_source)
         self.assertIn('case "compute_route_pressure_features"', server_source)
         self.assertIn("RoutePressureService", service_source)
-        self.assertIn("routePressureService.forCheckpoint", service_source)
+        self.assertNotIn("routePressureService.forCheckpoint", service_source)
+        self.assertIn("requires path_group_region scope", service_source)
+        self.assertIn("routePressureService.forRegion", service_source)
         self.assertIn("buildRoutePressureFeatureFields", service_source)
         self.assertNotIn("RoutePressureService", engine_source)
         self.assertNotIn("routePressureService.forCheckpoint", engine_source)
+        self.assertNotIn("forCheckpoint(", route_service_source)
+        self.assertIn("countAvailablePips", route_service_source)
+        self.assertIn("Tile[][] tiles = design.getDevice().getTiles()", route_service_source)
+        self.assertIn("tile.getPIPs()", route_service_source)
+        self.assertEqual(route_service_source.count("for (Net net : design.getNets())"), 1)
+        self.assertNotIn("top_pressure_regions", writer_source)
+        self.assertNotIn("rapidwright_routing_pressure_summary", writer_source)
+        self.assertNotIn("route_pressure_diagnostics", writer_source)
+        self.assertIn('"route_utilization_bbox_tiles"', writer_source)
+        self.assertIn('"routing_pip_utilization"', writer_source)
+        self.assertIn('"sliding_window_pip_utilization"', writer_source)
+        self.assertIn('"used_pip_fraction"', writer_source)
+        route_writer_method = writer_source[
+            writer_source.index("String buildRoutePressureFeatureFields")
+            : writer_source.index("private static void appendCheckpointIdentity")
+        ]
+        for old_field in (
+            '"source"',
+            '"definition"',
+            '"computed"',
+            '"status"',
+            '"scope"',
+            '"route_pressure_mode"',
+            '"region_bbox_tiles"',
+            '"expanded_bbox_tiles"',
+            '"expansion_tiles"',
+            '"top_pressure_regions"',
+            '"used_pips_in_window"',
+            '"unique_nets_crossing_window"',
+            '"route_pressure_diagnostics"',
+            '"rapidwright_routing_pressure_summary"',
+        ):
+            self.assertNotIn(old_field, route_writer_method)
+        self.assertNotIn("* 100.0", route_service_source)
 
     def test_design_size_features_are_standalone_worker_method(self) -> None:
         server_source = java_source("RwWorkerServer.java")

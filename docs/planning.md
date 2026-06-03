@@ -41,7 +41,7 @@ Planner implementations should be pure and easy to test. They should not import 
 
 Normal planner requests receive executable action specs only. Metadata-only preset entries are for diagnostics and compatibility views, not for planner choice.
 
-Feature projections are available through `FeatureProvider` and `fpl26_agent.features.views` for global features, path-group indexes, most-critical group data, one-group summaries, overlap summaries, pair overlap, route-pressure features, and runtime scope. The runtime builds `PlanningRequest` objects from `MeasurementProvider`/`FeatureProvider` output where possible, while preserving the legacy `feature_snapshot` field for existing scripted planner behavior.
+Feature projections are available through `FeatureProvider` and `fpl26_agent.features.views` for global features, path-group indexes, most-critical group data, one-group summaries, overlap summaries, pair overlap, group-local route-utilization features, and runtime scope. The runtime builds `PlanningRequest` objects from `MeasurementProvider`/`FeatureProvider` output where possible, while preserving the legacy `feature_snapshot` field for existing scripted planner behavior.
 
 Default runtime planner requests include compact global, group-index, most-critical-group, and overlap-summary views when available. Raw generated Tcl is not part of default planning context; runtime-scope Tcl remains available only through the runtime-scope feature view.
 
@@ -97,6 +97,41 @@ Previous attempts are planner history data, not global design facts. Rejected an
 `src/fpl26_agent/planner_boundary/` provides a narrow Python request layer for feature views and safe physopt proposals. `PlannerBoundaryDispatcher` accepts feature request objects such as `GetGlobalFeatures`, `ListPathGroups`, `GetMostCriticalGroupFeatures`, `GetPathGroupFeatures`, `GetOverlapSummary`, `GetOverlapFeatures`, `GetRoutePressureFeatures`, and `GetRuntimeScope`.
 
 Feature requests delegate to `FeatureGateway`, which delegates to `FeatureProvider`. Responses are compact `PlannerBoundaryResponse` envelopes with structured errors for invalid requests or unknown group IDs. Runtime-scope requests may expose generated Tcl needed for execution; ordinary feature responses do not expose raw/generated Tcl text.
+
+`GetRoutePressureFeatures` is group-only despite the historical name. It requires a candidate group ID, expands that group's cell bbox by 3 tiles by default, and returns local routed-PIP utilization for the expanded bbox actually used in the calculation. The feature does not expose full-design route pressure, labels, definitions, status booleans, source metadata, cache metadata, original bboxes, expansion settings, top-region lists, or per-window net names. The LLM-facing payload is exactly:
+
+```json
+{
+  "candidate_group_id": "PG_AUTO_0",
+  "route_utilization_bbox_tiles": {
+    "xmin": 385,
+    "xmax": 524,
+    "ymin": 272,
+    "ymax": 327
+  },
+  "routing_pip_utilization": {
+    "available_pip_count": 1200000,
+    "used_pip_count": 68000,
+    "used_pip_fraction": 0.056667,
+    "unique_routed_net_count": 4200
+  },
+  "sliding_window_pip_utilization": {
+    "window_size_tiles": {
+      "width": 20,
+      "height": 20
+    },
+    "window_count": 6800,
+    "used_pip_fraction": {
+      "min": 0.0042,
+      "median": 0.0381,
+      "p90": 0.0814,
+      "max": 0.1332
+    }
+  }
+}
+```
+
+Fractions are unit fractions, not percentages. Window statistics include every valid sliding window in the route-utilization bbox, including windows with zero used PIPs.
 
 Boundary physopt requests use `BoundaryPhysoptRequest(action_id, target, rationale, evidence_refs)` with a `PhysoptTarget` mode of `global`, `most_critical_group`, or `groups`. `ActionGateway` validates the selected action through `ActionRegistry`, requires an executable action tagged `physopt`, validates generated group IDs through `FeatureProvider`, and returns a typed `PlannedAction` without executing it. Boundary callers cannot provide raw Tcl, generated Tcl, Vivado path-group names, direct action params, checkpoint paths, or physopt directive/mode fields.
 

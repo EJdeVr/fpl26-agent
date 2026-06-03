@@ -23,7 +23,7 @@ from fpl26_agent.types import CheckpointIdentity
 
 RAPIDWRIGHT_MAPPING_REPORT_SCHEMA = "rapidwright_mapping_report_v1"
 RAPIDWRIGHT_ENRICHMENT_SCHEMA = "rapidwright_enrichment_v1"
-RAPIDWRIGHT_ROUTE_PRESSURE_FEATURES_SCHEMA = "rapidwright_route_pressure_features_v1"
+RAPIDWRIGHT_ROUTE_PRESSURE_FEATURES_SCHEMA = "rapidwright_route_utilization_features_v1"
 RAPIDWRIGHT_DESIGN_SIZE_FEATURES_SCHEMA = "rapidwright_design_size_features_v2"
 RAPIDWRIGHT_MAPPING_REPORT_SOURCE = "RapidWright routed DCP"
 PATH_GROUP_BRANCH_EXTRACTION_SCHEMA = "rapidwright_path_group_branch_extraction_v1"
@@ -45,30 +45,6 @@ PATH_GROUP_PREDICATE_CROSS_GROUP_CONTEXT_ARTIFACT = (
 PATH_GROUP_PREDICATE_CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT = (
     "path_group_predicate_cross_group_context_diagnostics.json"
 )
-RAPIDWRIGHT_PRESSURE_SOURCE = "routed_dcp"
-RAPIDWRIGHT_PRESSURE_DEFINITION = (
-    "Post-route routed-resource usage proxy; not Vivado congestion."
-)
-RAPIDWRIGHT_PRESSURE_SCOPE_FULL = "full_routed_dcp"
-RAPIDWRIGHT_PRESSURE_SCOPE_PATH_GROUP = "path_group_region"
-RAPIDWRIGHT_PRESSURE_MODE_FULL = "full_design"
-RAPIDWRIGHT_PRESSURE_MODE_PATH_GROUP = "path_group_region"
-RAPIDWRIGHT_PRESSURE_SCOPES = {
-    RAPIDWRIGHT_PRESSURE_SCOPE_FULL,
-    RAPIDWRIGHT_PRESSURE_SCOPE_PATH_GROUP,
-}
-RAPIDWRIGHT_PRESSURE_MODES = {
-    RAPIDWRIGHT_PRESSURE_MODE_FULL,
-    RAPIDWRIGHT_PRESSURE_MODE_PATH_GROUP,
-}
-RAPIDWRIGHT_PRESSURE_CACHE_STATUSES = {"computed", "hit", "disabled"}
-RAPIDWRIGHT_PRESSURE_CACHE_LOOKUP_STATUSES = {"miss", "hit", "disabled"}
-RAPIDWRIGHT_PRESSURE_STATUSES = {
-    "computed",
-    "cache_reused",
-    "unavailable",
-    "cache_reused_unavailable",
-}
 RAPIDWRIGHT_PRESSURE_OVERLAP_SOURCE = "overlap with RapidWright pressure windows"
 RW_MAPPING_MAX_REPRESENTATIVE_PATHS_PER_GROUP_DEFAULT = 256
 RW_MAPPING_MAX_ORDERED_PINS_PER_GROUP_DEFAULT = 8192
@@ -886,65 +862,180 @@ def validate_route_pressure_features_report(
     checkpoint: CheckpointIdentity | Mapping[str, Any],
 ) -> None:
     if not isinstance(report, Mapping):
-        raise RapidWrightMappingError("RapidWright route pressure report must be an object")
+        raise RapidWrightMappingError("RapidWright route utilization report must be an object")
+    _validate_allowed_fields(
+        report,
+        {
+            "schema_version",
+            "checkpoint_identity",
+            "candidate_group_id",
+            "route_utilization_bbox_tiles",
+            "routing_pip_utilization",
+            "sliding_window_pip_utilization",
+        },
+        "RapidWright route utilization report",
+    )
     if report.get("schema_version") != RAPIDWRIGHT_ROUTE_PRESSURE_FEATURES_SCHEMA:
         raise RapidWrightMappingError(
-            "RapidWright route pressure report schema_version must be "
+            "RapidWright route utilization report schema_version must be "
             f"{RAPIDWRIGHT_ROUTE_PRESSURE_FEATURES_SCHEMA!r}"
         )
-    if report.get("source") != RAPIDWRIGHT_PRESSURE_SOURCE:
-        raise RapidWrightMappingError("RapidWright route pressure report source mismatch")
     expected_identity = _checkpoint_payload(checkpoint)
     actual_identity = report.get("checkpoint_identity")
     if not isinstance(actual_identity, Mapping):
-        raise RapidWrightMappingError("RapidWright route pressure checkpoint_identity missing")
+        raise RapidWrightMappingError("RapidWright route utilization checkpoint_identity missing")
     if not _same_path(actual_identity.get("path"), expected_identity["path"]):
-        raise RapidWrightMappingError("RapidWright route pressure checkpoint_identity.path mismatch")
+        raise RapidWrightMappingError(
+            "RapidWright route utilization checkpoint_identity.path mismatch"
+        )
     if actual_identity.get("sha256") != expected_identity["sha256"]:
-        raise RapidWrightMappingError("RapidWright route pressure checkpoint_identity.sha256 mismatch")
+        raise RapidWrightMappingError(
+            "RapidWright route utilization checkpoint_identity.sha256 mismatch"
+        )
     if actual_identity.get("byte_count") != expected_identity["byte_count"]:
         raise RapidWrightMappingError(
-            "RapidWright route pressure checkpoint_identity.byte_count mismatch"
+            "RapidWright route utilization checkpoint_identity.byte_count mismatch"
         )
-    summary = report.get("rapidwright_routing_pressure_summary")
-    if not isinstance(summary, Mapping):
-        raise RapidWrightMappingError(
-            "RapidWright route pressure report requires rapidwright_routing_pressure_summary"
-        )
-    _validate_route_pressure_summary(
-        summary,
-        "rapidwright_routing_pressure_summary",
+    _non_empty_string(report.get("candidate_group_id"), "candidate_group_id")
+    _validate_bbox(
+        report.get("route_utilization_bbox_tiles"),
+        "route_utilization_bbox_tiles",
     )
-    if summary.get("computed") is not True:
-        raise RapidWrightMappingError(
-            "rapidwright_routing_pressure_summary.computed must be true"
-        )
-    diagnostics = report.get("route_pressure_diagnostics")
-    if not isinstance(diagnostics, Mapping):
-        raise RapidWrightMappingError(
-            "RapidWright route pressure report requires route_pressure_diagnostics"
-        )
-    _validate_route_pressure_diagnostics(
-        diagnostics,
-        "route_pressure_diagnostics",
-        summary=summary,
+    _validate_routing_pip_utilization(report.get("routing_pip_utilization"))
+    _validate_sliding_window_pip_utilization(
+        report.get("sliding_window_pip_utilization")
     )
-    top_scope = report.get("scope")
-    if top_scope is not None and top_scope != summary.get("scope"):
-        raise RapidWrightMappingError("RapidWright route pressure top-level scope mismatch")
-    top_mode = report.get("route_pressure_mode")
-    if top_mode is not None and top_mode != summary.get("route_pressure_mode"):
-        raise RapidWrightMappingError(
-            "RapidWright route pressure top-level route_pressure_mode mismatch"
-        )
-    if summary.get("scope") == RAPIDWRIGHT_PRESSURE_SCOPE_PATH_GROUP:
-        _non_empty_string(report.get("group_id"), "group_id")
-        _validate_bbox(report.get("region_bbox_tiles"), "region_bbox_tiles")
-        _validate_bbox(report.get("expanded_bbox_tiles"), "expanded_bbox_tiles")
-        expansion = _non_negative_int(report.get("expansion_tiles"), "expansion_tiles")
-        if expansion < 0:
-            raise RapidWrightMappingError("expansion_tiles must be non-negative")
     _validate_finite_json(report)
+
+
+def _validate_allowed_fields(
+    value: Mapping[str, Any],
+    allowed: set[str],
+    field: str,
+) -> None:
+    unknown = sorted(str(key) for key in value if key not in allowed)
+    if unknown:
+        raise RapidWrightMappingError(
+            f"{field} includes unsupported field(s): {', '.join(unknown)}"
+        )
+
+
+def _validate_routing_pip_utilization(value: Any) -> None:
+    if not isinstance(value, Mapping):
+        raise RapidWrightMappingError("routing_pip_utilization must be an object")
+    _validate_allowed_fields(
+        value,
+        {
+            "available_pip_count",
+            "used_pip_count",
+            "used_pip_fraction",
+            "unique_routed_net_count",
+        },
+        "routing_pip_utilization",
+    )
+    available = _non_negative_int(
+        value.get("available_pip_count"),
+        "routing_pip_utilization.available_pip_count",
+    )
+    used = _non_negative_int(
+        value.get("used_pip_count"),
+        "routing_pip_utilization.used_pip_count",
+    )
+    _non_negative_int(
+        value.get("unique_routed_net_count"),
+        "routing_pip_utilization.unique_routed_net_count",
+    )
+    fraction = _fraction_0_to_1(
+        value.get("used_pip_fraction"),
+        "routing_pip_utilization.used_pip_fraction",
+    )
+    if available == 0:
+        if used != 0 or fraction != 0.0:
+            raise RapidWrightMappingError(
+                "routing_pip_utilization.used_pip_fraction must be 0.0 when "
+                "available_pip_count is zero"
+            )
+        return
+    expected = used / available
+    if not math.isclose(fraction, expected, rel_tol=0.0, abs_tol=1e-6):
+        raise RapidWrightMappingError(
+            "routing_pip_utilization.used_pip_fraction does not match "
+            "used_pip_count / available_pip_count"
+        )
+
+
+def _validate_sliding_window_pip_utilization(value: Any) -> None:
+    if not isinstance(value, Mapping):
+        raise RapidWrightMappingError("sliding_window_pip_utilization must be an object")
+    _validate_allowed_fields(
+        value,
+        {
+            "window_size_tiles",
+            "window_count",
+            "used_pip_fraction",
+        },
+        "sliding_window_pip_utilization",
+    )
+    size = value.get("window_size_tiles")
+    if not isinstance(size, Mapping):
+        raise RapidWrightMappingError(
+            "sliding_window_pip_utilization.window_size_tiles must be an object"
+        )
+    _validate_allowed_fields(
+        size,
+        {"width", "height"},
+        "sliding_window_pip_utilization.window_size_tiles",
+    )
+    width = _non_negative_int(
+        size.get("width"),
+        "sliding_window_pip_utilization.window_size_tiles.width",
+    )
+    height = _non_negative_int(
+        size.get("height"),
+        "sliding_window_pip_utilization.window_size_tiles.height",
+    )
+    if width <= 0 or height <= 0:
+        raise RapidWrightMappingError(
+            "sliding_window_pip_utilization.window_size_tiles width and height "
+            "must be positive"
+        )
+    _non_negative_int(
+        value.get("window_count"),
+        "sliding_window_pip_utilization.window_count",
+    )
+    fractions = value.get("used_pip_fraction")
+    if not isinstance(fractions, Mapping):
+        raise RapidWrightMappingError(
+            "sliding_window_pip_utilization.used_pip_fraction must be an object"
+        )
+    _validate_allowed_fields(
+        fractions,
+        {"min", "median", "p90", "max"},
+        "sliding_window_pip_utilization.used_pip_fraction",
+    )
+    observed = {
+        name: _fraction_0_to_1(
+            fractions.get(name),
+            f"sliding_window_pip_utilization.used_pip_fraction.{name}",
+        )
+        for name in ("min", "median", "p90", "max")
+    }
+    if not (
+        observed["min"]
+        <= observed["median"]
+        <= observed["p90"]
+        <= observed["max"]
+    ):
+        raise RapidWrightMappingError(
+            "sliding_window_pip_utilization.used_pip_fraction quantiles must be sorted"
+        )
+
+
+def _fraction_0_to_1(value: Any, field: str) -> float:
+    fraction = _finite_number(value, field)
+    if fraction < 0.0 or fraction > 1.0:
+        raise RapidWrightMappingError(f"{field} must be between 0.0 and 1.0")
+    return fraction
 
 
 def validate_design_size_features_report(
@@ -1429,235 +1520,6 @@ def _attach_fanout_visibility(
         block = group_payload.get(block_name)
         if isinstance(block, dict):
             block["fanout_limit_status"] = _copy_json_like(status_payload)
-
-
-def _validate_route_pressure_summary(
-    summary: Mapping[str, Any],
-    field: str,
-) -> set[str]:
-    if summary.get("source") != RAPIDWRIGHT_PRESSURE_SOURCE:
-        raise RapidWrightMappingError(f"{field}.source mismatch")
-    computed = summary.get("computed")
-    if not isinstance(computed, bool):
-        raise RapidWrightMappingError(f"{field}.computed must be boolean")
-    definition = _non_empty_string(summary.get("definition"), f"{field}.definition")
-    if definition != RAPIDWRIGHT_PRESSURE_DEFINITION:
-        raise RapidWrightMappingError(f"{field}.definition mismatch")
-    scope = _non_empty_string(summary.get("scope"), f"{field}.scope")
-    if scope not in RAPIDWRIGHT_PRESSURE_SCOPES:
-        raise RapidWrightMappingError(f"{field}.scope invalid")
-    mode = _non_empty_string(summary.get("route_pressure_mode"), f"{field}.route_pressure_mode")
-    if mode not in RAPIDWRIGHT_PRESSURE_MODES:
-        raise RapidWrightMappingError(f"{field}.route_pressure_mode invalid")
-    if (scope == RAPIDWRIGHT_PRESSURE_SCOPE_FULL) != (
-        mode == RAPIDWRIGHT_PRESSURE_MODE_FULL
-    ):
-        raise RapidWrightMappingError(f"{field}.scope and route_pressure_mode mismatch")
-    status = _non_empty_string(summary.get("status"), f"{field}.status")
-    if status not in RAPIDWRIGHT_PRESSURE_STATUSES:
-        raise RapidWrightMappingError(f"{field}.status invalid")
-    cache_status = _non_empty_string(summary.get("cache_status"), f"{field}.cache_status")
-    if cache_status not in RAPIDWRIGHT_PRESSURE_CACHE_STATUSES:
-        raise RapidWrightMappingError(f"{field}.cache_status invalid")
-    cache_lookup_status = _non_empty_string(
-        summary.get("cache_lookup_status"),
-        f"{field}.cache_lookup_status",
-    )
-    if cache_lookup_status not in RAPIDWRIGHT_PRESSURE_CACHE_LOOKUP_STATUSES:
-        raise RapidWrightMappingError(f"{field}.cache_lookup_status invalid")
-    cache_reused = summary.get("cache_reused")
-    if not isinstance(cache_reused, bool):
-        raise RapidWrightMappingError(f"{field}.cache_reused must be boolean")
-    if cache_status == "hit":
-        if cache_lookup_status != "hit" or cache_reused is not True:
-            raise RapidWrightMappingError(f"{field}.cache hit metadata inconsistent")
-    if cache_status == "computed":
-        if cache_lookup_status != "miss" or cache_reused is not False:
-            raise RapidWrightMappingError(f"{field}.computed cache metadata inconsistent")
-    _validate_route_pressure_cache_key(summary.get("cache_key"), f"{field}.cache_key")
-    total_nets = _non_negative_int(summary.get("total_nets_visited"), f"{field}.total_nets_visited")
-    routed_nets = _non_negative_int(
-        summary.get("routed_nets_with_pips"),
-        f"{field}.routed_nets_with_pips",
-    )
-    routed_pips = _non_negative_int(
-        summary.get("routed_pips_considered"),
-        f"{field}.routed_pips_considered",
-    )
-    _non_negative_int(
-        summary.get("skipped_pips_without_tile"),
-        f"{field}.skipped_pips_without_tile",
-    )
-    candidate_windows = _non_negative_int(
-        summary.get("candidate_window_count"),
-        f"{field}.candidate_window_count",
-    )
-    max_regions = _non_negative_int(
-        summary.get("max_route_pressure_regions"),
-        f"{field}.max_route_pressure_regions",
-    )
-    if max_regions <= 0:
-        raise RapidWrightMappingError(f"{field}.max_route_pressure_regions must be positive")
-    if routed_nets > total_nets:
-        raise RapidWrightMappingError(f"{field}.routed_nets_with_pips exceeds total_nets")
-    if computed is False:
-        _non_empty_string(summary.get("reason"), f"{field}.reason")
-        if status not in {"unavailable", "cache_reused_unavailable"}:
-            raise RapidWrightMappingError(f"{field}.status inconsistent with computed=false")
-        return set()
-    if status not in {"computed", "cache_reused"}:
-        raise RapidWrightMappingError(f"{field}.status inconsistent with computed=true")
-    if routed_pips <= 0:
-        raise RapidWrightMappingError(f"{field}.routed_pips_considered must be positive")
-    if candidate_windows <= 0:
-        raise RapidWrightMappingError(f"{field}.candidate_window_count must be positive")
-    window_size = summary.get("window_size_tiles")
-    if not isinstance(window_size, Sequence) or isinstance(
-        window_size,
-        (str, bytes, bytearray),
-    ):
-        raise RapidWrightMappingError(f"{field}.window_size_tiles must be a list")
-    if len(window_size) != 2:
-        raise RapidWrightMappingError(f"{field}.window_size_tiles must have two values")
-    for index, value in enumerate(window_size):
-        size = _non_negative_int(value, f"{field}.window_size_tiles[{index}]")
-        if size <= 0:
-            raise RapidWrightMappingError(f"{field}.window_size_tiles[{index}] must be positive")
-    regions = summary.get("top_pressure_regions")
-    if not isinstance(regions, Sequence) or isinstance(regions, (str, bytes, bytearray)):
-        raise RapidWrightMappingError(f"{field}.top_pressure_regions must be a list")
-    if len(regions) > max_regions:
-        raise RapidWrightMappingError(f"{field}.top_pressure_regions exceeds emit cap")
-    seen_region_ids: set[str] = set()
-    previous_sort_key: tuple[int, int, int, int] | None = None
-    for index, region in enumerate(regions):
-        if not isinstance(region, Mapping):
-            raise RapidWrightMappingError(
-                f"{field}.top_pressure_regions[{index}] must be an object"
-            )
-        region_id = _non_empty_string(
-            region.get("region_id"),
-            f"{field}.top_pressure_regions[{index}].region_id",
-        )
-        if region_id in seen_region_ids:
-            raise RapidWrightMappingError(
-                f"{field}.top_pressure_regions[{index}].region_id duplicate"
-            )
-        seen_region_ids.add(region_id)
-        bbox = region.get("bbox_tiles")
-        _validate_bbox(bbox, f"{field}.top_pressure_regions[{index}].bbox_tiles")
-        used_pips = _non_negative_int(
-            region.get("used_pips_in_window"),
-            f"{field}.top_pressure_regions[{index}].used_pips_in_window",
-        )
-        unique_nets = _non_negative_int(
-            region.get("unique_nets_crossing_window"),
-            f"{field}.top_pressure_regions[{index}].unique_nets_crossing_window",
-        )
-        assert isinstance(bbox, Mapping)
-        sort_key = (
-            -used_pips,
-            -unique_nets,
-            _non_negative_int(
-                bbox.get("xmin"),
-                f"{field}.top_pressure_regions[{index}].bbox_tiles.xmin",
-            ),
-            _non_negative_int(
-                bbox.get("ymin"),
-                f"{field}.top_pressure_regions[{index}].bbox_tiles.ymin",
-            ),
-        )
-        if previous_sort_key is not None and sort_key < previous_sort_key:
-            raise RapidWrightMappingError(
-                f"{field}.top_pressure_regions must be sorted deterministically"
-            )
-        previous_sort_key = sort_key
-    return seen_region_ids
-
-
-def _validate_route_pressure_cache_key(value: Any, field: str) -> None:
-    if not isinstance(value, Mapping):
-        raise RapidWrightMappingError(f"{field} must be an object")
-    _non_empty_string(value.get("checkpoint_path"), f"{field}.checkpoint_path")
-    _non_negative_int(value.get("checkpoint_byte_count"), f"{field}.checkpoint_byte_count")
-    sha_prefix = _non_empty_string(
-        value.get("checkpoint_sha256_prefix"),
-        f"{field}.checkpoint_sha256_prefix",
-    )
-    if len(sha_prefix) < 8:
-        raise RapidWrightMappingError(f"{field}.checkpoint_sha256_prefix too short")
-    window_size = value.get("window_size_tiles")
-    if not isinstance(window_size, Sequence) or isinstance(
-        window_size,
-        (str, bytes, bytearray),
-    ):
-        raise RapidWrightMappingError(f"{field}.window_size_tiles must be a list")
-    if len(window_size) != 2:
-        raise RapidWrightMappingError(f"{field}.window_size_tiles must have two values")
-    for index, item in enumerate(window_size):
-        dimension = _non_negative_int(item, f"{field}.window_size_tiles[{index}]")
-        if dimension <= 0:
-            raise RapidWrightMappingError(
-                f"{field}.window_size_tiles[{index}] must be positive"
-            )
-    max_regions = _non_negative_int(
-        value.get("max_route_pressure_regions"),
-        f"{field}.max_route_pressure_regions",
-    )
-    if max_regions <= 0:
-        raise RapidWrightMappingError(f"{field}.max_route_pressure_regions must be positive")
-    mode = _non_empty_string(value.get("route_pressure_mode"), f"{field}.route_pressure_mode")
-    if mode not in RAPIDWRIGHT_PRESSURE_MODES:
-        raise RapidWrightMappingError(f"{field}.route_pressure_mode invalid")
-
-
-def _validate_route_pressure_diagnostics(
-    diagnostics: Mapping[str, Any],
-    field: str,
-    *,
-    summary: Mapping[str, Any],
-) -> None:
-    if diagnostics.get("source") != RAPIDWRIGHT_PRESSURE_SOURCE:
-        raise RapidWrightMappingError(f"{field}.source mismatch")
-    definition = _non_empty_string(diagnostics.get("definition"), f"{field}.definition")
-    if definition != RAPIDWRIGHT_PRESSURE_DEFINITION:
-        raise RapidWrightMappingError(f"{field}.definition mismatch")
-    for text_field in ("scope", "route_pressure_mode", "status", "cache_status", "cache_lookup_status"):
-        value = _non_empty_string(diagnostics.get(text_field), f"{field}.{text_field}")
-        if value != summary.get(text_field):
-            raise RapidWrightMappingError(f"{field}.{text_field} does not match summary")
-    cache_reused = diagnostics.get("cache_reused")
-    if not isinstance(cache_reused, bool):
-        raise RapidWrightMappingError(f"{field}.cache_reused must be boolean")
-    if cache_reused is not summary.get("cache_reused"):
-        raise RapidWrightMappingError(f"{field}.cache_reused does not match summary")
-    _validate_route_pressure_cache_key(diagnostics.get("cache_key"), f"{field}.cache_key")
-    _non_empty_string(diagnostics.get("net_policy"), f"{field}.net_policy")
-    for list_field in ("window_size_tiles",):
-        if diagnostics.get(list_field) != summary.get(list_field):
-            raise RapidWrightMappingError(f"{field}.{list_field} does not match summary")
-    for count_field in (
-        "total_nets_visited",
-        "routed_nets_with_pips",
-        "routed_pips_considered",
-        "skipped_pips_without_tile",
-        "candidate_window_count",
-    ):
-        value = _non_negative_int(diagnostics.get(count_field), f"{field}.{count_field}")
-        if value != summary.get(count_field):
-            raise RapidWrightMappingError(f"{field}.{count_field} does not match summary")
-    emitted = _non_negative_int(
-        diagnostics.get("emitted_region_count"),
-        f"{field}.emitted_region_count",
-    )
-    regions = summary.get("top_pressure_regions")
-    if isinstance(regions, Sequence) and not isinstance(regions, (str, bytes, bytearray)):
-        if emitted != len(regions):
-            raise RapidWrightMappingError(f"{field}.emitted_region_count mismatch")
-    if summary.get("computed") is False:
-        reason = _non_empty_string(diagnostics.get("reason"), f"{field}.reason")
-        if reason != summary.get("reason"):
-            raise RapidWrightMappingError(f"{field}.reason does not match summary")
 
 
 def _validate_congestion_and_pressure_overlap(

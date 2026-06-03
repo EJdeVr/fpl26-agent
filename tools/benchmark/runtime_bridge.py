@@ -986,6 +986,7 @@ def run_one_scenario(
                                 paths.artifact_root
                                 / "planner_boundary_get_all_features.json",
                                 all_features_payload,
+                                sort_keys=False,
                             )
                             timeline.event(
                                 "planner_boundary.get_all_features_artifact",

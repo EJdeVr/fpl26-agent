@@ -167,7 +167,10 @@ class RwWorkerClientUnitTests(unittest.TestCase):
                 },
             )
 
-        self.assertEqual(response.result["schema_version"], "rapidwright_route_pressure_features_v1")
+        self.assertEqual(
+            response.result["schema_version"],
+            "rapidwright_route_utilization_features_v1",
+        )
         self.assertEqual(request.call_args.args[0], "compute_route_pressure_features")
         self.assertEqual(request.call_args.kwargs["timeout_sec"], 66)
         params = request.call_args.kwargs["params"]
@@ -179,6 +182,20 @@ class RwWorkerClientUnitTests(unittest.TestCase):
         self.assertEqual(params["scope"]["mode"], "path_group_region")
         self.assertEqual(params["scope"]["group_id"], "PG_AUTO_0")
         self.assertEqual(params["scope"]["expansion_tiles"], 12)
+        self.assertEqual(
+            response.result["routing_pip_utilization"]["used_pip_fraction"],
+            0.25,
+        )
+
+    def test_route_pressure_features_request_requires_group_local_scope(self) -> None:
+        client = RwWorkerClient(feature_timeout_sec=66)
+        checkpoint = CheckpointIdentity(Path("C:/work/design.dcp"), 12, "a" * 64)
+
+        with self.assertRaisesRegex(RwWorkerClientError, "group-local scope"):
+            client.compute_route_pressure_features(
+                checkpoint=checkpoint,
+                scope={},  # type: ignore[arg-type]
+            )
 
     def test_design_size_features_request_is_separate_worker_method(self) -> None:
         client = RwWorkerClient(feature_timeout_sec=66)
@@ -1755,63 +1772,31 @@ def complete_path_group_branch_report(request_payload):
 
 
 def complete_route_pressure_features_report(checkpoint: CheckpointIdentity):
-    summary = {
-        "source": "routed_dcp",
-        "computed": True,
-        "definition": "Post-route routed-resource usage proxy; not Vivado congestion.",
-        "scope": "full_routed_dcp",
-        "route_pressure_mode": "full_design",
-        "status": "computed",
-        "cache_status": "computed",
-        "cache_lookup_status": "miss",
-        "cache_reused": False,
-        "cache_key": {
-            "checkpoint_path": str(checkpoint.path),
-            "checkpoint_byte_count": checkpoint.byte_count,
-            "checkpoint_sha256_prefix": checkpoint.sha256[:16],
-            "window_size_tiles": [5, 7],
-            "max_route_pressure_regions": 25,
-            "route_pressure_mode": "full_design",
-        },
-        "total_nets_visited": 12,
-        "routed_nets_with_pips": 8,
-        "routed_pips_considered": 44,
-        "skipped_pips_without_tile": 0,
-        "candidate_window_count": 9,
-        "max_route_pressure_regions": 25,
-        "window_size_tiles": [5, 7],
-        "top_pressure_regions": [
-            {
-                "region_id": "rw_pressure_0",
-                "bbox_tiles": {"xmin": 1, "xmax": 5, "ymin": 2, "ymax": 8},
-                "used_pips_in_window": 11,
-                "unique_nets_crossing_window": 4,
-            }
-        ],
-    }
     return {
-        "schema_version": "rapidwright_route_pressure_features_v1",
-        "source": "routed_dcp",
+        "schema_version": "rapidwright_route_utilization_features_v1",
         "checkpoint_identity": checkpoint.to_dict(),
-        "rapidwright_routing_pressure_summary": summary,
-        "route_pressure_diagnostics": {
-            "source": summary["source"],
-            "definition": summary["definition"],
-            "scope": summary["scope"],
-            "route_pressure_mode": summary["route_pressure_mode"],
-            "status": summary["status"],
-            "cache_status": summary["cache_status"],
-            "cache_lookup_status": summary["cache_lookup_status"],
-            "cache_reused": summary["cache_reused"],
-            "cache_key": summary["cache_key"],
-            "net_policy": "all routed nets with PIPs from loaded DCP; clock and static nets included",
-            "window_size_tiles": summary["window_size_tiles"],
-            "total_nets_visited": summary["total_nets_visited"],
-            "routed_nets_with_pips": summary["routed_nets_with_pips"],
-            "routed_pips_considered": summary["routed_pips_considered"],
-            "skipped_pips_without_tile": summary["skipped_pips_without_tile"],
-            "candidate_window_count": summary["candidate_window_count"],
-            "emitted_region_count": len(summary["top_pressure_regions"]),
+        "candidate_group_id": "PG_AUTO_0",
+        "route_utilization_bbox_tiles": {
+            "xmin": 1,
+            "xmax": 8,
+            "ymin": 2,
+            "ymax": 9,
+        },
+        "routing_pip_utilization": {
+            "available_pip_count": 176,
+            "used_pip_count": 44,
+            "used_pip_fraction": 0.25,
+            "unique_routed_net_count": 8,
+        },
+        "sliding_window_pip_utilization": {
+            "window_size_tiles": {"width": 5, "height": 7},
+            "window_count": 9,
+            "used_pip_fraction": {
+                "min": 0.0,
+                "median": 0.125,
+                "p90": 0.25,
+                "max": 0.25,
+            },
         },
     }
 

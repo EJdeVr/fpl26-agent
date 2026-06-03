@@ -13,7 +13,7 @@ def read_json(path: str | Path) -> Any:
         return json.load(handle)
 
 
-def write_json_atomic(path: str | Path, data: Any) -> Path:
+def write_json_atomic(path: str | Path, data: Any, *, sort_keys: bool = True) -> Path:
     destination = Path(path)
     destination.parent.mkdir(parents=True, exist_ok=True)
     fd, temp_name = tempfile.mkstemp(
@@ -24,7 +24,7 @@ def write_json_atomic(path: str | Path, data: Any) -> Path:
     )
     try:
         with os.fdopen(fd, "w", encoding="utf-8", newline="\n") as handle:
-            json.dump(data, handle, indent=2, sort_keys=True, allow_nan=False)
+            json.dump(data, handle, indent=2, sort_keys=sort_keys, allow_nan=False)
             handle.write("\n")
         _replace_with_retry(Path(temp_name), destination)
     except Exception:

@@ -78,39 +78,30 @@ public final class RoutePressureFeatureService {
             expectedSha256
         );
         String scopeJson = JsonSupport.optionalObjectField(paramsJson, "scope");
-        RoutePressureSummary routePressure;
         if (scopeJson.isEmpty()) {
-            routePressure = routePressureService.forCheckpoint(
-                design,
-                checkpointPath,
-                expectedByteCount,
-                expectedSha256,
-                options
-            );
-        } else {
-            String mode = JsonSupport.requiredStringField(scopeJson, "mode");
-            if (!ROUTE_PRESSURE_MODE_PATH_GROUP.equals(mode)) {
-                throw new IllegalArgumentException("unsupported route pressure scope mode: " + mode);
-            }
-            String groupId = JsonSupport.requiredStringField(scopeJson, "group_id");
-            int expansionTiles = JsonSupport.optionalIntField(scopeJson, "expansion_tiles", 20);
-            if (expansionTiles < 0) {
-                throw new IllegalArgumentException("expansion_tiles must be non-negative");
-            }
-            BBox regionBBox = parseBBox(
-                JsonSupport.requiredObjectField(scopeJson, "bbox_tiles")
-            );
-            routePressure = routePressureService.forRegion(
-                design,
-                checkpointPath,
-                expectedByteCount,
-                expectedSha256,
-                options,
-                regionBBox,
-                groupId,
-                expansionTiles
+            throw new IllegalArgumentException(
+                "compute_route_pressure_features requires path_group_region scope"
             );
         }
+        String mode = JsonSupport.requiredStringField(scopeJson, "mode");
+        if (!ROUTE_PRESSURE_MODE_PATH_GROUP.equals(mode)) {
+            throw new IllegalArgumentException("unsupported route utilization scope mode: " + mode);
+        }
+        String groupId = JsonSupport.requiredStringField(scopeJson, "group_id");
+        int expansionTiles = JsonSupport.optionalIntField(scopeJson, "expansion_tiles", 3);
+        if (expansionTiles < 0) {
+            throw new IllegalArgumentException("expansion_tiles must be non-negative");
+        }
+        BBox regionBBox = parseBBox(
+            JsonSupport.requiredObjectField(scopeJson, "bbox_tiles")
+        );
+        RoutePressureSummary routePressure = routePressureService.forRegion(
+            design,
+            options,
+            regionBBox,
+            groupId,
+            expansionTiles
+        );
         return writer.buildRoutePressureFeatureFields(
             checkpointPath,
             expectedByteCount,

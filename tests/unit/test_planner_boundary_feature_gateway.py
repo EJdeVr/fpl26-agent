@@ -16,6 +16,7 @@ from fpl26_agent.planner_boundary import (
     GetRoutePressureFeatures,
     GetRuntimeScope,
     ListPathGroups,
+    decode_planner_boundary_request,
 )
 
 
@@ -31,7 +32,7 @@ def test_feature_gateway_routes_every_supported_request_to_provider() -> None:
         GetOverlapSummary(),
         GetOverlapFeatures("PG_AUTO_0", "PG_AUTO_1"),
         GetRuntimeScope(("PG_AUTO_0",)),
-        GetRoutePressureFeatures(window_size_tiles=(5, 5), max_regions=25),
+        GetRoutePressureFeatures("PG_AUTO_0", window_size_tiles=(5, 5), max_regions=25),
         GetRoutePressureFeatures(group_id="PG_AUTO_0", expansion_tiles=12),
     )
 
@@ -60,7 +61,8 @@ def test_feature_gateway_routes_every_supported_request_to_provider() -> None:
         "get_overlap_features:PG_AUTO_0:PG_AUTO_1",
         "get_group_index",
         "get_runtime_scope:PG_AUTO_0",
-        "get_route_pressure_features:None:20:5x5:25",
+        "get_group_index",
+        "get_route_pressure_features:PG_AUTO_0:3:5x5:25",
         "get_group_index",
         "get_route_pressure_features:PG_AUTO_0:12:0x0:None",
     ]
@@ -87,6 +89,18 @@ def test_feature_gateway_rejects_unknown_groups_before_target_provider_call() ->
     assert "get_overlap_features" not in " ".join(provider.calls)
     assert "get_runtime_scope" not in " ".join(provider.calls)
     assert provider.calls == ["get_group_index", "get_group_index", "get_group_index"]
+
+
+def test_feature_gateway_rejects_global_route_pressure_request() -> None:
+    provider = FakeFeatureProvider()
+    gateway = FeatureGateway(provider)
+
+    response = gateway.get_route_pressure_features(group_id=None)  # type: ignore[arg-type]
+
+    assert response.ok is False
+    assert response.kind == "validation_error"
+    assert response.errors[0].code == "invalid_group_id"
+    assert provider.calls == []
 
 
 def test_feature_gateway_returns_structured_failure_for_unavailable_view() -> None:
@@ -132,6 +146,7 @@ def test_request_classes_normalize_and_reject_invalid_group_ids() -> None:
     assert GetPathGroupFeatures(" PG_AUTO_0 ").group_id == "PG_AUTO_0"
     assert GetOverlapFeatures(" PG_AUTO_0 ", " PG_AUTO_1 ").left_group_id == "PG_AUTO_0"
     assert GetRuntimeScope([" PG_AUTO_0 "]).group_ids == ("PG_AUTO_0",)
+    assert GetRoutePressureFeatures(" PG_AUTO_0 ").group_id == "PG_AUTO_0"
 
     with pytest.raises(ValueError, match="group_id"):
         GetPathGroupFeatures("")
@@ -143,6 +158,10 @@ def test_request_classes_normalize_and_reject_invalid_group_ids() -> None:
         GetRuntimeScope(("PG_AUTO_0", "PG_AUTO_0"))
     with pytest.raises(ValueError, match="sequence"):
         GetRuntimeScope("PG_AUTO_0")  # type: ignore[arg-type]
+    with pytest.raises(TypeError):
+        GetRoutePressureFeatures()  # type: ignore[call-arg]
+    with pytest.raises(ValueError, match="group_id"):
+        decode_planner_boundary_request({"kind": "get_route_pressure_features"})
 
 
 class FakeFeatureProvider:
@@ -228,8 +247,8 @@ class FakeFeatureProvider:
     def get_route_pressure_features(
         self,
         *,
-        group_id: str | None = None,
-        expansion_tiles: int = 20,
+        group_id: str,
+        expansion_tiles: int = 3,
         window_size_tiles: tuple[int, int] | None = None,
         max_regions: int | None = None,
     ) -> dict[str, Any]:
@@ -239,8 +258,29 @@ class FakeFeatureProvider:
             "route_pressure_features",
         )
         return {
-            "schema_version": "rapidwright_route_pressure_features_v1",
-            "rapidwright_routing_pressure_summary": {"computed": True},
+            "candidate_group_id": group_id,
+            "route_utilization_bbox_tiles": {
+                "xmin": 385,
+                "xmax": 524,
+                "ymin": 272,
+                "ymax": 327,
+            },
+            "routing_pip_utilization": {
+                "available_pip_count": 1200000,
+                "used_pip_count": 68000,
+                "used_pip_fraction": 0.056667,
+                "unique_routed_net_count": 4200,
+            },
+            "sliding_window_pip_utilization": {
+                "window_size_tiles": {"width": 20, "height": 20},
+                "window_count": 6800,
+                "used_pip_fraction": {
+                    "min": 0.0042,
+                    "median": 0.0381,
+                    "p90": 0.0814,
+                    "max": 0.1332,
+                },
+            },
         }
 
     def get_cache_accesses(self) -> tuple[Any, ...]:

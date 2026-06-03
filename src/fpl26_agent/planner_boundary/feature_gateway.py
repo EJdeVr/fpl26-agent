@@ -26,8 +26,8 @@ class FeatureProviderProtocol(Protocol):
     def get_route_pressure_features(
         self,
         *,
-        group_id: str | None = None,
-        expansion_tiles: int = 20,
+        group_id: str,
+        expansion_tiles: int = 3,
         window_size_tiles: tuple[int, int] | None = None,
         max_regions: int | None = None,
     ) -> Mapping[str, Any]: ...
@@ -107,19 +107,27 @@ class FeatureGateway:
     def get_route_pressure_features(
         self,
         *,
-        group_id: str | None = None,
-        expansion_tiles: int = 20,
+        group_id: str,
+        expansion_tiles: int = 3,
         window_size_tiles: tuple[int, int] | None = None,
         max_regions: int | None = None,
     ) -> PlannerBoundaryResponse:
-        if group_id is not None:
-            invalid = self._unknown_group_response(
+        if not isinstance(group_id, str) or not group_id.strip():
+            return PlannerBoundaryResponse.failure(
+                kind="validation_error",
                 request_kind=GetRoutePressureFeatures.kind,
-                group_ids=(group_id,),
+                code="invalid_group_id",
+                message="group_id must be a non-empty string",
                 field="group_id",
             )
-            if invalid is not None:
-                return invalid
+        group_id = group_id.strip()
+        invalid = self._unknown_group_response(
+            request_kind=GetRoutePressureFeatures.kind,
+            group_ids=(group_id,),
+            field="group_id",
+        )
+        if invalid is not None:
+            return invalid
         return self._success(
             kind="route_pressure_features",
             request_kind=GetRoutePressureFeatures.kind,

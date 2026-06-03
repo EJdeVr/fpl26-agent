@@ -346,28 +346,20 @@ final class CandidateGroupJsonWriter {
         RoutePressureSummary routePressure
     ) {
         StringBuilder builder = new StringBuilder();
-        appendStringField(builder, "schema_version", "rapidwright_route_pressure_features_v1");
-        appendStringField(builder, "source", ROUTE_PRESSURE_SOURCE);
+        appendStringField(builder, "schema_version", "rapidwright_route_utilization_features_v1");
         appendCheckpointIdentity(
             builder,
             checkpointPath,
             expectedByteCount,
             expectedSha256
         );
-        appendStringField(builder, "scope", routePressure.scope);
-        appendStringField(builder, "route_pressure_mode", routePressure.mode);
-        if (ROUTE_PRESSURE_SCOPE_PATH_GROUP.equals(routePressure.scope)) {
-            appendStringField(builder, "group_id", routePressure.groupId);
-            appendIntField(builder, "expansion_tiles", routePressure.expansionTiles);
-            appendFieldName(builder, "region_bbox_tiles");
-            appendBboxCoordinates(builder, routePressure.regionBBox);
-            appendFieldName(builder, "expanded_bbox_tiles");
-            appendBboxCoordinates(builder, routePressure.expandedBBox);
-        }
-        appendFieldName(builder, "rapidwright_routing_pressure_summary");
-        appendRoutePressureSummary(builder, routePressure);
-        appendFieldName(builder, "route_pressure_diagnostics");
-        appendRoutePressureDiagnostics(builder, routePressure);
+        appendStringField(builder, "candidate_group_id", routePressure.groupId);
+        appendFieldName(builder, "route_utilization_bbox_tiles");
+        appendBboxCoordinates(builder, routePressure.routeUtilizationBBox);
+        appendFieldName(builder, "routing_pip_utilization");
+        appendRoutingPipUtilization(builder, routePressure);
+        appendFieldName(builder, "sliding_window_pip_utilization");
+        appendSlidingWindowPipUtilization(builder, routePressure);
         return builder.toString();
     }
 
@@ -1370,145 +1362,36 @@ final class CandidateGroupJsonWriter {
         builder.append("]");
     }
 
-    private static void appendRoutePressureSummary(
+    private static void appendRoutingPipUtilization(
         StringBuilder builder,
         RoutePressureSummary summary
     ) {
         builder.append("{");
-        appendStringField(builder, "source", ROUTE_PRESSURE_SOURCE);
-        appendBooleanField(builder, "computed", summary.computed);
-        appendStringField(builder, "definition", ROUTE_PRESSURE_DEFINITION);
-        appendStringField(builder, "scope", summary.scope);
-        appendStringField(builder, "route_pressure_mode", summary.mode);
-        appendStringField(builder, "status", summary.status);
-        appendStringField(builder, "cache_status", summary.cacheStatus);
-        appendStringField(builder, "cache_lookup_status", summary.cacheLookupStatus);
-        appendBooleanField(builder, "cache_reused", summary.cacheReused);
-        appendFieldName(builder, "cache_key");
-        appendRoutePressureCacheKey(builder, summary.cacheKey);
-        appendIntField(builder, "total_nets_visited", summary.totalNetsVisited);
-        appendIntField(builder, "routed_nets_with_pips", summary.routedNetsWithPips);
-        appendIntField(builder, "routed_pips_considered", summary.routedPipsConsidered);
-        appendIntField(builder, "skipped_pips_without_tile", summary.skippedPipsWithoutTile);
-        appendIntField(builder, "candidate_window_count", summary.candidateWindowCount);
-        appendIntField(builder, "max_route_pressure_regions", summary.maxRegions);
-        if (ROUTE_PRESSURE_SCOPE_PATH_GROUP.equals(summary.scope)) {
-            appendStringField(builder, "group_id", summary.groupId);
-            appendIntField(builder, "expansion_tiles", summary.expansionTiles);
-            appendFieldName(builder, "region_bbox_tiles");
-            appendBboxCoordinates(builder, summary.regionBBox);
-            appendFieldName(builder, "expanded_bbox_tiles");
-            appendBboxCoordinates(builder, summary.expandedBBox);
-        }
-        appendFieldName(builder, "window_size_tiles");
-        builder.append("[")
-            .append(summary.windowWidth)
-            .append(",")
-            .append(summary.windowHeight)
-            .append("]");
-        if (!summary.computed) {
-            appendStringField(
-                builder,
-                "reason",
-                summary.reason == null ? "not_computed" : summary.reason
-            );
-            builder.append("}");
-            return;
-        }
-        appendFieldName(builder, "top_pressure_regions");
-        builder.append("[");
-        for (int index = 0; index < summary.topRegions.size(); index++) {
-            if (index > 0) {
-                builder.append(",");
-            }
-            PressureRegion region = summary.topRegions.get(index);
-            builder.append("{");
-            appendStringField(builder, "region_id", region.regionId);
-            appendFieldName(builder, "bbox_tiles");
-            appendBboxCoordinates(builder, region.bbox);
-            appendIntField(builder, "used_pips_in_window", region.usedPipsInWindow);
-            appendIntField(
-                builder,
-                "unique_nets_crossing_window",
-                region.uniqueNetsCrossingWindow
-            );
-            builder.append("}");
-        }
-        builder.append("]");
+        appendLongField(builder, "available_pip_count", summary.availablePipCount);
+        appendLongField(builder, "used_pip_count", summary.usedPipCount);
+        appendDoubleField(builder, "used_pip_fraction", summary.usedPipFraction);
+        appendIntField(builder, "unique_routed_net_count", summary.uniqueRoutedNetCount);
         builder.append("}");
     }
 
-    private static void appendRoutePressureCacheKey(
-        StringBuilder builder,
-        RoutePressureCacheKey key
-    ) {
-        builder.append("{");
-        appendStringField(builder, "checkpoint_path", key.checkpointPath);
-        appendLongField(builder, "checkpoint_byte_count", key.byteCount);
-        appendStringField(
-            builder,
-            "checkpoint_sha256_prefix",
-            sha256Prefix(key.sha256)
-        );
-        appendFieldName(builder, "window_size_tiles");
-        builder.append("[")
-            .append(key.windowWidth)
-            .append(",")
-            .append(key.windowHeight)
-            .append("]");
-        appendIntField(builder, "max_route_pressure_regions", key.maxRegions);
-        appendStringField(builder, "route_pressure_mode", key.mode);
-        appendStringField(builder, "scope_key", key.scopeKey);
-        builder.append("}");
-    }
-
-    private static void appendRoutePressureDiagnostics(
+    private static void appendSlidingWindowPipUtilization(
         StringBuilder builder,
         RoutePressureSummary summary
     ) {
         builder.append("{");
-        appendStringField(builder, "source", ROUTE_PRESSURE_SOURCE);
-        appendStringField(builder, "definition", ROUTE_PRESSURE_DEFINITION);
-        appendStringField(builder, "scope", summary.scope);
-        appendStringField(builder, "route_pressure_mode", summary.mode);
-        appendStringField(builder, "status", summary.status);
-        appendStringField(builder, "cache_status", summary.cacheStatus);
-        appendStringField(builder, "cache_lookup_status", summary.cacheLookupStatus);
-        appendBooleanField(builder, "cache_reused", summary.cacheReused);
-        appendFieldName(builder, "cache_key");
-        appendRoutePressureCacheKey(builder, summary.cacheKey);
-        appendStringField(
-            builder,
-            "net_policy",
-            "all routed nets with PIPs from loaded DCP; clock and static nets included"
-        );
         appendFieldName(builder, "window_size_tiles");
-        builder.append("[")
-            .append(summary.windowWidth)
-            .append(",")
-            .append(summary.windowHeight)
-            .append("]");
-        appendIntField(builder, "total_nets_visited", summary.totalNetsVisited);
-        appendIntField(builder, "routed_nets_with_pips", summary.routedNetsWithPips);
-        appendIntField(builder, "routed_pips_considered", summary.routedPipsConsidered);
-        appendIntField(builder, "skipped_pips_without_tile", summary.skippedPipsWithoutTile);
-        appendIntField(builder, "candidate_window_count", summary.candidateWindowCount);
-        appendIntField(builder, "emitted_region_count", summary.topRegions.size());
-        if (ROUTE_PRESSURE_SCOPE_PATH_GROUP.equals(summary.scope)) {
-            appendStringField(builder, "group_id", summary.groupId);
-            appendIntField(builder, "expansion_tiles", summary.expansionTiles);
-            appendFieldName(builder, "region_bbox_tiles");
-            appendBboxCoordinates(builder, summary.regionBBox);
-            appendFieldName(builder, "expanded_bbox_tiles");
-            appendBboxCoordinates(builder, summary.expandedBBox);
-        }
-        if (!summary.computed) {
-            appendStringField(
-                builder,
-                "reason",
-                summary.reason == null ? "not_computed" : summary.reason
-            );
-        }
+        builder.append("{");
+        appendIntField(builder, "width", summary.windowWidth);
+        appendIntField(builder, "height", summary.windowHeight);
+        builder.append("}");
+        appendIntField(builder, "window_count", summary.windowCount);
+        appendFieldName(builder, "used_pip_fraction");
+        builder.append("{");
+        appendDoubleField(builder, "min", summary.windowUsedPipFractionMin);
+        appendDoubleField(builder, "median", summary.windowUsedPipFractionMedian);
+        appendDoubleField(builder, "p90", summary.windowUsedPipFractionP90);
+        appendDoubleField(builder, "max", summary.windowUsedPipFractionMax);
+        builder.append("}");
         builder.append("}");
     }
 

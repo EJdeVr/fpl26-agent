@@ -480,8 +480,12 @@ class RwWorkerClient:
             RW_ROUTE_PRESSURE_WINDOW_HEIGHT_TILES_DEFAULT
         ),
         rw_max_route_pressure_regions: int = RW_MAX_ROUTE_PRESSURE_REGIONS_DEFAULT,
-        scope: Mapping[str, Any] | None = None,
+        scope: Mapping[str, Any],
     ) -> RwWorkerResponse:
+        if not isinstance(scope, Mapping) or not scope:
+            raise RwWorkerClientError(
+                "compute_route_pressure_features requires group-local scope"
+            )
         request_payload = {
             "checkpoint": {
                 "path": normalize_worker_path(checkpoint.path),
@@ -495,9 +499,8 @@ class RwWorkerClient:
                 rw_route_pressure_window_height_tiles
             ),
             "rw_max_route_pressure_regions": int(rw_max_route_pressure_regions),
+            "scope": dict(scope),
         }
-        if scope is not None:
-            request_payload["scope"] = dict(scope)
         response = self._request(
             "compute_route_pressure_features",
             params=request_payload,

@@ -42,7 +42,10 @@ def test_dispatcher_routes_supported_feature_requests() -> None:
         == "overlap_features"
     )
     assert dispatcher.handle(GetRuntimeScope(("PG_AUTO_0",))).kind == "runtime_scope"
-    assert dispatcher.handle(GetRoutePressureFeatures(max_regions=25)).kind == "route_pressure_features"
+    assert (
+        dispatcher.handle(GetRoutePressureFeatures("PG_AUTO_0", max_regions=25)).kind
+        == "route_pressure_features"
+    )
 
     assert provider.calls == [
         "get_global_features",
@@ -53,7 +56,8 @@ def test_dispatcher_routes_supported_feature_requests() -> None:
         "get_overlap_features:PG_AUTO_0:PG_AUTO_1",
         "get_group_index",
         "get_runtime_scope:PG_AUTO_0",
-        "get_route_pressure_features:None:20:None:25",
+        "get_group_index",
+        "get_route_pressure_features:PG_AUTO_0:3:None:25",
     ]
 
 
@@ -192,12 +196,15 @@ class RecordingProvider:
     def get_route_pressure_features(
         self,
         *,
-        group_id: str | None = None,
-        expansion_tiles: int = 20,
+        group_id: str,
+        expansion_tiles: int = 3,
         window_size_tiles: tuple[int, int] | None = None,
         max_regions: int | None = None,
     ) -> dict[str, Any]:
         self.calls.append(
             f"get_route_pressure_features:{group_id}:{expansion_tiles}:{window_size_tiles}:{max_regions}"
         )
-        return {"schema_version": "rapidwright_route_pressure_features_v1"}
+        return {
+            "schema_version": "rapidwright_route_utilization_features_v1",
+            "candidate_group_id": group_id,
+        }

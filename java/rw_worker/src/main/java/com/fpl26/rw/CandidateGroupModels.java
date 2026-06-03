@@ -28,15 +28,7 @@ final class CandidateGroupConstants {
     static final String GROUP_KIND_EXACT_SEED_BOUNDARY = "exact_seed_boundary";
     static final String SOURCE = "RapidWright routed DCP";
     static final String FANOUT_SOURCE = "RapidWright netlist/connectivity";
-    static final String ROUTE_PRESSURE_SOURCE = "routed_dcp";
-    static final String ROUTE_PRESSURE_DEFINITION =
-        "Post-route routed-resource usage proxy; not Vivado congestion.";
-    static final String ROUTE_PRESSURE_SCOPE = "full_routed_dcp";
-    static final String ROUTE_PRESSURE_MODE = "full_design";
-    static final String ROUTE_PRESSURE_SCOPE_PATH_GROUP = "path_group_region";
     static final String ROUTE_PRESSURE_MODE_PATH_GROUP = "path_group_region";
-    static final String ROUTE_PRESSURE_OVERLAP_SOURCE =
-        "overlap with RapidWright pressure windows";
     static final String BALANCE_DEFINITION =
         "Interior logic cells only; excludes launch/capture endpoints.";
     static final String CLOCK_REGION_SPAN_DEFINITION =
@@ -823,87 +815,19 @@ final class FanoutDiagnostic {
 }
 
 final class RoutePressureSummary {
-    boolean computed;
-    String reason;
-    String scope = ROUTE_PRESSURE_SCOPE;
-    String mode = ROUTE_PRESSURE_MODE;
-    String status = "unavailable";
-    String cacheStatus = "computed";
-    String cacheLookupStatus = "miss";
-    boolean cacheReused;
-    RoutePressureCacheKey cacheKey = RoutePressureCacheKey.unset();
-    int totalNetsVisited;
-    int routedNetsWithPips;
-    int routedPipsConsidered;
-    int skippedPipsWithoutTile;
-    int candidateWindowCount;
+    String groupId = "";
+    BBox routeUtilizationBBox = null;
+    long availablePipCount;
+    long usedPipCount;
+    double usedPipFraction;
+    int uniqueRoutedNetCount;
     int windowWidth = DEFAULT_ROUTE_PRESSURE_WINDOW_WIDTH;
     int windowHeight = DEFAULT_ROUTE_PRESSURE_WINDOW_HEIGHT;
-    int maxRegions = DEFAULT_MAX_ROUTE_PRESSURE_REGIONS;
-    String groupId = "";
-    BBox regionBBox = null;
-    BBox expandedBBox = null;
-    int expansionTiles = 0;
-    final List<PressureRegion> topRegions = new ArrayList<>();
-
-    RoutePressureSummary copyForCacheStorage() {
-        RoutePressureSummary copy = copy();
-        copy.cacheStatus = "computed";
-        copy.cacheLookupStatus = "miss";
-        copy.cacheReused = false;
-        copy.status = copy.computed ? "computed" : "unavailable";
-        return copy;
-    }
-
-    RoutePressureSummary copyForCacheHit() {
-        RoutePressureSummary copy = copy();
-        copy.cacheStatus = "hit";
-        copy.cacheLookupStatus = "hit";
-        copy.cacheReused = true;
-        copy.status = copy.computed ? "cache_reused" : "cache_reused_unavailable";
-        return copy;
-    }
-
-    RoutePressureSummary copy() {
-        RoutePressureSummary copy = new RoutePressureSummary();
-        copy.computed = computed;
-        copy.reason = reason;
-        copy.scope = scope;
-        copy.mode = mode;
-        copy.status = status;
-        copy.cacheStatus = cacheStatus;
-        copy.cacheLookupStatus = cacheLookupStatus;
-        copy.cacheReused = cacheReused;
-        copy.cacheKey = cacheKey;
-        copy.totalNetsVisited = totalNetsVisited;
-        copy.routedNetsWithPips = routedNetsWithPips;
-        copy.routedPipsConsidered = routedPipsConsidered;
-        copy.skippedPipsWithoutTile = skippedPipsWithoutTile;
-        copy.candidateWindowCount = candidateWindowCount;
-        copy.windowWidth = windowWidth;
-        copy.windowHeight = windowHeight;
-        copy.maxRegions = maxRegions;
-        copy.groupId = groupId;
-        copy.regionBBox = copyBBox(regionBBox);
-        copy.expandedBBox = copyBBox(expandedBBox);
-        copy.expansionTiles = expansionTiles;
-        for (PressureRegion region : topRegions) {
-            copy.topRegions.add(region.copy());
-        }
-        return copy;
-    }
-
-    private static BBox copyBBox(BBox bbox) {
-        if (bbox == null) {
-            return null;
-        }
-        BBox copy = new BBox();
-        if (bbox.hasAny()) {
-            copy.include(bbox.xmin, bbox.ymin);
-            copy.include(bbox.xmax, bbox.ymax);
-        }
-        return copy;
-    }
+    int windowCount;
+    double windowUsedPipFractionMin;
+    double windowUsedPipFractionMedian;
+    double windowUsedPipFractionP90;
+    double windowUsedPipFractionMax;
 }
 
 final class WorstPathRouteResult {
@@ -921,79 +845,6 @@ final class WorstPathRouteResult {
     WorstPathRouteResult(String seedPathId, int pathRank) {
         this.seedPathId = seedPathId;
         this.pathRank = pathRank;
-    }
-}
-
-final class RoutePressureCacheKey {
-    final String checkpointPath;
-    final long byteCount;
-    final String sha256;
-    final int windowWidth;
-    final int windowHeight;
-    final int maxRegions;
-    final String mode;
-    final String scopeKey;
-
-    RoutePressureCacheKey(
-        String checkpointPath,
-        long byteCount,
-        String sha256,
-        int windowWidth,
-        int windowHeight,
-        int maxRegions,
-        String mode,
-        String scopeKey
-    ) {
-        this.checkpointPath = checkpointPath;
-        this.byteCount = byteCount;
-        this.sha256 = sha256;
-        this.windowWidth = windowWidth;
-        this.windowHeight = windowHeight;
-        this.maxRegions = maxRegions;
-        this.mode = mode;
-        this.scopeKey = scopeKey;
-    }
-
-    static RoutePressureCacheKey unset() {
-        return new RoutePressureCacheKey(
-            "unavailable",
-            0L,
-            "0000000000000000000000000000000000000000000000000000000000000000",
-            DEFAULT_ROUTE_PRESSURE_WINDOW_WIDTH,
-            DEFAULT_ROUTE_PRESSURE_WINDOW_HEIGHT,
-            DEFAULT_MAX_ROUTE_PRESSURE_REGIONS,
-            ROUTE_PRESSURE_MODE,
-            "full_design"
-        );
-    }
-
-    @Override
-    public boolean equals(Object obj) {
-        if (!(obj instanceof RoutePressureCacheKey)) {
-            return false;
-        }
-        RoutePressureCacheKey other = (RoutePressureCacheKey) obj;
-        return checkpointPath.equals(other.checkpointPath)
-            && byteCount == other.byteCount
-            && sha256.equals(other.sha256)
-            && windowWidth == other.windowWidth
-            && windowHeight == other.windowHeight
-            && maxRegions == other.maxRegions
-            && mode.equals(other.mode)
-            && scopeKey.equals(other.scopeKey);
-    }
-
-    @Override
-    public int hashCode() {
-        int result = checkpointPath.hashCode();
-        result = (31 * result) + Long.hashCode(byteCount);
-        result = (31 * result) + sha256.hashCode();
-        result = (31 * result) + windowWidth;
-        result = (31 * result) + windowHeight;
-        result = (31 * result) + maxRegions;
-        result = (31 * result) + mode.hashCode();
-        result = (31 * result) + scopeKey.hashCode();
-        return result;
     }
 }
 
@@ -1023,39 +874,11 @@ final class WindowKey {
 
 final class PressureWindowAccumulator {
     final WindowKey key;
-    int usedPips;
-    final Set<String> netNames = new HashSet<>();
+    long availablePips;
+    long usedPips;
 
     PressureWindowAccumulator(WindowKey key) {
         this.key = key;
-    }
-}
-
-final class PressureRegion {
-    final String regionId;
-    final BBox bbox;
-    final int usedPipsInWindow;
-    final int uniqueNetsCrossingWindow;
-
-    PressureRegion(
-        String regionId,
-        BBox bbox,
-        int usedPipsInWindow,
-        int uniqueNetsCrossingWindow
-    ) {
-        this.regionId = regionId;
-        this.bbox = bbox;
-        this.usedPipsInWindow = usedPipsInWindow;
-        this.uniqueNetsCrossingWindow = uniqueNetsCrossingWindow;
-    }
-
-    PressureRegion copy() {
-        return new PressureRegion(
-            regionId,
-            bbox.copy(),
-            usedPipsInWindow,
-            uniqueNetsCrossingWindow
-        );
     }
 }
 
