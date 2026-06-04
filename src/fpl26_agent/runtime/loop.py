@@ -171,6 +171,7 @@ def run_optimizer_loop(
                         )
                     )
                     break
+                controller_loop_started = time.perf_counter()
                 request = _planning_request(
                     context=context,
                     registry=registry,
@@ -298,8 +299,6 @@ def run_optimizer_loop(
                         current_feature_provider,
                         result.previous_attempt_record,
                     )
-                if executed_attempt.prompt_attempt_record is not None:
-                    prompt_attempt_records.append(executed_attempt.prompt_attempt_record)
                 action_attempts.append(_attempt_from_candidate(result))
                 iteration_record = RuntimeIteration(
                     iteration_index=iteration,
@@ -345,6 +344,14 @@ def run_optimizer_loop(
                             "after_accepted_checkpoint_remeasurement",
                             tool_state,
                             iteration=iteration,
+                        )
+                    )
+                controller_loop_runtime_sec = time.perf_counter() - controller_loop_started
+                if executed_attempt.prompt_attempt_record is not None:
+                    prompt_attempt_records.append(
+                        _with_controller_loop_runtime(
+                            executed_attempt.prompt_attempt_record,
+                            controller_loop_runtime_sec,
                         )
                     )
                 iteration_stop_reason = None
@@ -908,6 +915,15 @@ def _prompt_attempt_record(
             }
         )
         return None
+
+
+def _with_controller_loop_runtime(
+    record: Mapping[str, Any],
+    controller_loop_runtime_sec: float,
+) -> Mapping[str, Any]:
+    updated = dict(record)
+    updated["controller_loop_runtime_sec"] = max(0.0, float(controller_loop_runtime_sec))
+    return updated
 
 
 def _action_equivalence_mode(prepared: PreparedAction) -> EquivalenceMode:

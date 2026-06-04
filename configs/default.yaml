@@ -16,7 +16,7 @@ resources:
 vivado:
   executable: vivado
   startup_timeout_sec: 120
-  command_timeout_sec: 300
+  command_timeout_sec: 3600
   max_threads: auto
 
 rw_worker:
@@ -30,7 +30,7 @@ rw_worker:
   startup_timeout_sec: 30
   request_timeout_sec: 10
   checkpoint_timeout_sec: 600
-  feature_timeout_sec: 60
+  feature_timeout_sec: 180
 
 feature_extraction:
   critical_path_count: 128

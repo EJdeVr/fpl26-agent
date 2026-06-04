@@ -261,16 +261,24 @@ class BenchmarkLlmArtifactWriter:
         *,
         paths: ScenarioRunPaths,
         diagnostics_policy: RunDiagnosticsPolicy,
+        print_conversation: bool = False,
+        print_previous_attempts: bool = False,
     ) -> None:
         self._artifact_root = paths.artifact_root / "llm"
         self._conversation_jsonl = paths.llm_conversations_jsonl
-        self._enabled = diagnostics_policy.benchmark.include_per_call_artifacts
+        self._write_enabled = diagnostics_policy.benchmark.include_per_call_artifacts
+        self._print_conversation = print_conversation
+        self._print_previous_attempts = print_previous_attempts
 
     def __call__(self, payload: Mapping[str, Any]) -> Mapping[str, Any] | None:
-        if not self._enabled:
-            return None
         event = payload.get("event")
         if event not in {"prompt", "response"}:
+            return None
+        if (
+            not self._write_enabled
+            and not self._print_conversation
+            and not self._print_previous_attempts
+        ):
             return None
         text_key = "prompt" if event == "prompt" else "raw_response"
         text = payload.get(text_key)
@@ -279,29 +287,97 @@ class BenchmarkLlmArtifactWriter:
         iteration = _artifact_index_value(payload.get("iteration_index"))
         round_index = _artifact_index_value(payload.get("feature_request_round"))
         turn = _artifact_index_value(payload.get("call_index"))
-        suffix = "prompt.txt" if event == "prompt" else "response.txt"
-        path = (
-            self._artifact_root
-            / f"iter_{iteration:04d}_round_{round_index:02d}_turn_{turn:02d}.{suffix}"
-        ).resolve()
-        path.parent.mkdir(parents=True, exist_ok=True)
-        path.write_text(text, encoding="utf-8", newline="\n")
-        self._append_conversation_record(
-            event=event,
-            text=text,
-            path=path,
-            payload=payload,
-            iteration=iteration,
-            round_index=round_index,
-            turn=turn,
+        artifact_ref = None
+        if self._write_enabled:
+            suffix = "prompt.txt" if event == "prompt" else "response.txt"
+            path = (
+                self._artifact_root
+                / f"iter_{iteration:04d}_round_{round_index:02d}_turn_{turn:02d}.{suffix}"
+            ).resolve()
+            path.parent.mkdir(parents=True, exist_ok=True)
+            path.write_text(text, encoding="utf-8", newline="\n")
+            self._append_conversation_record(
+                event=event,
+                text=text,
+                path=path,
+                payload=payload,
+                iteration=iteration,
+                round_index=round_index,
+                turn=turn,
+            )
+            artifact_ref = {
+                "event": event,
+                "path": str(path),
+                "sha256": payload.get("prompt_hash")
+                if event == "prompt"
+                else payload.get("raw_response_hash"),
+            }
+        if self._print_conversation:
+            self._print_record(
+                event=event,
+                text=text,
+                payload=payload,
+                iteration=iteration,
+                round_index=round_index,
+                turn=turn,
+            )
+        elif self._print_previous_attempts and event == "prompt":
+            self._print_previous_attempts_section(
+                text=text,
+                payload=payload,
+                iteration=iteration,
+                round_index=round_index,
+                turn=turn,
+            )
+        return artifact_ref
+
+    def _print_record(
+        self,
+        *,
+        event: str,
+        text: str,
+        payload: Mapping[str, Any],
+        iteration: int,
+        round_index: int,
+        turn: int,
+    ) -> None:
+        backend = payload.get("backend") or "unknown"
+        print(
+            "\n"
+            f"===== LLM {event.upper()} "
+            f"backend={backend} iteration={iteration} "
+            f"round={round_index} turn={turn} =====",
+            flush=True,
         )
-        return {
-            "event": event,
-            "path": str(path),
-            "sha256": payload.get("prompt_hash")
-            if event == "prompt"
-            else payload.get("raw_response_hash"),
-        }
+        print(text, flush=True)
+        if event == "response":
+            error = payload.get("error") or payload.get("failure_reason")
+            if error:
+                print(f"===== LLM ERROR: {error} =====", flush=True)
+
+    def _print_previous_attempts_section(
+        self,
+        *,
+        text: str,
+        payload: Mapping[str, Any],
+        iteration: int,
+        round_index: int,
+        turn: int,
+    ) -> None:
+        latest_attempt = _latest_previous_attempt_from_prompt(text)
+        if latest_attempt is None:
+            rendered = "[no previous attempts]"
+        else:
+            rendered = json.dumps(latest_attempt, indent=2, sort_keys=True)
+        backend = payload.get("backend") or "unknown"
+        print(
+            "\n"
+            f"===== LLM PREVIOUS ATTEMPTS "
+            f"backend={backend} iteration={iteration} "
+            f"round={round_index} turn={turn} =====",
+            flush=True,
+        )
+        print(rendered, flush=True)
 
     def _append_conversation_record(
         self,
@@ -349,6 +425,41 @@ def _artifact_index_value(value: Any) -> int:
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
         return value
     return 0
+
+
+def _latest_previous_attempt_from_prompt(prompt: str) -> Mapping[str, Any] | None:
+    section = _prompt_section(prompt, "## 4. Previous Attempts")
+    if section is None:
+        return None
+    start = section.find("{")
+    if start < 0:
+        return None
+    try:
+        payload, _ = json.JSONDecoder().raw_decode(section[start:])
+    except json.JSONDecodeError:
+        return None
+    if not isinstance(payload, Mapping):
+        return None
+    attempts = payload.get("previous_attempts")
+    if not isinstance(attempts, Sequence) or isinstance(
+        attempts,
+        (str, bytes, bytearray),
+    ):
+        return None
+    for attempt in reversed(attempts):
+        if isinstance(attempt, Mapping):
+            return attempt
+    return None
+
+
+def _prompt_section(prompt: str, heading: str) -> str | None:
+    start = prompt.find(heading)
+    if start < 0:
+        return None
+    next_heading = prompt.find("\n## ", start + len(heading))
+    if next_heading < 0:
+        return prompt[start:].strip()
+    return prompt[start:next_heading].strip()
 
 
 def _project_timeline_details(
@@ -633,6 +744,8 @@ def run_one_scenario(
     llm_codex_cli_executable: str | None = None,
     llm_codex_reasoning_effort: str | None = None,
     llm_max_feature_request_rounds_per_iteration: int | None = None,
+    llm_print_conversation: bool | None = None,
+    llm_print_previous_attempts: bool | None = None,
 ) -> dict[str, Any]:
     scenario = scenario_spec.id
     print(f"\n[{dcp_index}/{dcp_total} scenario {scenario_index}/{scenario_total}] {dcp_path} :: {scenario}")
@@ -820,6 +933,8 @@ def run_one_scenario(
                     "enabled": active_config.llm.enabled,
                     "backend": active_config.llm.backend,
                     "debug": active_config.llm.debug,
+                    "print_conversation": bool(llm_print_conversation),
+                    "print_previous_attempts": bool(llm_print_previous_attempts),
                     "prompt_timeout_sec": active_config.llm.prompt_timeout_sec,
                     "codex_cli_executable": active_config.llm.codex_cli_executable,
                     "codex_reasoning_effort": active_config.llm.codex_reasoning_effort,
@@ -919,6 +1034,8 @@ def run_one_scenario(
             config=active_config,
             paths=paths,
             diagnostics_policy=diagnostics_policy,
+            llm_print_conversation=bool(llm_print_conversation),
+            llm_print_previous_attempts=bool(llm_print_previous_attempts),
         )
         context = RunContext.from_config(
             identity=RunIdentity(
@@ -1943,6 +2060,8 @@ def runtime_planner_for_scenario(
     config: AgentConfig | None = None,
     paths: ScenarioRunPaths | None = None,
     diagnostics_policy: RunDiagnosticsPolicy | None = None,
+    llm_print_conversation: bool = False,
+    llm_print_previous_attempts: bool = False,
 ):
     if scenario_spec.planner == BOUNDARY_PLANNER:
         if scenario_spec.controller != BOUNDARY_CONTROLLER:
@@ -1989,6 +2108,8 @@ def runtime_planner_for_scenario(
             artifact_sink = BenchmarkLlmArtifactWriter(
                 paths=paths,
                 diagnostics_policy=diagnostics_policy,
+                print_conversation=llm_print_conversation,
+                print_previous_attempts=llm_print_previous_attempts,
             )
         return LlmPlanner(
             backend=backend,

@@ -1953,6 +1953,18 @@ def _valid_temporary_timing_constraint(value: object) -> bool:
         return False
     if not isinstance(value.get("clock_source"), str) or not value["clock_source"]:
         return False
+    clock_kind = value.get("clock_kind")
+    if clock_kind is not None and clock_kind not in {"primary", "generated"}:
+        return False
+    if clock_kind == "generated":
+        if not isinstance(value.get("clock_target"), str) or not value["clock_target"]:
+            return False
+        if not isinstance(value.get("generated_master_clock"), str) or not value["generated_master_clock"]:
+            return False
+        if value.get("generated_restore_method") not in {"multiply_by", "divide_by", "edges"}:
+            return False
+        if not isinstance(value.get("generated_restore_value"), str) or not value["generated_restore_value"]:
+            return False
     for key in (
         "requested_setup_wns_target_ns",
         "original_period_ns",

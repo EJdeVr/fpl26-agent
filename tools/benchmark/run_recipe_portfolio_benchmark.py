@@ -157,6 +157,22 @@ def build_arg_parser() -> argparse.ArgumentParser:
         help="Enable LLM debug prompt/schema mode for llm-manual or llm-codex runs.",
     )
     parser.add_argument(
+        "--llm-print-conversation",
+        action="store_true",
+        help=(
+            "Print each LLM prompt and raw response to the terminal live for "
+            "llm-manual or llm-codex benchmark runs."
+        ),
+    )
+    parser.add_argument(
+        "--llm-print-previous-attempts",
+        action="store_true",
+        help=(
+            "Print only the latest entry from the LLM prompt Previous Attempts "
+            "section to the terminal live for llm-manual or llm-codex benchmark runs."
+        ),
+    )
+    parser.add_argument(
         "--llm-prompt-timeout-sec",
         type=int,
         default=None,

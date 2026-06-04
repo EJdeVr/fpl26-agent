@@ -121,6 +121,8 @@ Use retention only when debugging or preserving a candidate for manual Vivado/Ra
 
 For LLM planners, the compact planner decision trace identifies the selected backend and decoded JSON intent. If benchmark/debug diagnostics wrote full prompt/response files, their paths are referenced from the corresponding LLM call record. `artifacts/llm_conversations.jsonl` is append-only during the scenario and records a prompt row before each backend call and a response/error row after each call.
 
+When a benchmark is launched with `--llm-print-conversation` or manifest `run.llm.print_conversation: true`, the same prompt and raw-response text is also printed to the terminal as each LLM backend call happens. With `--llm-print-previous-attempts` or manifest `run.llm.print_previous_attempts: true`, terminal output is limited to the latest entry from each prompt's `Previous Attempts` section. This is live debug output only; the durable conversation record remains `artifacts/llm_conversations.jsonl` when full LLM artifacts are enabled by the diagnostics profile.
+
 `tool_calls.json` records summarized event counts. It is diagnostic evidence, not a promotion authority.
 
 Correctness evidence is not optional debug output. Checkpoint identity, lifecycle state, contest-clock metrics, validated action params, candidate records, recipe provenance/certificates, promotion-gate results, equivalence records, and final official checkpoint identity must remain available when the corresponding action path runs.

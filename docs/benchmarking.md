@@ -132,6 +132,8 @@ Important fields:
 - `run.save_scratch_dcps`
 - `run.diagnostics_profile`
 - `run.llm.debug`
+- `run.llm.print_conversation`
+- `run.llm.print_previous_attempts`
 - `run.llm.prompt_timeout_sec`
 - `run.llm.codex_cli_executable`
 - `run.llm.codex_reasoning_effort`
@@ -184,6 +186,8 @@ Completed runtime scenarios also include `planner_boundary_get_all_features_path
 LLM benchmark runs record compact backend, prompt hash, response hash, decoded intent, feature-request round count, and boundary validation trace inside `planner_trace.jsonl`. Under the default benchmark/debug diagnostics profile, full prompt and raw response text are also written as per-call files under `artifacts/llm/`, with paths referenced from the compact planner trace. Production diagnostics keep the compact trace and omit those full text files.
 
 LLM benchmark/debug runs also append every backend conversation turn to `artifacts/llm_conversations.jsonl` as the scenario is running. The JSONL stream contains full prompt/response text, hashes, backend, iteration, turn, decoded intent when available, and clear errors for backend or decode failures, so it remains useful if a long Codex CLI run stops early.
+
+Use `--llm-debug` or manifest `run.llm.debug: true` to enable the LLM debug response field in the rendered schema. Use `--llm-print-conversation` or manifest `run.llm.print_conversation: true` to echo each LLM prompt and raw response to the terminal live while the benchmark is running. Use `--llm-print-previous-attempts` or manifest `run.llm.print_previous_attempts: true` to echo only the latest entry from the prompt's `Previous Attempts` section for each LLM prompt. Terminal echo is intended for interactive debugging of `llm-codex` and `llm-manual`; artifact files remain the durable record.
 
 ## Diagnostics Profile
 

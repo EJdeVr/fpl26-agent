@@ -148,6 +148,10 @@ def run_benchmark(args: argparse.Namespace) -> BenchmarkRunResult:
                 llm_max_feature_request_rounds_per_iteration=(
                     run_settings.llm_max_feature_request_rounds_per_iteration
                 ),
+                llm_print_conversation=run_settings.llm_print_conversation,
+                llm_print_previous_attempts=(
+                    run_settings.llm_print_previous_attempts
+                ),
             )
             records.append(record)
             rows.append(summary_row(record))

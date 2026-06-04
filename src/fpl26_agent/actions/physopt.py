@@ -208,7 +208,6 @@ def _physopt_params_schema() -> dict[str, Any]:
             "target_path_group_ids": {
                 "type": "array",
                 "minItems": 1,
-                "maxItems": 4,
                 "uniqueItems": True,
                 "items": {
                     "type": "string",

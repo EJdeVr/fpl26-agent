@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import hashlib
+import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
 from typing import Any
@@ -80,43 +81,15 @@ class LlmPlanner(ActionPlanner):
                 feature_request_round_index=feature_request_rounds,
             )
             prompt = render_llm_prompt(prompt_context)
-            backend_call = self._call_backend(
+            decoded = self._call_and_decode_with_corrections(
                 prompt,
                 trace,
                 planning_request=request,
                 feature_request_round_index=feature_request_rounds,
             )
-            response = backend_call.response
-            if response.failure_reason:
-                self._record_response_artifact(
-                    backend_call,
-                    trace,
-                    planning_request=request,
-                    feature_request_round_index=feature_request_rounds,
-                    error=response.failure_reason,
-                )
-                return self._invalid(response.failure_reason, trace)
-            try:
-                intent = decode_llm_intent(response.raw_text, debug=_llm_debug(self.llm_config))
-            except LlmIntentDecodeError as exc:
-                error = f"llm intent decode failed: {exc}"
-                self._record_response_artifact(
-                    backend_call,
-                    trace,
-                    planning_request=request,
-                    feature_request_round_index=feature_request_rounds,
-                    error=error,
-                )
-                return self._invalid(error, trace)
-            trace.set_decoded_intent(intent)
-            self._record_response_artifact(
-                backend_call,
-                trace,
-                planning_request=request,
-                feature_request_round_index=feature_request_rounds,
-                decoded_intent=intent.to_json_dict(),
-                error=None,
-            )
+            if decoded.failure_reason is not None:
+                return self._invalid(decoded.failure_reason, trace)
+            intent = decoded.intent
 
             if not isinstance(intent, RequestMoreFeaturesIntent):
                 break
@@ -271,6 +244,73 @@ class LlmPlanner(ActionPlanner):
         response = self.backend.complete(llm_request)
         trace.add_response(response)
         return _BackendCall(call_index=call_index, response=response)
+
+    def _call_and_decode_with_corrections(
+        self,
+        prompt: str,
+        trace: "_TraceBuilder",
+        *,
+        planning_request: PlanningRequest,
+        feature_request_round_index: int,
+    ) -> "_DecodedIntentResult":
+        current_prompt = prompt
+        correction_attempt = 0
+        while True:
+            backend_call = self._call_backend(
+                current_prompt,
+                trace,
+                planning_request=planning_request,
+                feature_request_round_index=feature_request_round_index,
+            )
+            response = backend_call.response
+            if response.failure_reason:
+                self._record_response_artifact(
+                    backend_call,
+                    trace,
+                    planning_request=planning_request,
+                    feature_request_round_index=feature_request_round_index,
+                    error=response.failure_reason,
+                )
+                return _DecodedIntentResult(failure_reason=response.failure_reason)
+            try:
+                intent = decode_llm_intent(
+                    response.raw_text,
+                    debug=_llm_debug(self.llm_config),
+                )
+            except LlmIntentDecodeError as exc:
+                error = f"llm intent decode failed: {exc}"
+                self._record_response_artifact(
+                    backend_call,
+                    trace,
+                    planning_request=planning_request,
+                    feature_request_round_index=feature_request_round_index,
+                    error=error,
+                )
+                correction_attempt += 1
+                correction_prompt = _correction_prompt(
+                    original_prompt=prompt,
+                    raw_response=response.raw_text,
+                    error=str(exc),
+                    correction_attempt=correction_attempt,
+                    debug=_llm_debug(self.llm_config),
+                )
+                trace.add_correction(
+                    error=error,
+                    correction_attempt=correction_attempt,
+                    correction_kind=_correction_kind(response.raw_text, str(exc)),
+                )
+                current_prompt = correction_prompt
+                continue
+            trace.set_decoded_intent(intent)
+            self._record_response_artifact(
+                backend_call,
+                trace,
+                planning_request=planning_request,
+                feature_request_round_index=feature_request_round_index,
+                decoded_intent=intent.to_json_dict(),
+                error=None,
+            )
+            return _DecodedIntentResult(intent=intent)
 
     def _record_response_artifact(
         self,
@@ -436,6 +476,12 @@ class _BackendCall:
     response: LlmResponse
 
 
+@dataclass(frozen=True)
+class _DecodedIntentResult:
+    intent: LlmIntent | None = None
+    failure_reason: str | None = None
+
+
 @dataclass
 class _TraceBuilder:
     backend: str
@@ -444,6 +490,7 @@ class _TraceBuilder:
     raw_response_hashes: list[str] = field(default_factory=list)
     llm_calls: list[dict[str, Any]] = field(default_factory=list)
     boundary_request_trace: list[dict[str, Any]] = field(default_factory=list)
+    correction_retries: list[dict[str, Any]] = field(default_factory=list)
     decoded_intent: Mapping[str, Any] | None = None
     feature_request_rounds: int = 0
     duration_sec: float = 0.0
@@ -526,6 +573,21 @@ class _TraceBuilder:
             }
         )
 
+    def add_correction(
+        self,
+        *,
+        error: str,
+        correction_attempt: int,
+        correction_kind: str,
+    ) -> None:
+        self.correction_retries.append(
+            {
+                "attempt": correction_attempt,
+                "kind": correction_kind,
+                "error": error,
+            }
+        )
+
     def payload(self) -> dict[str, Any]:
         result: dict[str, Any] = {
             "backend": self.backend,
@@ -535,6 +597,7 @@ class _TraceBuilder:
             "decoded_intent": self.decoded_intent,
             "feature_request_rounds": self.feature_request_rounds,
             "boundary_request_trace": list(self.boundary_request_trace),
+            "correction_retries": list(self.correction_retries),
             "duration_sec": self.duration_sec,
             "llm_calls": list(self.llm_calls),
         }
@@ -578,6 +641,353 @@ def _response_error_reason(response: PlannerBoundaryResponse) -> str:
             return f"{response.request_kind or response.kind} failed: {error.code} at {error.field}: {error.message}"
         return f"{response.request_kind or response.kind} failed: {error.code}: {error.message}"
     return f"{response.request_kind or response.kind} failed"
+
+
+def _correction_prompt(
+    *,
+    original_prompt: str,
+    raw_response: str,
+    error: str,
+    correction_attempt: int,
+    debug: bool,
+) -> str:
+    return "\n\n".join(
+        (
+            original_prompt.rstrip(),
+            _correction_text(
+                raw_response=raw_response,
+                error=error,
+                correction_attempt=correction_attempt,
+                debug=debug,
+            ),
+        )
+    ).strip() + "\n"
+
+
+def _correction_text(
+    *,
+    raw_response: str,
+    error: str,
+    correction_attempt: int,
+    debug: bool,
+) -> str:
+    payload = _raw_response_mapping(raw_response)
+    kind = _intentish_kind(payload)
+    prefix = "\n".join(
+        (
+            "## Correction Required",
+            "",
+            f"Your previous response was rejected. Correction attempt: {correction_attempt}.",
+            f"Validation error: {error}",
+            "",
+            "Return exactly one corrected JSON object. No markdown. No prose.",
+        )
+    )
+    invalid_excerpt = _invalid_response_excerpt(raw_response)
+
+    if _looks_like_directive_with_scoped_arguments(payload, kind):
+        return _correction_block(
+            prefix,
+            "You chose a physopt directive action but included scoped physopt arguments such as target, group_ids, path groups, or options. Directive physopt is always global and cannot name path groups or option switches.",
+            _directive_shape(),
+            debug=debug,
+            invalid_excerpt=invalid_excerpt,
+        )
+
+    if _looks_like_scoped_physopt_with_directive_arguments(payload, kind):
+        return _correction_block(
+            prefix,
+            "You chose scoped physopt but included directive-style arguments. Scoped physopt uses target plus options; it does not accept directive.",
+            _physopt_shape(),
+            debug=debug,
+            invalid_excerpt=invalid_excerpt,
+        )
+
+    if _looks_like_route_pressure_knob_error(payload, error):
+        return _correction_block(
+            prefix,
+            "You requested extra route-pressure data with tuning knobs. Route-pressure tuning values are not valid LLM output fields; the controller owns those defaults.",
+            _request_more_features_shape(),
+            debug=debug,
+            invalid_excerpt=invalid_excerpt,
+        )
+
+    if _kind_matches(kind, "choose_physopt_directive"):
+        return _known_action_correction(
+            prefix=prefix,
+            action_name="directive physopt",
+            shape=_directive_shape(),
+            debug=debug,
+            invalid_excerpt=invalid_excerpt,
+        )
+
+    if _kind_matches(kind, "choose_physopt"):
+        return _known_action_correction(
+            prefix=prefix,
+            action_name="scoped physopt",
+            shape=_physopt_shape(),
+            debug=debug,
+            invalid_excerpt=invalid_excerpt,
+        )
+
+    if _kind_matches(kind, "request_more_features"):
+        return _known_action_correction(
+            prefix=prefix,
+            action_name="extra feature request",
+            shape=_request_more_features_shape(),
+            debug=debug,
+            invalid_excerpt=invalid_excerpt,
+        )
+
+    if _kind_matches(kind, "stop"):
+        return _known_action_correction(
+            prefix=prefix,
+            action_name="stop",
+            shape=_stop_shape(),
+            debug=debug,
+            invalid_excerpt=invalid_excerpt,
+        )
+
+    return "\n\n".join(
+        (
+            prefix,
+            "The requested action could not be recognized. Valid actions are choose_physopt, choose_physopt_directive, request_more_features, and stop.",
+            "Valid output shapes:",
+            "Scoped physopt:",
+            _json_example(_physopt_shape()),
+            "Directive physopt:",
+            _json_example(_directive_shape()),
+            "Extra features:",
+            _json_example(_request_more_features_shape()),
+            "Stop:",
+            _json_example(_stop_shape()),
+            _debug_shape_note(debug),
+            invalid_excerpt,
+        )
+    )
+
+
+def _correction_block(
+    prefix: str,
+    message: str,
+    shape: Mapping[str, Any],
+    *,
+    debug: bool,
+    invalid_excerpt: str,
+) -> str:
+    return "\n\n".join(
+        (
+            prefix,
+            message,
+            "The only valid output shape for this action is:",
+            _json_example(shape),
+            _debug_shape_note(debug),
+            invalid_excerpt,
+        )
+    )
+
+
+def _known_action_correction(
+    *,
+    prefix: str,
+    action_name: str,
+    shape: Mapping[str, Any],
+    debug: bool,
+    invalid_excerpt: str,
+) -> str:
+    return "\n\n".join(
+        (
+            prefix,
+            f"The requested action is recognized as {action_name}, but the arguments are invalid. The only valid output shape for this action is:",
+            _json_example(shape),
+            _debug_shape_note(debug),
+            invalid_excerpt,
+        )
+    )
+
+
+def _correction_kind(raw_response: str, error: str) -> str:
+    payload = _raw_response_mapping(raw_response)
+    kind = _intentish_kind(payload)
+    if _looks_like_directive_with_scoped_arguments(payload, kind):
+        return "directive_with_scoped_arguments"
+    if _looks_like_scoped_physopt_with_directive_arguments(payload, kind):
+        return "scoped_physopt_with_directive_arguments"
+    if _looks_like_route_pressure_knob_error(payload, error):
+        return "route_pressure_knobs_in_response"
+    if _kind_matches(kind, "choose_physopt_directive"):
+        return "known_directive_invalid_arguments"
+    if _kind_matches(kind, "choose_physopt"):
+        return "known_physopt_invalid_arguments"
+    if _kind_matches(kind, "request_more_features"):
+        return "known_feature_request_invalid_arguments"
+    if _kind_matches(kind, "stop"):
+        return "known_stop_invalid_arguments"
+    return "unrecognized_response"
+
+
+def _raw_response_mapping(raw_response: str) -> Mapping[str, Any] | None:
+    if not isinstance(raw_response, str):
+        return None
+    try:
+        payload = json.loads(raw_response.strip())
+    except json.JSONDecodeError:
+        return None
+    return payload if isinstance(payload, Mapping) else None
+
+
+def _intentish_kind(payload: Mapping[str, Any] | None) -> str | None:
+    if payload is None:
+        return None
+    for key in ("kind", "action_id", "action"):
+        value = payload.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    params = payload.get("params")
+    if isinstance(params, Mapping):
+        for key in ("kind", "action_id", "action"):
+            value = params.get(key)
+            if isinstance(value, str) and value.strip():
+                return value.strip()
+    return None
+
+
+def _kind_matches(kind: str | None, expected: str) -> bool:
+    if kind is None:
+        return False
+    normalized = kind.strip()
+    aliases = {
+        "choose_physopt": {
+            "choose_physopt",
+            "physopt.design",
+            "physopt_design",
+            "phys_opt_design",
+        },
+        "choose_physopt_directive": {
+            "choose_physopt_directive",
+            "physopt.directive",
+            "physopt_directive",
+            "directive_phys_opt",
+            "directive_physopt",
+            "phys_opt_design_directive",
+        },
+        "request_more_features": {"request_more_features", "more_features"},
+        "stop": {"stop"},
+    }
+    return normalized in aliases.get(expected, {expected})
+
+
+def _looks_like_directive_with_scoped_arguments(
+    payload: Mapping[str, Any] | None,
+    kind: str | None,
+) -> bool:
+    if payload is None or not _kind_matches(kind, "choose_physopt_directive"):
+        return False
+    return _has_any_field(
+        payload,
+        {
+            "target",
+            "group_ids",
+            "target_path_group_ids",
+            "path_group_ids",
+            "vivado_path_groups",
+            "options",
+            "physopt_options",
+        },
+    )
+
+
+def _looks_like_scoped_physopt_with_directive_arguments(
+    payload: Mapping[str, Any] | None,
+    kind: str | None,
+) -> bool:
+    if payload is None or not _kind_matches(kind, "choose_physopt"):
+        return False
+    return _has_any_field(payload, {"directive", "physopt_directive"})
+
+
+def _looks_like_route_pressure_knob_error(
+    payload: Mapping[str, Any] | None,
+    error: str,
+) -> bool:
+    kind = _intentish_kind(payload)
+    if kind is not None and not _kind_matches(kind, "request_more_features"):
+        return False
+    if "route-pressure knob" in error:
+        return True
+    return _has_any_field(
+        payload,
+        {"expansion_tiles", "window_size_tiles", "max_regions"},
+    )
+
+
+def _has_any_field(
+    payload: Mapping[str, Any] | None,
+    field_names: set[str],
+) -> bool:
+    if payload is None:
+        return False
+    for key, value in payload.items():
+        if str(key) in field_names:
+            return True
+        if isinstance(value, Mapping) and _has_any_field(value, field_names):
+            return True
+    return False
+
+
+def _physopt_shape() -> dict[str, Any]:
+    return {
+        "kind": "choose_physopt",
+        "target": {
+            "mode": "groups",
+            "group_ids": ["PG_AUTO_0"],
+        },
+        "options": ["routing_opt", "placement_opt"],
+        "temporary_setup_wns_target_ns": -0.5,
+        "rationale": "Brief evidence-based rationale.",
+    }
+
+
+def _directive_shape() -> dict[str, Any]:
+    return {
+        "kind": "choose_physopt_directive",
+        "directive": "Explore",
+        "temporary_setup_wns_target_ns": -0.5,
+        "rationale": "Brief evidence-based rationale.",
+    }
+
+
+def _request_more_features_shape() -> dict[str, Any]:
+    return {
+        "kind": "request_more_features",
+        "group_ids": ["PG_AUTO_1"],
+        "include_group_features": True,
+        "include_route_pressure": True,
+    }
+
+
+def _stop_shape() -> dict[str, Any]:
+    return {
+        "kind": "stop",
+        "reason": "No promising action remains within the time budget.",
+    }
+
+
+def _debug_shape_note(debug: bool) -> str:
+    if not debug:
+        return "Do not include any other fields."
+    return "Only the optional debug string may be added beyond this shape."
+
+
+def _json_example(payload: Mapping[str, Any]) -> str:
+    return json.dumps(payload, indent=2, sort_keys=True)
+
+
+def _invalid_response_excerpt(raw_response: str) -> str:
+    text = raw_response.strip()
+    if len(text) > 1200:
+        text = text[:1200] + "... [truncated]"
+    return "Rejected response:\n" + text
 
 
 def _most_critical_group_id(payload: Mapping[str, Any] | None) -> str | None:

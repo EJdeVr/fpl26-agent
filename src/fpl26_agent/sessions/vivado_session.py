@@ -1263,6 +1263,11 @@ proc fpl26_physopt_clock_constraint_fields {} {
         temporary_constraint_original_waveform_ns [join [fpl26_physopt_clock_format_float_list $::fpl26_physopt_temp_constraint_original_waveform] {|}] \
         temporary_constraint_temporary_waveform_ns [join [fpl26_physopt_clock_format_float_list $::fpl26_physopt_temp_constraint_temporary_waveform] {|}] \
         temporary_constraint_clock_source $::fpl26_physopt_temp_constraint_source_name \
+        temporary_constraint_clock_kind $::fpl26_physopt_temp_constraint_clock_kind \
+        temporary_constraint_clock_target $::fpl26_physopt_temp_constraint_target_name \
+        temporary_constraint_generated_master_clock $::fpl26_physopt_temp_constraint_generated_master_clock \
+        temporary_constraint_generated_restore_method $::fpl26_physopt_temp_constraint_generated_restore_method \
+        temporary_constraint_generated_restore_value $::fpl26_physopt_temp_constraint_generated_restore_value \
         temporary_constraint_generated_clock_rejected $::fpl26_physopt_temp_constraint_generated_clock_rejected]
 }
 
@@ -1281,6 +1286,13 @@ proc fpl26_physopt_init_clock_constraint_state {} {
     set ::fpl26_physopt_temp_constraint_temporary_waveform {}
     set ::fpl26_physopt_temp_constraint_source {}
     set ::fpl26_physopt_temp_constraint_source_name {}
+    set ::fpl26_physopt_temp_constraint_target_name {}
+    set ::fpl26_physopt_temp_constraint_clock_kind {}
+    set ::fpl26_physopt_temp_constraint_generated_master_clock {}
+    set ::fpl26_physopt_temp_constraint_generated_restore_method {}
+    set ::fpl26_physopt_temp_constraint_generated_restore_value {}
+    set ::fpl26_physopt_temp_constraint_generated_original_edges {}
+    set ::fpl26_physopt_temp_constraint_generated_original_edge_shift {}
 }
 
 proc fpl26_physopt_resolve_clock_source {clock} {
@@ -1306,6 +1318,111 @@ proc fpl26_physopt_resolve_clock_source {clock} {
     error [format "temporary clock constraint could not resolve source pin '%s'" $source_name]
 }
 
+proc fpl26_physopt_clock_property_or_empty {clock property_name} {
+    if {[catch {set value [get_property $property_name $clock]} message]} {
+        return {}
+    }
+    if {$value eq ""} {
+        return {}
+    }
+    return $value
+}
+
+proc fpl26_physopt_clock_required_scalar_property {clock property_name description} {
+    set value [fpl26_physopt_clock_property_or_empty $clock $property_name]
+    if {[llength $value] != 1 || $value eq ""} {
+        error [format "temporary clock constraint generated clock missing %s" $description]
+    }
+    return [lindex $value 0]
+}
+
+proc fpl26_physopt_capture_generated_clock_definition {clock} {
+    set source [fpl26_physopt_clock_required_scalar_property $clock SOURCE SOURCE]
+    set target [fpl26_physopt_clock_required_scalar_property $clock SOURCE_PINS SOURCE_PINS]
+    set master [fpl26_physopt_clock_required_scalar_property $clock MASTER_CLOCK MASTER_CLOCK]
+    set master_clocks [get_clocks -quiet $master]
+    if {[llength $master_clocks] != 1} {
+        error [format "temporary clock constraint expected one generated-clock master '%s', got %d" \
+            $master [llength $master_clocks]]
+    }
+    set ::fpl26_physopt_temp_constraint_source_name $source
+    set ::fpl26_physopt_temp_constraint_target_name $target
+    set ::fpl26_physopt_temp_constraint_generated_master_clock $master
+
+    set multiply_by [fpl26_physopt_clock_property_or_empty $clock MULTIPLY_BY]
+    set divide_by [fpl26_physopt_clock_property_or_empty $clock DIVIDE_BY]
+    set edges [fpl26_physopt_clock_property_or_empty $clock EDGES]
+    set edge_shift [fpl26_physopt_clock_property_or_empty $clock EDGE_SHIFT]
+    if {$multiply_by ne ""} {
+        set ::fpl26_physopt_temp_constraint_generated_restore_method multiply_by
+        set ::fpl26_physopt_temp_constraint_generated_restore_value $multiply_by
+    } elseif {$divide_by ne ""} {
+        set ::fpl26_physopt_temp_constraint_generated_restore_method divide_by
+        set ::fpl26_physopt_temp_constraint_generated_restore_value $divide_by
+    } elseif {$edges ne ""} {
+        set ::fpl26_physopt_temp_constraint_generated_restore_method edges
+        set ::fpl26_physopt_temp_constraint_generated_restore_value [join $edges {|}]
+        set ::fpl26_physopt_temp_constraint_generated_original_edges $edges
+        set ::fpl26_physopt_temp_constraint_generated_original_edge_shift $edge_shift
+    } else {
+        error "temporary clock constraint unsupported generated clock definition"
+    }
+}
+
+proc fpl26_physopt_apply_generated_clock_constraint {} {
+    set master_clock [lindex [get_clocks -quiet $::fpl26_physopt_temp_constraint_generated_master_clock] 0]
+    set master_period [get_property PERIOD $master_clock]
+    set master_waveform [get_property WAVEFORM $master_clock]
+    if {[llength $master_waveform] < 2} {
+        error "temporary clock constraint generated master waveform did not contain rise/fall edges"
+    }
+    set desired_rise [lindex $::fpl26_physopt_temp_constraint_temporary_waveform 0]
+    set desired_fall [lindex $::fpl26_physopt_temp_constraint_temporary_waveform 1]
+    set desired_next_rise [expr {double($desired_rise) + double($::fpl26_physopt_temp_constraint_temporary_period_ns)}]
+    set master_rise [lindex $master_waveform 0]
+    set master_fall [lindex $master_waveform 1]
+    set master_next_rise [expr {double($master_rise) + double($master_period)}]
+    set edge_shift [list \
+        [expr {double($desired_rise) - double($master_rise)}] \
+        [expr {double($desired_fall) - double($master_fall)}] \
+        [expr {double($desired_next_rise) - double($master_next_rise)}]]
+    set args [list create_generated_clock \
+        -name $::fpl26_physopt_temp_constraint_clock_name \
+        -add \
+        -master_clock $::fpl26_physopt_temp_constraint_generated_master_clock \
+        -source $::fpl26_physopt_temp_constraint_source_name \
+        -edges [list 1 2 3] \
+        -edge_shift $edge_shift \
+        $::fpl26_physopt_temp_constraint_target_name]
+    if {[catch {eval $args} message]} {
+        error [format "temporary clock constraint create_generated_clock failed: %s" $message]
+    }
+}
+
+proc fpl26_physopt_restore_generated_clock_constraint {} {
+    set args [list create_generated_clock \
+        -name $::fpl26_physopt_temp_constraint_clock_name \
+        -add \
+        -master_clock $::fpl26_physopt_temp_constraint_generated_master_clock \
+        -source $::fpl26_physopt_temp_constraint_source_name]
+    if {$::fpl26_physopt_temp_constraint_generated_restore_method eq "multiply_by"} {
+        lappend args -multiply_by $::fpl26_physopt_temp_constraint_generated_restore_value
+    } elseif {$::fpl26_physopt_temp_constraint_generated_restore_method eq "divide_by"} {
+        lappend args -divide_by $::fpl26_physopt_temp_constraint_generated_restore_value
+    } elseif {$::fpl26_physopt_temp_constraint_generated_restore_method eq "edges"} {
+        lappend args -edges $::fpl26_physopt_temp_constraint_generated_original_edges
+        if {$::fpl26_physopt_temp_constraint_generated_original_edge_shift ne ""} {
+            lappend args -edge_shift $::fpl26_physopt_temp_constraint_generated_original_edge_shift
+        }
+    } else {
+        error "temporary clock constraint unsupported generated clock restore method"
+    }
+    lappend args $::fpl26_physopt_temp_constraint_target_name
+    if {[catch {eval $args} message]} {
+        error [format "temporary clock constraint restore generated clock failed: %s" $message]
+    }
+}
+
 proc fpl26_physopt_apply_temporary_clock_constraint {} {
     if {!$::fpl26_physopt_temp_constraint_requested} {
         return
@@ -1318,10 +1435,6 @@ proc fpl26_physopt_apply_temporary_clock_constraint {} {
     set clock [lindex $clocks 0]
     if {[catch {set is_generated [get_property IS_GENERATED $clock]} message]} {
         error [format "temporary clock constraint could not query IS_GENERATED: %s" $message]
-    }
-    if {$is_generated} {
-        set ::fpl26_physopt_temp_constraint_generated_clock_rejected true
-        error "temporary clock constraint does not support generated clocks"
     }
     if {[catch {set is_virtual [get_property IS_VIRTUAL $clock]} message]} {
         error [format "temporary clock constraint could not query IS_VIRTUAL: %s" $message]
@@ -1355,13 +1468,24 @@ proc fpl26_physopt_apply_temporary_clock_constraint {} {
         lappend temporary_waveform [expr {double($edge) * $scale}]
     }
     set ::fpl26_physopt_temp_constraint_temporary_waveform $temporary_waveform
-    if {[catch {
-        create_clock -name $::fpl26_physopt_temp_constraint_clock_name \
-            -period $::fpl26_physopt_temp_constraint_temporary_period_ns \
-            -waveform $temporary_waveform \
-            $::fpl26_physopt_temp_constraint_source
-    } message]} {
-        error [format "temporary clock constraint create_clock failed: %s" $message]
+    if {$is_generated} {
+        set ::fpl26_physopt_temp_constraint_clock_kind generated
+        fpl26_physopt_capture_generated_clock_definition $clock
+        fpl26_physopt_apply_generated_clock_constraint
+    } else {
+        set ::fpl26_physopt_temp_constraint_clock_kind primary
+        set source [fpl26_physopt_resolve_clock_source $clock]
+        set ::fpl26_physopt_temp_constraint_source $source
+        set ::fpl26_physopt_temp_constraint_source_name $source
+        set ::fpl26_physopt_temp_constraint_target_name $source
+        if {[catch {
+            create_clock -name $::fpl26_physopt_temp_constraint_clock_name \
+                -period $::fpl26_physopt_temp_constraint_temporary_period_ns \
+                -waveform $temporary_waveform \
+                $::fpl26_physopt_temp_constraint_source
+        } message]} {
+            error [format "temporary clock constraint create_clock failed: %s" $message]
+        }
     }
     set ::fpl26_physopt_temp_constraint_applied true
 }
@@ -1370,13 +1494,17 @@ proc fpl26_physopt_restore_temporary_clock_constraint {} {
     if {!$::fpl26_physopt_temp_constraint_applied || $::fpl26_physopt_temp_constraint_restored} {
         return
     }
-    if {[catch {
-        create_clock -name $::fpl26_physopt_temp_constraint_clock_name \
-            -period $::fpl26_physopt_temp_constraint_vivado_original_period_ns \
-            -waveform $::fpl26_physopt_temp_constraint_original_waveform \
-            $::fpl26_physopt_temp_constraint_source
-    } message]} {
-        error [format "temporary clock constraint restore failed: %s" $message]
+    if {$::fpl26_physopt_temp_constraint_clock_kind eq "generated"} {
+        fpl26_physopt_restore_generated_clock_constraint
+    } else {
+        if {[catch {
+            create_clock -name $::fpl26_physopt_temp_constraint_clock_name \
+                -period $::fpl26_physopt_temp_constraint_vivado_original_period_ns \
+                -waveform $::fpl26_physopt_temp_constraint_original_waveform \
+                $::fpl26_physopt_temp_constraint_source
+        } message]} {
+            error [format "temporary clock constraint restore failed: %s" $message]
+        }
     }
     set clocks [get_clocks -quiet $::fpl26_physopt_temp_constraint_clock_name]
     if {[llength $clocks] != 1} {
@@ -2056,7 +2184,7 @@ def _candidate_physopt_timing_constraint(
 ) -> dict[str, object] | None:
     if fields.get("temporary_constraint_applied") != "true":
         return None
-    return {
+    result = {
         "applied": True,
         "restored": fields.get("temporary_constraint_restored") == "true",
         "clock_name": fields.get("temporary_constraint_clock_name"),
@@ -2086,6 +2214,17 @@ def _candidate_physopt_timing_constraint(
             fields.get("temporary_constraint_generated_clock_rejected") == "true"
         ),
     }
+    for source_key, output_key in (
+        ("temporary_constraint_clock_kind", "clock_kind"),
+        ("temporary_constraint_clock_target", "clock_target"),
+        ("temporary_constraint_generated_master_clock", "generated_master_clock"),
+        ("temporary_constraint_generated_restore_method", "generated_restore_method"),
+        ("temporary_constraint_generated_restore_value", "generated_restore_value"),
+    ):
+        value = fields.get(source_key)
+        if value:
+            result[output_key] = value
+    return result
 
 
 def _optional_status_float(value: str | None) -> float | None:

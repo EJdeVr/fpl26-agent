@@ -12,9 +12,6 @@ from fpl26_agent.recipes.physopt_timing_constraint import (
     DEFAULT_POSITIVE_WNS_TEMPORARY_TARGET_NS,
     TEMPORARY_SETUP_WNS_TARGET_MAX_NS,
     TEMPORARY_SETUP_WNS_TARGET_MIN_NS,
-    TEMPORARY_SETUP_WNS_TARGET_SOURCE_AUTO_POSITIVE_WNS_DEFAULT,
-    TEMPORARY_SETUP_WNS_TARGET_SOURCE_NONE,
-    TEMPORARY_SETUP_WNS_TARGET_SOURCE_REQUESTED,
 )
 
 
@@ -88,7 +85,7 @@ def render_llm_prompt(context: LlmPromptContext) -> str:
         ),
         _section(
             "4. Previous Attempts",
-            _json_block({"previous_attempts": _previous_attempts(context.previous_attempts)}),
+            _previous_attempts_text(context.previous_attempts),
         ),
         _section("5. Available Path Groups", _available_path_groups_text(context)),
         _section(
@@ -186,6 +183,18 @@ def _json_section(payload: Any, intro: str) -> str:
     return intro + "\n\n" + _json_block(payload)
 
 
+def _previous_attempts_text(attempts: Sequence[Mapping[str, Any]]) -> str:
+    return "\n".join(
+        (
+            "Use previous attempts to avoid repeating the same action shape when it did not improve Fmax, unless the current design state or target scope has materially changed.",
+            "",
+            "If an action is rejected, the design state is rolled back to the previous best accepted checkpoint before the next decision.",
+            "",
+            _json_block({"previous_attempts": _previous_attempts(attempts)}),
+        )
+    )
+
+
 def _available_path_groups_text(context: LlmPromptContext) -> str:
     group_text = " ".join(context.available_group_ids) if context.available_group_ids else "none"
     return "\n".join(
@@ -202,7 +211,9 @@ def _overlap_text(context: LlmPromptContext) -> str:
         (
             "Overlap below compares the most critical group with other critical groups. High route overlap suggests groups may benefit from being optimized together.",
             "",
-            "For candidate groups only, the payload may include candidate_group_wns_ns and candidate_group_path_count.",
+            "It can be runtime-efficient to include small additional path groups with the most critical group because one physopt pass may optimize them with less overhead than separate narrow actions.",
+            "",
+            "When several critical groups have similar WNS, optimizing only the current worst group can leave the next group as the immediate global limiter. In that case, prefer including nearby critical groups, using a broader scope, or choosing a temporary target that avoids over-optimizing one group far beyond the others.",
             "",
             _json_block(_sanitize_prompt_payload(context.overlap_summary_with_group_context)),
         )
@@ -214,6 +225,22 @@ def _legal_actions_text() -> str:
     directive_lines = _described_lines(PHYSOPT_DIRECTIVE_NAMES, _DIRECTIVE_DESCRIPTIONS)
     return "\n".join(
         (
+            "Balance exploitation of the current worst evidence with exploration of broader actions when runtime and design size make that reasonable. A good choice is not always the most conservative scoped action, and not always the broadest action.",
+            "",
+            "When recent recipe runtimes are low, broader scopes, more aggressive option combinations, or global directive actions may offer a better QoR/runtime tradeoff.",
+            "",
+            "Avoid repeating conservative scoped patterns after broader actions have already failed to move global Fmax.",
+            "",
+            "On larger or highly congested designs, aggressive global actions can consume significant runtime, so prefer them when the expected QoR upside justifies the cost.",
+            "",
+            "Do not treat actions as independent menu items. A broad directive that returns accepted-neutral or negligible Fmax gain is evidence that simpler or narrower overlapping actions may also be weak unless something material changes.",
+            "",
+            "After a global AggressiveExplore action gives little or no Fmax gain, avoid retrying Explore, Default, RuntimeOptimized, plain phys_opt_design, or narrow routing/placement/critical-cell cleanup on the same evidence. Prefer a materially different mechanism, a clearly different scope, a different temporary WNS strategy, or stop if the remaining choices are only weaker variants.",
+            "",
+            "After Explore gives little or no Fmax gain, avoid Default or RuntimeOptimized as QoR attempts on the same evidence. RuntimeOptimized is mainly for reducing runtime risk, not for beating a failed aggressive/broad QoR attempt.",
+            "",
+            "Stopping is valid. If recent attempts include a broad/aggressive action and follow-up actions with little or no Fmax gain, and the remaining legal actions are mostly weaker or overlapping variants, choose stop instead of waiting for the runtime no-promotion limit. Continue only when the next action is materially different in mechanism, scope, or temporary WNS pressure.",
+            "",
             "choose_physopt runs phys_opt_design with zero or more option switches. Target may be global, most_critical_group, or explicit available groups. If target is global, Vivado operates on current negative-slack paths globally. If options is empty, this is plain phys_opt_design.",
             "",
             "Options:",
@@ -230,11 +257,27 @@ def _legal_actions_text() -> str:
 def _temporary_wns_text() -> str:
     return "\n".join(
         (
-            "temporary_setup_wns_target_ns is optional and per-action only. It temporarily changes the contest-clock setup target around phys_opt_design, then restores the original clock constraint before after-timing is recorded. Global and local before/after metrics remain in the original absolute WNS/Fmax sense.",
+            "temporary_setup_wns_target_ns is optional and per-action only. It temporarily changes the contest-clock setup target around phys_opt_design, then restores the original clock constraint before after-timing is recorded.",
             "",
-            f"Physopt usually works on negative-slack paths. If all current setup WNS is positive and you omit temporary_setup_wns_target_ns, this project currently defaults the effective temporary target to {DEFAULT_POSITIVE_WNS_TEMPORARY_TARGET_NS:g} ns. Provenance records whether the target was {TEMPORARY_SETUP_WNS_TARGET_SOURCE_REQUESTED}, {TEMPORARY_SETUP_WNS_TARGET_SOURCE_AUTO_POSITIVE_WNS_DEFAULT}, or {TEMPORARY_SETUP_WNS_TARGET_SOURCE_NONE}.",
+            "Let W be the current contest-clock setup WNS before the action, and let T be temporary_setup_wns_target_ns. The temporary clock shifts setup slack by approximately T - W for paths on that clock. A path with contest-clock slack S appears during phys_opt_design as approximately:",
             "",
-            "Good temporary target values are design-state dependent. Wide/global actions often use looser targets to limit runtime. Small scoped groups may afford a tighter target. Global or aggressive actions can be cheap and high-QoR on small designs, but expensive on large designs. Use previous runtime and QoR results.",
+            "temporary_slack = S + (T - W)",
+            "",
+            "phys_opt_design mainly acts on paths that remain negative under the temporary clock. Therefore paths remain active roughly when:",
+            "",
+            "S < W - T",
+            "",
+            "Targets closer to 0 relax more timing pressure and make fewer original negative-slack paths remain active. More negative targets preserve more timing pressure and keep a broader timing tail active. Omitting the temporary target keeps the original contest clock for the action.",
+            "",
+            f"For designs that already have positive setup WNS, a negative temporary target tightens the clock to create setup paths for phys_opt_design to optimize. If all current setup WNS is positive and you omit temporary_setup_wns_target_ns, it defaults to an effective temporary target of {DEFAULT_POSITIVE_WNS_TEMPORARY_TARGET_NS:g} ns.",
+            "",
+            "For scoped path-group actions, choose the temporary target with the next likely global limiter in mind. If the selected worst group has WNS W and the nearest important excluded group has WNS E, then W - E estimates how far the selected group can improve before that excluded group becomes the new bottleneck. A target near that value focuses work around catching the successor limiter. If the excluded group is only slightly less critical, it can be useful to push slightly past that point so the bottleneck changes and the next iteration sees the new limiter clearly. Do not spend a long scoped run pushing selected groups far beyond nearby excluded critical groups unless there is a reason local improvement still helps global Fmax.",
+            "",
+            "If the top critical path groups have very similar WNS values, treat them as evidence of a broad timing tail rather than a small isolated group problem. In that case, prefer global or broader actions with temporary_setup_wns_target_ns controlling how much of the tail remains active, instead of selecting a few specific path groups. Narrow group selection can leave similarly critical unselected paths behind and produce little global Fmax gain even when selected groups improve.",
+            "",
+            "Use explicit group targeting when the selected group is clearly more critical, structurally distinct, or has overlap/congestion evidence that makes local optimization likely to move global Fmax. When many groups are close together, use the temporary target to focus Vivado on the desired slack band across the whole contest clock.",
+            "",
+            "Good temporary target values are design-state dependent. Wide/global actions often use looser targets to limit runtime. Small scoped groups may afford a tighter target. Global or aggressive actions can be cheap and high-QoR on small designs, but expensive on large designs. Use previous runtime and quality-of-results evidence to choose the best temporary_setup_wns_target_ns for the selected action.",
         )
     )
 
@@ -307,17 +350,19 @@ def _response_schema_text(debug: bool) -> str:
                 "reason": "No promising action remains within the time budget.",
             }
         ),
+        "",
+        "In the rationale, briefly name the evidence and tradeoff behind the choice, such as worst group focus, overlap batching, runtime risk, previous QoR, or temporary target aggressiveness.",
     ]
     if debug:
         parts.extend(
             (
                 "",
-                "Debug mode is active. Use the optional debug field for short thoughts about unclear field meanings, missing information that would materially help, suspected bad assumptions in the prompt, rejected alternative actions, or planner-boundary actions/data that would be useful but are unavailable. If everything is clear, set debug to an empty string.",
+                "Debug mode is active. The optional debug field is not for explaining the selected action; put that in rationale. Use debug only to improve future planner sessions: unclear field meanings, missing data that would change the decision, suspected prompt/schema problems, or unavailable/custom recipe ideas that would be useful for this design state. If none, set debug to an empty string.",
                 "",
                 "Every response object may include:",
                 _json_block(
                     {
-                        "debug": "free-form comments about unclear fields, missing information, or useful future actions"
+                        "debug": "future-session note about unclear fields, missing decision data, prompt/schema problems, or useful unavailable recipes/actions"
                     }
                 ),
                 "The debug field belongs in LLM trace artifacts only and must not become action params.",
@@ -468,16 +513,16 @@ _OPTION_DESCRIPTIONS = {
 }
 
 _DIRECTIVE_DESCRIPTIONS = {
-    "Default": "default directive behavior",
-    "Explore": "broader optimization exploration",
-    "AggressiveExplore": "stronger broader exploration",
-    "ExploreWithHoldFix": "exploration plus hold repair",
-    "ExploreWithAggressiveHoldFix": "exploration plus stronger hold repair",
-    "AddRetime": "includes retiming-oriented optimization",
-    "AlternateFlowWithRetiming": "alternate retiming flow",
-    "AlternateReplication": "alternate replication strategy",
-    "AggressiveFanoutOpt": "stronger fanout optimization",
-    "RuntimeOptimized": "faster lower-effort directive",
+    "Default": "default phys_opt_design strategy",
+    "Explore": "broad multi-pass optimization, including replication for very high fanout nets",
+    "AggressiveExplore": "Explore-like broad optimization with different algorithms and more aggressive goals",
+    "ExploreWithHoldFix": "broad exploration plus hold violation fixing",
+    "ExploreWithAggressiveHoldFix": "broad exploration plus stronger hold violation fixing",
+    "AddRetime": "default phys_opt_design flow plus retiming",
+    "AlternateFlowWithRetiming": "more aggressive replication plus DSP/BRAM optimization and retiming",
+    "AlternateReplication": "different critical-cell replication strategy",
+    "AggressiveFanoutOpt": "fanout-focused optimization with more aggressive goals",
+    "RuntimeOptimized": "reduced fastest optimization set; use for runtime control, not as a stronger QoR retry",
 }
 
 _DROP_PROMPT_PAYLOAD_KEYS = {

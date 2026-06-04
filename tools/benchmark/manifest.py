@@ -80,6 +80,8 @@ class RunSettings:
     llm_codex_cli_executable: str | None = None
     llm_codex_reasoning_effort: str | None = None
     llm_max_feature_request_rounds_per_iteration: int | None = None
+    llm_print_conversation: bool | None = None
+    llm_print_previous_attempts: bool | None = None
 
 
 @dataclass(frozen=True)
@@ -203,6 +205,14 @@ def run_settings_from_inputs(
             llm_options.get("max_feature_request_rounds_per_iteration"),
             default=getattr(args, "llm_max_feature_request_rounds", None),
             field_name="llm.max_feature_request_rounds_per_iteration",
+        ),
+        llm_print_conversation=manifest_optional_bool(
+            llm_options.get("print_conversation"),
+            cli_value=getattr(args, "llm_print_conversation", False),
+        ),
+        llm_print_previous_attempts=manifest_optional_bool(
+            llm_options.get("print_previous_attempts"),
+            cli_value=getattr(args, "llm_print_previous_attempts", False),
         ),
     )
 

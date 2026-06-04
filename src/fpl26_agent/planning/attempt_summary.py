@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+from urllib.parse import unquote
 from collections.abc import Mapping, Sequence
 from enum import Enum
 from pathlib import Path
@@ -61,6 +62,14 @@ def build_prompt_attempt_summary(
     rejection_reason = _string_or_none(candidate.get("rejection_reason"))
     if rejection_reason:
         record["rejection_reason"] = rejection_reason
+        failure_detail = _tool_failure_detail(scope_data)
+        if failure_detail is not None:
+            record["tool_failure_detail"] = failure_detail
+        failure_note = _tool_failure_note(failure_detail)
+        if failure_note is not None:
+            record["tool_failure_note"] = failure_note
+    if candidate.get("outcome") == "ACCEPTED_NEUTRAL":
+        record["neutral_result_note"] = _ACCEPTED_NEUTRAL_RESULT_NOTE
     return _json_dict_without_forbidden(record)
 
 
@@ -149,6 +158,26 @@ def _clean_params(value: Any) -> dict[str, Any]:
     }
 
 
+def _tool_failure_detail(scope_data: Mapping[str, Any]) -> str | None:
+    detail = _string_or_none(scope_data.get("failure_detail"))
+    if detail is None:
+        return None
+    return _compact_text(unquote(detail), max_length=900)
+
+
+def _tool_failure_note(failure_detail: str | None) -> str | None:
+    if failure_detail is None:
+        return None
+    lowered = failure_detail.lower()
+    if "temporary clock constraint" in lowered:
+        return (
+            "Temporary WNS targeting failed in the clock-constraint algorithm. "
+            "Do not use temporary_setup_wns_target_ns again for this design "
+            "session; choose an action without a temporary clock target."
+        )
+    return None
+
+
 def _json_dict_without_forbidden(value: Mapping[str, Any]) -> dict[str, Any]:
     ready = _json_ready_without_forbidden(value)
     if not isinstance(ready, Mapping):
@@ -226,6 +255,13 @@ def _string_or_none(value: Any) -> str | None:
     return value.strip()
 
 
+def _compact_text(value: str, *, max_length: int) -> str:
+    compact = " ".join(value.split())
+    if len(compact) <= max_length:
+        return compact
+    return compact[: max_length - 3].rstrip() + "..."
+
+
 _FORBIDDEN_PROMPT_HISTORY_FIELDS = {
     "candidate_id",
     "outcome",
@@ -233,3 +269,9 @@ _FORBIDDEN_PROMPT_HISTORY_FIELDS = {
     "target_source",
     "temporary_setup_wns_target_source",
 }
+
+_ACCEPTED_NEUTRAL_RESULT_NOTE = (
+    "Fmax was effectively unchanged. The action may have made no useful design "
+    "change, or it may have improved non-worst paths without changing the "
+    "absolute worst contest-clock path."
+)

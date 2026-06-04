@@ -207,6 +207,17 @@
                     "items": { "type": "number" }
                   },
                   "clock_source": { "type": "string", "minLength": 1 },
+                  "clock_kind": {
+                    "type": "string",
+                    "enum": ["primary", "generated"]
+                  },
+                  "clock_target": { "type": "string", "minLength": 1 },
+                  "generated_master_clock": { "type": "string", "minLength": 1 },
+                  "generated_restore_method": {
+                    "type": "string",
+                    "enum": ["multiply_by", "divide_by", "edges"]
+                  },
+                  "generated_restore_value": { "type": "string", "minLength": 1 },
                   "generated_clock_rejected": { "const": false }
                 }
               },
@@ -459,6 +470,17 @@
                     "items": { "type": "number" }
                   },
                   "clock_source": { "type": "string", "minLength": 1 },
+                  "clock_kind": {
+                    "type": "string",
+                    "enum": ["primary", "generated"]
+                  },
+                  "clock_target": { "type": "string", "minLength": 1 },
+                  "generated_master_clock": { "type": "string", "minLength": 1 },
+                  "generated_restore_method": {
+                    "type": "string",
+                    "enum": ["multiply_by", "divide_by", "edges"]
+                  },
+                  "generated_restore_value": { "type": "string", "minLength": 1 },
                   "generated_clock_rejected": { "const": false }
                 }
               },
