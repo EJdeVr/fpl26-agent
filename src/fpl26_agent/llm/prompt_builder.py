@@ -190,6 +190,12 @@ def _previous_attempts_text(attempts: Sequence[Mapping[str, Any]]) -> str:
             "",
             "If an action is rejected, the design state is rolled back to the previous best accepted checkpoint before the next decision.",
             "",
+            "Previous attempts may include compact physical summaries. For scoped actions, target_group_results describes the selected target regions before the action and their post-action timing. For global or directive actions, critical_region_summary may show the worst physical region before the action and the worst physical region after the action.",
+            "",
+            "Use endpoint_midpoint_xy and cell_bbox_tiles to judge whether a similar physical region is recurring across attempts. PG_AUTO_* IDs are current-iteration action IDs and should not be treated as stable identities across iterations.",
+            "",
+            "Use these summaries as factual change evidence only. They do not prove root cause. If a broad or scoped action left the same physical region and WNS essentially unchanged, be cautious about repeating overlapping mechanisms unless the current action changes scope, temporary WNS pressure, or mechanism in a way the previous action did not actually cover.",
+            "",
             _json_block({"previous_attempts": _previous_attempts(attempts)}),
         )
     )
@@ -235,11 +241,19 @@ def _legal_actions_text() -> str:
             "",
             "Do not treat actions as independent menu items. A broad directive that returns accepted-neutral or negligible Fmax gain is evidence that simpler or narrower overlapping actions may also be weak unless something material changes.",
             "",
-            "After a global AggressiveExplore action gives little or no Fmax gain, avoid retrying Explore, Default, RuntimeOptimized, plain phys_opt_design, or narrow routing/placement/critical-cell cleanup on the same evidence. Prefer a materially different mechanism, a clearly different scope, a different temporary WNS strategy, or stop if the remaining choices are only weaker variants.",
+            "Materially different is necessary but not sufficient. Do not choose an action merely because it has a different directive name, option list, or scope. Choose another action only when current evidence identifies a specific remaining mechanism, scope, or timing-pressure change that prior neutral attempts did not already test. If the rationale is mostly \"this is different from before,\" choose stop.",
             "",
-            "After Explore gives little or no Fmax gain, avoid Default or RuntimeOptimized as QoR attempts on the same evidence. RuntimeOptimized is mainly for reducing runtime risk, not for beating a failed aggressive/broad QoR attempt.",
+            "Accepted-neutral broad/global actions are strong negative evidence. When global directives or global option bundles are no longer moving Fmax, only continue with another action if current evidence identifies a specific remaining mechanism, scope, or temporary-WNS pressure that prior neutral attempts did not already cover. Low runtime or a different action name is not enough. If the remaining choices are weaker, narrower, or only syntactically different variants of already-neutral attempts, choose stop.",
             "",
-            "Stopping is valid. If recent attempts include a broad/aggressive action and follow-up actions with little or no Fmax gain, and the remaining legal actions are mostly weaker or overlapping variants, choose stop instead of waiting for the runtime no-promotion limit. Continue only when the next action is materially different in mechanism, scope, or temporary WNS pressure.",
+            "Reason about whether prior actions actually covered the current critical paths. Do not treat action names alone as proof that a mechanism was tried. For each relevant previous action, compare its scope, temporary target, and result to the current critical paths.",
+            "",
+            "For a previous global or directive action with contest WNS W and temporary target T, paths with contest-clock slack S were likely active only when S < W - T. If the current most critical paths satisfy that condition for the prior action, then those paths were likely already exposed to that action's mechanism. A neutral result is then strong evidence against repeating the same or weaker mechanism.",
+            "",
+            "If the current most critical paths were outside the prior action's active slack band, or were not part of a prior scoped group action, then a previously tried mechanism may still be useful because the current limiter was not actually tested by it.",
+            "",
+            "Before retrying a mechanism family such as fanout, replication, retiming, routing, placement, restructuring, or critical-cell optimization, decide whether that mechanism has already been tested on the current critical paths. If it was tested and produced accepted-neutral or negligible Fmax gain, prefer stop or a genuinely different mechanism. If it was not tested because the current critical paths were out of scope or outside the active slack band, retrying that mechanism can be reasonable.",
+            "",
+            "Stopping is valid. If the remaining legal actions are mostly weaker or overlapping variants of prior neutral attempts, choose stop instead of waiting for the runtime no-promotion limit.",
             "",
             "choose_physopt runs phys_opt_design with zero or more option switches. Target may be global, most_critical_group, or explicit available groups. If target is global, Vivado operates on current negative-slack paths globally. If options is empty, this is plain phys_opt_design.",
             "",
@@ -351,7 +365,7 @@ def _response_schema_text(debug: bool) -> str:
             }
         ),
         "",
-        "In the rationale, briefly name the evidence and tradeoff behind the choice, such as worst group focus, overlap batching, runtime risk, previous QoR, or temporary target aggressiveness.",
+        "In the rationale, briefly name the evidence and tradeoff behind the choice, such as worst group focus, overlap batching, runtime risk, previous QoR, or temporary target aggressiveness. When choosing an action after neutral attempts, explain why the current critical paths were or were not covered by relevant previous actions. Use prior scope and temporary WNS target, not only directive/action names.",
     ]
     if debug:
         parts.extend(

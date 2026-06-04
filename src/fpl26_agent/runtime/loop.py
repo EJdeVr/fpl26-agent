@@ -19,7 +19,10 @@ from fpl26_agent.features.vivado_timing import SeedPoolQueryStrategyState
 from fpl26_agent.features.views.planning_view import FeatureViewRequest
 from fpl26_agent.history.candidate_store import CandidateStore
 from fpl26_agent.history.regression_log import RegressionLog
-from fpl26_agent.planning.attempt_summary import build_prompt_attempt_summary
+from fpl26_agent.planning.attempt_summary import (
+    attach_post_action_feature_summary,
+    build_prompt_attempt_summary,
+)
 from fpl26_agent.planning import NullPlanner, PlannerDecision, PlanningRequest
 from fpl26_agent.runtime.context import RunContext
 from fpl26_agent.runtime.measurement import CurrentMeasurement, measure_current_best
@@ -347,10 +350,16 @@ def run_optimizer_loop(
                         )
                     )
                 controller_loop_runtime_sec = time.perf_counter() - controller_loop_started
-                if executed_attempt.prompt_attempt_record is not None:
+                prompt_attempt_record = executed_attempt.prompt_attempt_record
+                if prompt_attempt_record is not None and accepted_checkpoint:
+                    prompt_attempt_record = attach_post_action_feature_summary(
+                        prompt_attempt_record,
+                        post_action_feature_snapshot=current_measurement.feature_snapshot,
+                    )
+                if prompt_attempt_record is not None:
                     prompt_attempt_records.append(
                         _with_controller_loop_runtime(
-                            executed_attempt.prompt_attempt_record,
+                            prompt_attempt_record,
                             controller_loop_runtime_sec,
                         )
                     )
@@ -534,6 +543,7 @@ def _execute_action_attempt(
                 recipe_runtime_sec=recipe_runtime_sec,
                 planner_records=planner_records,
                 iteration=iteration,
+                pre_action_feature_snapshot=current_measurement.feature_snapshot,
             ),
         )
 
@@ -582,6 +592,7 @@ def _execute_action_attempt(
             recipe_runtime_sec=recipe_runtime_sec,
             planner_records=planner_records,
             iteration=iteration,
+            pre_action_feature_snapshot=current_measurement.feature_snapshot,
         ),
     )
 
@@ -889,6 +900,7 @@ def _prompt_attempt_record(
     recipe_runtime_sec: float | None,
     planner_records: list[Mapping[str, Any]],
     iteration: int,
+    pre_action_feature_snapshot: Any | None,
 ) -> Mapping[str, Any] | None:
     try:
         provenance_payload = (
@@ -903,6 +915,7 @@ def _prompt_attempt_record(
             provenance=provenance_payload,
             rationale=rationale,
             recipe_runtime_sec=recipe_runtime_sec,
+            pre_action_feature_snapshot=pre_action_feature_snapshot,
         )
     except Exception as exc:
         planner_records.append(

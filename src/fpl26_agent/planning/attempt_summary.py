@@ -15,6 +15,8 @@ def build_prompt_attempt_summary(
     rationale: str | None = None,
     recipe_runtime_sec: float | None = None,
     controller_loop_runtime_sec: float | None = None,
+    pre_action_feature_snapshot: Mapping[str, Any] | Any | None = None,
+    post_action_feature_snapshot: Mapping[str, Any] | Any | None = None,
 ) -> dict[str, Any]:
     if not isinstance(candidate, Mapping):
         raise ValueError("candidate must be a mapping")
@@ -46,9 +48,16 @@ def build_prompt_attempt_summary(
         candidate.get("contest_after"),
         _global_timing(scope_data, "after"),
     )
-    local_results = _local_results(scope_data)
-    if local_results:
-        record["local_results"] = local_results
+    target_group_results = _target_group_results(scope_data)
+    if target_group_results:
+        record["target_group_results"] = target_group_results
+    elif _is_physopt_action(candidate):
+        critical_region_summary = _critical_region_summary(
+            pre_action_feature_snapshot=pre_action_feature_snapshot,
+            post_action_feature_snapshot=post_action_feature_snapshot,
+        )
+        if critical_region_summary:
+            record["critical_region_summary"] = critical_region_summary
     _put(record, "delta_fmax_mhz", _number_or_none(candidate.get("delta_fmax_mhz")))
     clean_rationale = _string_or_none(rationale)
     if clean_rationale is None:
@@ -62,6 +71,7 @@ def build_prompt_attempt_summary(
     rejection_reason = _string_or_none(candidate.get("rejection_reason"))
     if rejection_reason:
         record["rejection_reason"] = rejection_reason
+        record["post_action_note"] = "candidate rejected; design state rolled back"
         failure_detail = _tool_failure_detail(scope_data)
         if failure_detail is not None:
             record["tool_failure_detail"] = failure_detail
@@ -71,6 +81,27 @@ def build_prompt_attempt_summary(
     if candidate.get("outcome") == "ACCEPTED_NEUTRAL":
         record["neutral_result_note"] = _ACCEPTED_NEUTRAL_RESULT_NOTE
     return _json_dict_without_forbidden(record)
+
+
+def attach_post_action_feature_summary(
+    record: Mapping[str, Any],
+    *,
+    post_action_feature_snapshot: Mapping[str, Any] | Any | None,
+) -> dict[str, Any]:
+    updated = _json_dict_without_forbidden(record)
+    summary = updated.get("critical_region_summary")
+    if not isinstance(summary, Mapping):
+        return updated
+    if "post_action_worst_fingerprint" in summary:
+        return updated
+    post_fingerprint = _worst_group_fingerprint(post_action_feature_snapshot)
+    if not post_fingerprint:
+        return updated
+    updated["critical_region_summary"] = {
+        **dict(summary),
+        "post_action_worst_fingerprint": post_fingerprint,
+    }
+    return updated
 
 
 def summarize_previous_attempts(
@@ -94,6 +125,125 @@ def _scope_data(provenance: Mapping[str, Any] | None) -> Mapping[str, Any]:
         return {}
     scope_data = provenance.get("scope_data")
     return scope_data if isinstance(scope_data, Mapping) else {}
+
+
+def _is_physopt_action(candidate: Mapping[str, Any]) -> bool:
+    action_id = candidate.get("action_id")
+    return action_id in {"physopt.design", "physopt.directive"}
+
+
+def _critical_region_summary(
+    *,
+    pre_action_feature_snapshot: Mapping[str, Any] | Any | None,
+    post_action_feature_snapshot: Mapping[str, Any] | Any | None,
+) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    pre_fingerprint = _worst_group_fingerprint(pre_action_feature_snapshot)
+    if pre_fingerprint:
+        result["pre_action_worst_fingerprint"] = pre_fingerprint
+    post_fingerprint = _worst_group_fingerprint(post_action_feature_snapshot)
+    if post_fingerprint:
+        result["post_action_worst_fingerprint"] = post_fingerprint
+    return result
+
+
+def _worst_group_fingerprint(
+    feature_snapshot: Mapping[str, Any] | Any | None,
+) -> dict[str, Any]:
+    payload = _mapping_payload(feature_snapshot)
+    candidate_snapshot = payload.get("candidate_path_group_snapshot")
+    if isinstance(candidate_snapshot, Mapping):
+        payload = candidate_snapshot
+    groups = payload.get("candidate_path_groups")
+    if not isinstance(groups, Sequence) or isinstance(groups, (str, bytes, bytearray)):
+        return {}
+    first_group = next((item for item in groups if isinstance(item, Mapping)), None)
+    if first_group is None:
+        return {}
+    return _group_fingerprint(first_group)
+
+
+def _mapping_payload(value: Mapping[str, Any] | Any | None) -> Mapping[str, Any]:
+    if value is None:
+        return {}
+    if hasattr(value, "to_dict"):
+        payload = value.to_dict()
+        return payload if isinstance(payload, Mapping) else {}
+    return value if isinstance(value, Mapping) else {}
+
+
+def _group_fingerprint(group: Mapping[str, Any]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    worst_slack = _group_worst_slack(group)
+    if worst_slack is not None:
+        result["worst_slack_ns"] = worst_slack
+    geometry = group.get("geometry")
+    if isinstance(geometry, Mapping):
+        endpoint_midpoint = geometry.get("endpoint_midpoint_xy")
+        if _is_sequence(endpoint_midpoint):
+            result["endpoint_midpoint_xy"] = _json_ready(list(endpoint_midpoint))
+        cell_bbox = geometry.get("cell_bbox_tiles")
+        if isinstance(cell_bbox, Mapping):
+            result["cell_bbox_tiles"] = _json_ready_without_forbidden(cell_bbox)
+    route_tile_count = _max_route_branch_number(group, "route_tile_count")
+    if route_tile_count is not None:
+        result["route_tile_count_max"] = route_tile_count
+    detour_ratio = _max_route_branch_number(group, "detour_ratio")
+    if detour_ratio is not None:
+        result["detour_ratio_max"] = detour_ratio
+    return result
+
+
+def _group_worst_slack(group: Mapping[str, Any]) -> float | None:
+    for value in (
+        group.get("candidate_group_wns_ns"),
+        (
+            group.get("group_timing", {}).get("worst_slack_ns")
+            if isinstance(group.get("group_timing"), Mapping)
+            else None
+        ),
+        (
+            group.get("timing", {}).get("worst_slack_ns")
+            if isinstance(group.get("timing"), Mapping)
+            else None
+        ),
+    ):
+        number = _number_or_none(value)
+        if number is not None:
+            return number
+    covered_paths = group.get("covered_seed_paths")
+    if not _is_sequence(covered_paths):
+        return None
+    slacks = [
+        _number_or_none(path.get("slack_ns"))
+        for path in covered_paths
+        if isinstance(path, Mapping)
+    ]
+    finite_slacks = [value for value in slacks if value is not None]
+    return min(finite_slacks) if finite_slacks else None
+
+
+def _max_route_branch_number(
+    group: Mapping[str, Any],
+    field_name: str,
+) -> float | None:
+    branches = group.get("route_branches")
+    if not _is_sequence(branches):
+        return None
+    values = [
+        _number_or_none(branch.get(field_name))
+        for branch in branches
+        if isinstance(branch, Mapping)
+    ]
+    finite_values = [value for value in values if value is not None]
+    return max(finite_values) if finite_values else None
+
+
+def _is_sequence(value: Any) -> bool:
+    return isinstance(value, Sequence) and not isinstance(
+        value,
+        (str, bytes, bytearray),
+    )
 
 
 def _global_timing(scope_data: Mapping[str, Any], label: str) -> Mapping[str, Any]:
@@ -120,32 +270,69 @@ def _global_metrics(metrics: Any, timing: Mapping[str, Any]) -> dict[str, Any]:
 
 
 def _local_results(scope_data: Mapping[str, Any]) -> list[dict[str, Any]]:
+    return _target_group_results(scope_data)
+
+
+def _target_group_results(scope_data: Mapping[str, Any]) -> list[dict[str, Any]]:
     local_timing = scope_data.get("local_timing")
     if not isinstance(local_timing, Sequence) or isinstance(
         local_timing,
         (str, bytes, bytearray),
     ):
         return []
+    target_ids = _string_list(scope_data.get("target_candidate_group_ids"))
+    fingerprints = _selected_group_fingerprints(scope_data)
     result: list[dict[str, Any]] = []
-    for item in local_timing:
+    for item_index, item in enumerate(local_timing):
         if not isinstance(item, Mapping):
             continue
         group_id = _string_or_none(item.get("candidate_group_id"))
         if group_id is None:
             continue
-        local_result: dict[str, Any] = {"candidate_group_id": group_id}
-        _put(
-            local_result,
-            "worst_slack_before_ns",
-            _number_or_none(item.get("worst_slack_before_ns")),
-        )
-        _put(
-            local_result,
-            "worst_slack_after_ns",
-            _number_or_none(item.get("worst_slack_after_ns")),
-        )
-        result.append(local_result)
+        if "worst_slack_before_ns" not in item and "worst_slack_after_ns" not in item:
+            continue
+        target_index = target_ids.index(group_id) if group_id in target_ids else item_index
+        target_result: dict[str, Any] = {"target_label": f"target_{target_index}"}
+        pre_action_fingerprint = dict(fingerprints.get(group_id, {}))
+        worst_slack_before = _number_or_none(item.get("worst_slack_before_ns"))
+        if worst_slack_before is not None:
+            pre_action_fingerprint.setdefault("worst_slack_ns", worst_slack_before)
+        if pre_action_fingerprint:
+            target_result["pre_action_fingerprint"] = pre_action_fingerprint
+        worst_slack_after = _number_or_none(item.get("worst_slack_after_ns"))
+        if worst_slack_after is not None:
+            target_result["post_action_timing"] = {
+                "worst_slack_ns": worst_slack_after,
+            }
+        result.append(target_result)
     return result
+
+
+def _selected_group_fingerprints(
+    scope_data: Mapping[str, Any],
+) -> dict[str, Mapping[str, Any]]:
+    values = scope_data.get("selected_group_fingerprints")
+    if not isinstance(values, Sequence) or isinstance(values, (str, bytes, bytearray)):
+        return {}
+    result: dict[str, Mapping[str, Any]] = {}
+    for item in values:
+        if not isinstance(item, Mapping):
+            continue
+        group_id = _string_or_none(item.get("candidate_group_id"))
+        fingerprint = item.get("pre_action_fingerprint")
+        if group_id is not None and isinstance(fingerprint, Mapping):
+            result[group_id] = _json_dict_without_forbidden(fingerprint)
+    return result
+
+
+def _string_list(value: Any) -> list[str]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        return []
+    return [
+        item.strip()
+        for item in value
+        if isinstance(item, str) and item.strip()
+    ]
 
 
 def _clean_params(value: Any) -> dict[str, Any]:

@@ -382,6 +382,24 @@
                 "type": "array",
                 "items": { "type": ["object", "null"] }
               },
+              "selected_group_fingerprints": {
+                "type": "array",
+                "items": {
+                  "type": "object",
+                  "additionalProperties": false,
+                  "required": ["candidate_group_id", "pre_action_fingerprint"],
+                  "properties": {
+                    "candidate_group_id": {
+                      "type": "string",
+                      "pattern": "^(pg_[0-9a-f]{10}([0-9a-f]{2})?|PG_AUTO_[0-9]+)$"
+                    },
+                    "pre_action_fingerprint": {
+                      "type": "object",
+                      "additionalProperties": true
+                    }
+                  }
+                }
+              },
               "group_path_commands": {
                 "type": "array",
                 "items": { "type": "string", "minLength": 1 }

@@ -64,16 +64,6 @@ python tools/benchmark/run_recipe_portfolio_benchmark.py --runtime loop --planne
 
 Real benchmark runs should be launched outside restrictive sandboxes so Vivado and Java can start. By default the benchmark deletes bulky output and scratch DCP bundles after recording checkpoint identities and evidence. Use `--save-output-dcp` and `--save-scratch-dcps` only when forensic DCP retention is needed.
 
-## Tests
-
-```powershell
-python -m compileall -q src\fpl26_agent tools\benchmark
-python -m pytest tests\unit tests\golden -q
-python -m pytest tests\integration -q
-```
-
-Real-tool tests and benchmark smokes require local Vivado, Java/RapidWright, and public benchmark DCPs. They should report environment blockers honestly rather than being hidden behind broad skips.
-
 ## Current Docs
 
 - `docs/architecture.md`
@@ -81,6 +71,5 @@ Real-tool tests and benchmark smokes require local Vivado, Java/RapidWright, and
 - `docs/action_registry.md`
 - `docs/planning.md`
 - `docs/benchmarking.md`
-- `docs/testing.md`
 - `docs/artifacts.md`
 - `docs/codex/README.md`

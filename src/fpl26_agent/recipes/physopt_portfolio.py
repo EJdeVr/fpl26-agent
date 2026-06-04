@@ -156,6 +156,15 @@ class PhysoptNormalizedParams:
         emit_through_summaries = [
             _json_ready_mapping(group.emit_through) for group in selected_groups
         ]
+        selected_group_fingerprints = [
+            {
+                "candidate_group_id": group.candidate_group_id,
+                "pre_action_fingerprint": _json_ready_mapping(
+                    group.pre_action_fingerprint
+                ),
+            }
+            for group in selected_groups
+        ]
         return {
             "preset_ref": preset_ref,
             "physopt_option_names": list(self.physopt_option_names),
@@ -172,6 +181,7 @@ class PhysoptNormalizedParams:
             "covered_seed_counts": covered_seed_counts,
             "group_widths": group_widths,
             "emit_through_summaries": emit_through_summaries,
+            "selected_group_fingerprints": selected_group_fingerprints,
             "group_path_commands": group_path_commands,
             "cleanup_group_path_commands": cleanup_commands,
             "reports": {} if physopt_run is None else dict(physopt_run.reports),
@@ -210,6 +220,7 @@ class SelectedCandidatePathGroup:
     emit_through: Mapping[str, Any] | None
     group_path_command: str
     cleanup_group_path_command: str
+    pre_action_fingerprint: Mapping[str, Any]
 
     def validation_summary(self) -> dict[str, Any]:
         return {
@@ -220,6 +231,7 @@ class SelectedCandidatePathGroup:
             "covered_seed_count": self.covered_seed_count,
             "group_width": self.group_width,
             "emit_through": _json_ready_mapping(self.emit_through),
+            "pre_action_fingerprint": _json_ready_mapping(self.pre_action_fingerprint),
         }
 
 
@@ -488,7 +500,85 @@ def _resolve_generated_predicate_group(
         emit_through=emit_through,
         group_path_command=create_command,
         cleanup_group_path_command=cleanup_command,
+        pre_action_fingerprint=_pre_action_group_fingerprint(group),
     )
+
+
+def _pre_action_group_fingerprint(group: Mapping[str, Any]) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    worst_slack = _optional_group_worst_slack(group)
+    if worst_slack is not None:
+        result["worst_slack_ns"] = worst_slack
+    geometry = group.get("geometry")
+    if isinstance(geometry, Mapping):
+        endpoint_midpoint = geometry.get("endpoint_midpoint_xy")
+        if isinstance(endpoint_midpoint, Sequence) and not isinstance(
+            endpoint_midpoint,
+            (str, bytes, bytearray),
+        ):
+            result["endpoint_midpoint_xy"] = _json_ready(list(endpoint_midpoint))
+        cell_bbox = geometry.get("cell_bbox_tiles")
+        if isinstance(cell_bbox, Mapping):
+            result["cell_bbox_tiles"] = _json_ready_mapping(cell_bbox)
+    route_tile_count = _max_route_branch_number(group, "route_tile_count")
+    if route_tile_count is not None:
+        result["route_tile_count_max"] = route_tile_count
+    detour_ratio = _max_route_branch_number(group, "detour_ratio")
+    if detour_ratio is not None:
+        result["detour_ratio_max"] = detour_ratio
+    return result
+
+
+def _optional_group_worst_slack(group: Mapping[str, Any]) -> float | int | None:
+    for value in (
+        group.get("candidate_group_wns_ns"),
+        (
+            group.get("group_timing", {}).get("worst_slack_ns")
+            if isinstance(group.get("group_timing"), Mapping)
+            else None
+        ),
+        (
+            group.get("timing", {}).get("worst_slack_ns")
+            if isinstance(group.get("timing"), Mapping)
+            else None
+        ),
+    ):
+        if isinstance(value, (int, float)) and not isinstance(value, bool):
+            return value
+    covered_paths = group.get("covered_seed_paths")
+    if not isinstance(covered_paths, Sequence) or isinstance(
+        covered_paths,
+        (str, bytes, bytearray),
+    ):
+        return None
+    slacks = [
+        path.get("slack_ns")
+        for path in covered_paths
+        if isinstance(path, Mapping)
+        and isinstance(path.get("slack_ns"), (int, float))
+        and not isinstance(path.get("slack_ns"), bool)
+    ]
+    return min(slacks) if slacks else None
+
+
+def _max_route_branch_number(
+    group: Mapping[str, Any],
+    field_name: str,
+) -> float | int | None:
+    branches = group.get("route_branches")
+    if not isinstance(branches, Sequence) or isinstance(
+        branches,
+        (str, bytes, bytearray),
+    ):
+        return None
+    values = [
+        branch.get(field_name)
+        for branch in branches
+        if isinstance(branch, Mapping)
+        and isinstance(branch.get(field_name), (int, float))
+        and not isinstance(branch.get(field_name), bool)
+    ]
+    return max(values) if values else None
 
 
 def physopt_scope_digest(

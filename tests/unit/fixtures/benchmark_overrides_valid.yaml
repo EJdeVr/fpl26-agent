@@ -1,7 +1,0 @@
-schema_version: 1
-benchmarks:
-  fixture_bench:
-    feature_extraction:
-      high_fanout_min: 77
-    policy:
-      fanout_cluster_score_min: 0.8

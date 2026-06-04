@@ -163,6 +163,7 @@ def _group_index(
 
 
 def _project_candidate_group_context(group: Mapping[str, Any]) -> dict[str, Any]:
+    physical_context = _project_candidate_group_physical_context(group)
     wns = group.get("candidate_group_wns_ns")
     path_count = group.get("candidate_group_path_count")
     if wns is not None or path_count is not None:
@@ -175,6 +176,7 @@ def _project_candidate_group_context(group: Mapping[str, Any]) -> dict[str, Any]
                 path_count,
                 "candidate_group_path_count",
             ),
+            **physical_context,
         }
 
     group_timing = group.get("group_timing")
@@ -188,6 +190,7 @@ def _project_candidate_group_context(group: Mapping[str, Any]) -> dict[str, Any]
                 group_timing.get("path_count"),
                 "group_timing.path_count",
             ),
+            **physical_context,
         }
 
     covered_paths = sequence(group.get("covered_seed_paths"), "covered_seed_paths")
@@ -201,6 +204,62 @@ def _project_candidate_group_context(group: Mapping[str, Any]) -> dict[str, Any]
     return {
         "candidate_group_wns_ns": min(slacks),
         "candidate_group_path_count": len(slacks),
+        **physical_context,
+    }
+
+
+def _project_candidate_group_physical_context(group: Mapping[str, Any]) -> dict[str, Any]:
+    projected_endpoint = group.get("candidate_group_endpoint_midpoint_xy")
+    projected_bbox = group.get("candidate_group_cell_bbox_tiles")
+    if projected_endpoint is not None or projected_bbox is not None:
+        result: dict[str, Any] = {}
+        if projected_endpoint is not None:
+            result["candidate_group_endpoint_midpoint_xy"] = copy_json_like(
+                projected_endpoint
+            )
+        if projected_bbox is not None:
+            result["candidate_group_cell_bbox_tiles"] = copy_json_like(projected_bbox)
+        return result
+
+    geometry = group.get("geometry")
+    if not isinstance(geometry, Mapping):
+        return {}
+    result: dict[str, Any] = {}
+    if "endpoint_midpoint_xy" in geometry:
+        result["candidate_group_endpoint_midpoint_xy"] = _xy_pair(
+            geometry.get("endpoint_midpoint_xy"),
+            "geometry.endpoint_midpoint_xy",
+        )
+    cell_bbox = geometry.get("cell_bbox_tiles")
+    if isinstance(cell_bbox, Mapping):
+        result["candidate_group_cell_bbox_tiles"] = _cell_bbox_tiles(
+            cell_bbox,
+            field_name="geometry.cell_bbox_tiles",
+        )
+    return result
+
+
+def _xy_pair(value: Any, field_name: str) -> list[float | int]:
+    if (
+        not isinstance(value, Sequence)
+        or isinstance(value, (str, bytes, bytearray))
+        or len(value) != 2
+    ):
+        raise FeatureViewProjectionError(f"{field_name} must be an xy pair")
+    return [
+        _finite_number(value[0], f"{field_name}[0]"),
+        _finite_number(value[1], f"{field_name}[1]"),
+    ]
+
+
+def _cell_bbox_tiles(
+    value: Mapping[str, Any],
+    *,
+    field_name: str,
+) -> dict[str, float | int]:
+    return {
+        key: _finite_number(value.get(key), f"{field_name}.{key}")
+        for key in ("xmin", "ymin", "xmax", "ymax")
     }
 
 
