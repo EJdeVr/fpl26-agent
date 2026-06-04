@@ -935,7 +935,11 @@ def _with_controller_loop_runtime(
     controller_loop_runtime_sec: float,
 ) -> Mapping[str, Any]:
     updated = dict(record)
-    updated["controller_loop_runtime_sec"] = max(0.0, float(controller_loop_runtime_sec))
+    updated.pop("controller_loop_runtime_sec", None)
+    updated["full_controller_loop_runtime_sec"] = max(
+        0.0,
+        float(controller_loop_runtime_sec),
+    )
     return updated
 
 

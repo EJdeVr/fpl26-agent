@@ -27,7 +27,8 @@ def build_prompt_attempt_summary(
     record: dict[str, Any] = {}
     _put(record, "iteration", _int_or_none(candidate.get("iteration")))
     _put(record, "action_id", _string_or_none(candidate.get("action_id")))
-    _put(record, "params", _clean_params(candidate.get("action_params")))
+    _put(record, "outcome", _string_or_none(candidate.get("outcome")))
+    _put(record, "delta_fmax_mhz", _number_or_none(candidate.get("delta_fmax_mhz")))
     _put(
         record,
         "recipe_runtime_sec",
@@ -36,10 +37,16 @@ def build_prompt_attempt_summary(
     )
     _put(
         record,
-        "controller_loop_runtime_sec",
+        "full_controller_loop_runtime_sec",
         _number_or_none(controller_loop_runtime_sec),
         include_none=True,
     )
+    temporary_target = _number_or_none(
+        scope_data.get("temporary_setup_wns_target_effective_ns")
+    )
+    if temporary_target is not None:
+        record["temporary_setup_wns_target_effective_ns"] = temporary_target
+    _put(record, "params", _clean_params(candidate.get("action_params")))
     record["global_before"] = _global_metrics(
         candidate.get("contest_before"),
         _global_timing(scope_data, "before"),
@@ -48,26 +55,10 @@ def build_prompt_attempt_summary(
         candidate.get("contest_after"),
         _global_timing(scope_data, "after"),
     )
-    target_group_results = _target_group_results(scope_data)
-    if target_group_results:
-        record["target_group_results"] = target_group_results
-    elif _is_physopt_action(candidate):
-        critical_region_summary = _critical_region_summary(
-            pre_action_feature_snapshot=pre_action_feature_snapshot,
-            post_action_feature_snapshot=post_action_feature_snapshot,
-        )
-        if critical_region_summary:
-            record["critical_region_summary"] = critical_region_summary
-    _put(record, "delta_fmax_mhz", _number_or_none(candidate.get("delta_fmax_mhz")))
     clean_rationale = _string_or_none(rationale)
     if clean_rationale is None:
         clean_rationale = _string_or_none(candidate.get("rationale"))
     _put(record, "rationale", clean_rationale)
-    temporary_target = _number_or_none(
-        scope_data.get("temporary_setup_wns_target_effective_ns")
-    )
-    if temporary_target is not None:
-        record["temporary_setup_wns_target_effective_ns"] = temporary_target
     rejection_reason = _string_or_none(candidate.get("rejection_reason"))
     if rejection_reason:
         record["rejection_reason"] = rejection_reason
@@ -80,7 +71,17 @@ def build_prompt_attempt_summary(
             record["tool_failure_note"] = failure_note
     if candidate.get("outcome") == "ACCEPTED_NEUTRAL":
         record["neutral_result_note"] = _ACCEPTED_NEUTRAL_RESULT_NOTE
-    return _json_dict_without_forbidden(record)
+    target_group_results = _target_group_results(scope_data)
+    if target_group_results:
+        record["target_group_results"] = target_group_results
+    elif _is_physopt_action(candidate):
+        critical_region_summary = _critical_region_summary(
+            pre_action_feature_snapshot=pre_action_feature_snapshot,
+            post_action_feature_snapshot=post_action_feature_snapshot,
+        )
+        if critical_region_summary:
+            record["critical_region_summary"] = critical_region_summary
+    return _ordered_attempt_record(_json_dict_without_forbidden(record))
 
 
 def attach_post_action_feature_summary(
@@ -116,8 +117,44 @@ def summarize_previous_attempts(
     for index, attempt in enumerate(attempts):
         if not isinstance(attempt, Mapping):
             raise ValueError(f"attempts[{index}] must be a mapping")
-        result.append(_json_dict_without_forbidden(attempt))
+        result.append(_ordered_attempt_record(_json_dict_without_forbidden(attempt)))
     return tuple(result)
+
+
+def _ordered_attempt_record(record: Mapping[str, Any]) -> dict[str, Any]:
+    normalized = dict(record)
+    old_runtime = normalized.pop("controller_loop_runtime_sec", None)
+    if (
+        "full_controller_loop_runtime_sec" not in normalized
+        and old_runtime is not None
+    ):
+        normalized["full_controller_loop_runtime_sec"] = old_runtime
+    priority = (
+        "iteration",
+        "action_id",
+        "outcome",
+        "delta_fmax_mhz",
+        "recipe_runtime_sec",
+        "full_controller_loop_runtime_sec",
+        "temporary_setup_wns_target_effective_ns",
+        "params",
+        "global_before",
+        "global_after",
+        "rationale",
+        "neutral_result_note",
+        "rejection_reason",
+        "post_action_note",
+        "tool_failure_detail",
+        "tool_failure_note",
+        "target_group_results",
+        "critical_region_summary",
+    )
+    ordered: dict[str, Any] = {}
+    for key in priority:
+        if key in normalized:
+            ordered[key] = normalized.pop(key)
+    ordered.update(normalized)
+    return ordered
 
 
 def _scope_data(provenance: Mapping[str, Any] | None) -> Mapping[str, Any]:
@@ -451,7 +488,6 @@ def _compact_text(value: str, *, max_length: int) -> str:
 
 _FORBIDDEN_PROMPT_HISTORY_FIELDS = {
     "candidate_id",
-    "outcome",
     "path_count",
     "target_source",
     "temporary_setup_wns_target_source",

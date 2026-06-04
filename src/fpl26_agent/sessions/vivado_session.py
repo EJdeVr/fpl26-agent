@@ -1862,7 +1862,7 @@ proc fpl26_candidate_physopt_emit_global_timing {label report_file} {
 
 proc fpl26_candidate_physopt_emit_local_timing {label group_id path_group_name report_file} {
     set path_group [fpl26_candidate_physopt_resolve_path_group $path_group_name]
-    set paths [get_timing_paths -setup -group $path_group -max_paths 20 -nworst 20]
+    set paths [get_timing_paths -setup -group $path_group -max_paths 1 -nworst 1]
     set path_count [llength $paths]
     if {$path_count < 1} {
         error [format "path group '%s' returned no setup paths" $path_group_name]
@@ -1877,7 +1877,7 @@ proc fpl26_candidate_physopt_emit_local_timing {label group_id path_group_name r
             set worst_slack_ns $slack
         }
     }
-    if {[catch {report_timing -setup -group $path_group -max_paths 20 -nworst 20 -file $report_file} report_message]} {
+    if {[catch {report_timing -setup -group $path_group -max_paths 1 -nworst 1 -file $report_file} report_message]} {
         error [format "report_timing file write failed for %s: %s" $path_group_name $report_message]
     }
     fpl26_put_record FPL26_CANDIDATE_PHYSOPT_LOCAL_TIMING [list \

@@ -163,7 +163,21 @@ def _goal_text() -> str:
 
 
 def _time_budget_text(context: LlmPromptContext) -> str:
-    lines = [f"Total time left: {_format_remaining_seconds(context.remaining_seconds)}"]
+    remaining_seconds = _remaining_seconds_value(context.remaining_seconds)
+    remaining_text = "unknown" if remaining_seconds is None else str(remaining_seconds)
+    lines = [f"Total seconds left: {remaining_text}"]
+    runtime_payload = _previous_action_runtime_payload(
+        remaining_seconds=remaining_seconds,
+        attempts=context.previous_attempts,
+    )
+    if runtime_payload["previous_action_runtimes"]:
+        lines.extend(
+            (
+                "",
+                "Previous action runtimes:",
+                _json_block(runtime_payload, sort_keys=False),
+            )
+        )
     if context.is_last_no_promotion_attempt:
         attempts = context.attempts_since_last_promotion
         if attempts is None and context.no_promotion_attempt_limit is not None:
@@ -196,9 +210,52 @@ def _previous_attempts_text(attempts: Sequence[Mapping[str, Any]]) -> str:
             "",
             "Use these summaries as factual change evidence only. They do not prove root cause. If a broad or scoped action left the same physical region and WNS essentially unchanged, be cautious about repeating overlapping mechanisms unless the current action changes scope, temporary WNS pressure, or mechanism in a way the previous action did not actually cover.",
             "",
-            _json_block({"previous_attempts": _previous_attempts(attempts)}),
+            _json_block(
+                {"previous_attempts": _previous_attempts(attempts)},
+                sort_keys=False,
+            ),
         )
     )
+
+
+def _previous_action_runtime_payload(
+    *,
+    remaining_seconds: int | None,
+    attempts: Sequence[Mapping[str, Any]],
+) -> dict[str, Any]:
+    runtimes: list[dict[str, Any]] = []
+    for attempt in attempts:
+        if not isinstance(attempt, Mapping):
+            continue
+        controller_runtime = attempt.get("full_controller_loop_runtime_sec")
+        if controller_runtime is None:
+            controller_runtime = attempt.get("controller_loop_runtime_sec")
+        runtime_record = {
+            "iteration": _json_number_or_none(attempt.get("iteration")),
+            "action_id": attempt.get("action_id"),
+            "full_controller_loop_runtime_sec": _json_number_or_none(
+                controller_runtime
+            ),
+            "recipe_runtime_sec": _json_number_or_none(
+                attempt.get("recipe_runtime_sec")
+            ),
+        }
+        if (
+            runtime_record["full_controller_loop_runtime_sec"] is None
+            and runtime_record["recipe_runtime_sec"] is None
+        ):
+            continue
+        runtimes.append(
+            {
+                key: value
+                for key, value in runtime_record.items()
+                if value is not None
+            }
+        )
+    return {
+        "remaining_seconds": remaining_seconds,
+        "previous_action_runtimes": runtimes,
+    }
 
 
 def _available_path_groups_text(context: LlmPromptContext) -> str:
@@ -233,7 +290,7 @@ def _legal_actions_text() -> str:
         (
             "Balance exploitation of the current worst evidence with exploration of broader actions when runtime and design size make that reasonable. A good choice is not always the most conservative scoped action, and not always the broadest action.",
             "",
-            "When recent recipe runtimes are low, broader scopes, more aggressive option combinations, or global directive actions may offer a better QoR/runtime tradeoff.",
+            "When previous action runtimes in this run are low, broader scopes, more aggressive option combinations, or global directive actions may offer a better QoR/runtime tradeoff.",
             "",
             "Avoid repeating conservative scoped patterns after broader actions have already failed to move global Fmax.",
             "",
@@ -243,7 +300,7 @@ def _legal_actions_text() -> str:
             "",
             "Materially different is necessary but not sufficient. Do not choose an action merely because it has a different directive name, option list, or scope. Choose another action only when current evidence identifies a specific remaining mechanism, scope, or timing-pressure change that prior neutral attempts did not already test. If the rationale is mostly \"this is different from before,\" choose stop.",
             "",
-            "Accepted-neutral broad/global actions are strong negative evidence. When global directives or global option bundles are no longer moving Fmax, only continue with another action if current evidence identifies a specific remaining mechanism, scope, or temporary-WNS pressure that prior neutral attempts did not already cover. Low runtime or a different action name is not enough. If the remaining choices are weaker, narrower, or only syntactically different variants of already-neutral attempts, choose stop.",
+            "Accepted-neutral broad/global actions are strong negative evidence only for the mechanisms, scopes, and active slack bands they actually covered. They are not proof that all broader exploration is exhausted. Continue when the next action tests a plausible untested mechanism, a meaningfully different active slack band, or a global option/directive that prior attempts did not cover. If the remaining choices are weaker, narrower, or only syntactically different variants of already-neutral attempts, choose stop.",
             "",
             "Reason about whether prior actions actually covered the current critical paths. Do not treat action names alone as proof that a mechanism was tried. For each relevant previous action, compare its scope, temporary target, and result to the current critical paths.",
             "",
@@ -254,6 +311,10 @@ def _legal_actions_text() -> str:
             "Before retrying a mechanism family such as fanout, replication, retiming, routing, placement, restructuring, or critical-cell optimization, decide whether that mechanism has already been tested on the current critical paths. If it was tested and produced accepted-neutral or negligible Fmax gain, prefer stop or a genuinely different mechanism. If it was not tested because the current critical paths were out of scope or outside the active slack band, retrying that mechanism can be reasonable.",
             "",
             "Stopping is valid. If the remaining legal actions are mostly weaker or overlapping variants of prior neutral attempts, choose stop instead of waiting for the runtime no-promotion limit.",
+            "",
+            "Estimate runtime from the current scope, design size, temporary target pressure, and previous action runtimes on similar scopes. Compare that estimate to the remaining seconds before deciding that runtime risk should prevent an otherwise plausible action.",
+            "",
+            "Global choose_physopt is a valid middle ground between narrow path-group actions and broad directive actions. If evidence calls for global scope but a directive such as Explore or AggressiveExplore is too broad or runtime-risky, consider global choose_physopt with selected options. It can cover all currently negative-slack paths under the chosen temporary target while often costing less runtime than exploratory global directives.",
             "",
             "choose_physopt runs phys_opt_design with zero or more option switches. Target may be global, most_critical_group, or explicit available groups. If target is global, Vivado operates on current negative-slack paths globally. If options is empty, this is plain phys_opt_design.",
             "",
@@ -399,16 +460,51 @@ def _sanitize_previous_attempt(attempt: Mapping[str, Any]) -> dict[str, Any]:
     for key, value in attempt.items():
         if key in _DROP_PREVIOUS_ATTEMPT_KEYS:
             continue
+        text_key = str(key)
+        if text_key == "controller_loop_runtime_sec":
+            if "full_controller_loop_runtime_sec" in attempt:
+                continue
+            text_key = "full_controller_loop_runtime_sec"
         if key == "temporary_setup_wns_target_effective_ns" and value is None:
             continue
         if key == "rejection_reason" and not value:
             continue
-        sanitized[str(key)] = _sanitize_prompt_payload(
+        sanitized[text_key] = _sanitize_prompt_payload(
             value,
             preserve_params=True,
             drop_path_count=True,
         )
-    return sanitized
+    return _ordered_previous_attempt(sanitized)
+
+
+def _ordered_previous_attempt(attempt: Mapping[str, Any]) -> dict[str, Any]:
+    priority = (
+        "iteration",
+        "action_id",
+        "outcome",
+        "delta_fmax_mhz",
+        "recipe_runtime_sec",
+        "full_controller_loop_runtime_sec",
+        "temporary_setup_wns_target_effective_ns",
+        "params",
+        "global_before",
+        "global_after",
+        "rationale",
+        "neutral_result_note",
+        "rejection_reason",
+        "post_action_note",
+        "tool_failure_detail",
+        "tool_failure_note",
+        "target_group_results",
+        "critical_region_summary",
+    )
+    remaining = dict(attempt)
+    ordered: dict[str, Any] = {}
+    for key in priority:
+        if key in remaining:
+            ordered[key] = remaining.pop(key)
+    ordered.update(remaining)
+    return ordered
 
 
 def _sanitize_prompt_payload(
@@ -451,12 +547,12 @@ def _section(title: str, body: str) -> str:
     return f"## {title}\n\n{body.strip()}"
 
 
-def _json_block(payload: Any) -> str:
+def _json_block(payload: Any, *, sort_keys: bool = True) -> str:
     try:
         return json.dumps(
             payload,
             indent=2,
-            sort_keys=True,
+            sort_keys=sort_keys,
             ensure_ascii=True,
             allow_nan=False,
         )
@@ -464,14 +560,19 @@ def _json_block(payload: Any) -> str:
         raise ValueError("payload is not JSON serializable") from exc
 
 
-def _format_remaining_seconds(value: float | None) -> str:
+def _remaining_seconds_value(value: float | None) -> int | None:
     if value is None:
-        return "unknown"
-    seconds = max(0, int(round(float(value))))
-    minutes, remainder = divmod(seconds, 60)
-    if minutes:
-        return f"{minutes}:{remainder:02d}"
-    return f"{seconds}s"
+        return None
+    return max(0, int(round(float(value))))
+
+
+def _json_number_or_none(value: Any) -> float | int | None:
+    if not _is_number(value):
+        return None
+    number = float(value)
+    if number.is_integer():
+        return int(number)
+    return number
 
 
 def _first_group_id(payload: Mapping[str, Any]) -> str | None:
@@ -561,7 +662,6 @@ _DROP_PROMPT_PAYLOAD_KEYS = {
 
 _DROP_PREVIOUS_ATTEMPT_KEYS = {
     "candidate_id",
-    "outcome",
     "path_count",
     "target_source",
     "temporary_setup_wns_target_source",
