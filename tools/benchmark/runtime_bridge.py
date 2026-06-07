@@ -514,6 +514,7 @@ def _project_timeline_details(
         "scenario_total",
         "seed_pool_nworst",
         "seed_pool_size",
+        "seed_pool_unique_pins",
         "selected_action_spec",
         "status",
         "stop_reason",

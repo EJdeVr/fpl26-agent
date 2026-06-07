@@ -98,6 +98,7 @@ from fpl26_agent.features.vivado_timing import (
     PATH_GROUP_SEED_POOL_SIZE_DEFAULT,
     PATH_GROUP_SEED_POOL_UNIQUE_PROBE_TIMEOUT_SEC_DEFAULT,
     SEED_POOL_STRATEGY_FALLBACK,
+    SEED_POOL_STRATEGY_NONUNIQUE,
     SEED_POOL_STRATEGY_UNIQUE,
     SEED_POOL_STRATEGY_UNIQUE_PROBE,
     TIMING_PATH_MAX_ORDERED_PINS_DEFAULT,
@@ -126,6 +127,7 @@ class FeatureEvidenceExtractionConfig:
     top_k_candidate_groups: int = 8
     path_group_seed_pool_size: int = PATH_GROUP_SEED_POOL_SIZE_DEFAULT
     path_group_seed_pool_nworst: int = PATH_GROUP_SEED_POOL_NWORST_DEFAULT
+    path_group_seed_pool_unique_pins: bool = True
     path_group_seed_pool_unique_probe_timeout_sec: int = (
         PATH_GROUP_SEED_POOL_UNIQUE_PROBE_TIMEOUT_SEC_DEFAULT
     )
@@ -197,6 +199,10 @@ class FeatureEvidenceExtractionConfig:
             "path_group_seed_pool_nworst",
             exception_type=FeatureEvidenceExtractionError,
         )
+        if not isinstance(self.path_group_seed_pool_unique_pins, bool):
+            raise FeatureEvidenceExtractionError(
+                "path_group_seed_pool_unique_pins must be boolean"
+            )
         validate_feature_extraction_limit(
             self.path_group_seed_pool_fallback_size,
             "path_group_seed_pool_fallback_size",
@@ -377,6 +383,11 @@ class FeatureEvidenceExtractionConfig:
                 "path_group_seed_pool_nworst",
                 PATH_GROUP_SEED_POOL_NWORST_DEFAULT,
             ),
+            path_group_seed_pool_unique_pins=getattr(
+                feature_extraction,
+                "path_group_seed_pool_unique_pins",
+                True,
+            ),
             path_group_seed_pool_unique_probe_timeout_sec=getattr(
                 feature_extraction,
                 "path_group_seed_pool_unique_probe_timeout_sec",
@@ -473,6 +484,7 @@ class FeatureEvidenceExtractionConfig:
             "path_group_seed_pool": {
                 "size": int(self.path_group_seed_pool_size),
                 "nworst": int(self.path_group_seed_pool_nworst),
+                "unique_pins": self.path_group_seed_pool_unique_pins,
                 "unique_probe_timeout_sec": int(
                     self.path_group_seed_pool_unique_probe_timeout_sec
                 ),
@@ -706,6 +718,7 @@ def extract_feature_evidence(
             "target_clock": target_clock,
             "seed_pool_size": extraction_config.path_group_seed_pool_size,
             "seed_pool_nworst": extraction_config.path_group_seed_pool_nworst,
+            "seed_pool_unique_pins": extraction_config.path_group_seed_pool_unique_pins,
         },
     ):
         timing_truth_snapshot = _export_timing_truth_snapshot_with_strategy(
@@ -1846,6 +1859,16 @@ def _export_timing_truth_snapshot_with_strategy(
             query_strategy=SEED_POOL_STRATEGY_FALLBACK,
             timing_path_max_ordered_pins=timing_path_max_ordered_pins,
         )
+    if selected == SEED_POOL_STRATEGY_NONUNIQUE:
+        return _export_seed_pool_mode(
+            vivado_session,
+            target_clock,
+            seed_pool_size=seed_pool_size,
+            seed_pool_nworst=seed_pool_nworst,
+            unique_pins=False,
+            query_strategy=SEED_POOL_STRATEGY_NONUNIQUE,
+            timing_path_max_ordered_pins=timing_path_max_ordered_pins,
+        )
     if selected == SEED_POOL_STRATEGY_UNIQUE:
         return _export_seed_pool_mode(
             vivado_session,
@@ -1854,6 +1877,18 @@ def _export_timing_truth_snapshot_with_strategy(
             seed_pool_nworst=seed_pool_nworst,
             unique_pins=True,
             query_strategy=SEED_POOL_STRATEGY_UNIQUE,
+            timing_path_max_ordered_pins=timing_path_max_ordered_pins,
+        )
+    if not extraction_config.path_group_seed_pool_unique_pins:
+        if seed_pool_strategy_state is not None:
+            seed_pool_strategy_state.record_nonunique_configured()
+        return _export_seed_pool_mode(
+            vivado_session,
+            target_clock,
+            seed_pool_size=seed_pool_size,
+            seed_pool_nworst=seed_pool_nworst,
+            unique_pins=False,
+            query_strategy=SEED_POOL_STRATEGY_NONUNIQUE,
             timing_path_max_ordered_pins=timing_path_max_ordered_pins,
         )
     try:
@@ -2041,6 +2076,16 @@ def _coerce_config(
                 ),
             ),
             "path_group_seed_pool_nworst",
+        ),
+        path_group_seed_pool_unique_pins=_optional_bool(
+            _nested_config_value(
+                config,
+                "path_group_seed_pool",
+                "unique_pins",
+                config.get("path_group_seed_pool_unique_pins"),
+            ),
+            "path_group_seed_pool_unique_pins",
+            default=True,
         ),
         path_group_seed_pool_unique_probe_timeout_sec=int(
             _nested_config_value(

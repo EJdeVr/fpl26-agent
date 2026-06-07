@@ -31,6 +31,7 @@ PATH_GROUP_SEED_POOL_MODE = "path_group_seed_pool"
 PATH_GROUP_SEED_POOL_ARTIFACT = "path_group_seed_pool_export.json"
 SEED_POOL_STRATEGY_UNIQUE = "unique_pins_500_500"
 SEED_POOL_STRATEGY_UNIQUE_PROBE = "unique_pins_500_500_probe"
+SEED_POOL_STRATEGY_NONUNIQUE = "nonunique_configured"
 SEED_POOL_STRATEGY_FALLBACK = "nonunique_after_unique_timeout"
 
 
@@ -50,6 +51,10 @@ class SeedPoolQueryStrategyState:
         self.unique_probe_attempted = True
         self.selected_strategy = SEED_POOL_STRATEGY_UNIQUE
         self.history.append({"event": "unique_probe_success"})
+
+    def record_nonunique_configured(self) -> None:
+        self.selected_strategy = SEED_POOL_STRATEGY_NONUNIQUE
+        self.history.append({"event": "nonunique_configured"})
 
     def record_unique_probe_timeout(
         self,

@@ -60,6 +60,7 @@ class FeatureExtractionConfig:
     top_k_candidate_groups: int = 8
     path_group_seed_pool_size: int = 500
     path_group_seed_pool_nworst: int = 500
+    path_group_seed_pool_unique_pins: bool = True
     path_group_seed_pool_unique_probe_timeout_sec: int = 180
     path_group_seed_pool_fallback_size: int = 1000
     path_group_seed_pool_fallback_nworst: int = 1
@@ -162,6 +163,11 @@ class FeatureExtractionConfig:
                 f"feature_extraction.{field_name}",
                 policy_name=policy_name,
             )
+        if not isinstance(self.path_group_seed_pool_unique_pins, bool):
+            raise ValueError(
+                "feature_extraction.path_group_seed_pool.unique_pins "
+                "must be a boolean"
+            )
         if (
             not isinstance(self.path_group_seed_pool_unique_probe_timeout_sec, int)
             or isinstance(self.path_group_seed_pool_unique_probe_timeout_sec, bool)
@@ -171,6 +177,7 @@ class FeatureExtractionConfig:
                 "feature_extraction.path_group_seed_pool.unique_probe_timeout_sec "
                 "must be positive"
             )
+
     def to_dict(self) -> dict[str, Any]:
         return {
             "critical_path_count": self.critical_path_count,
@@ -180,6 +187,7 @@ class FeatureExtractionConfig:
             "path_group_seed_pool": {
                 "size": self.path_group_seed_pool_size,
                 "nworst": self.path_group_seed_pool_nworst,
+                "unique_pins": self.path_group_seed_pool_unique_pins,
                 "unique_probe_timeout_sec": (
                     self.path_group_seed_pool_unique_probe_timeout_sec
                 ),
@@ -483,6 +491,11 @@ def load_config(
                     "path_group_seed_pool_nworst",
                     default=500,
                 ),
+            ),
+            path_group_seed_pool_unique_pins=_optional_bool(
+                path_group_seed_pool_raw,
+                "unique_pins",
+                default=True,
             ),
             path_group_seed_pool_unique_probe_timeout_sec=_optional_positive_int(
                 path_group_seed_pool_raw,

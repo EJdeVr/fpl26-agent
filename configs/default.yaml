@@ -36,6 +36,8 @@ feature_extraction:
   critical_path_count: 128
   high_fanout_min: 100
   nworst: 16
+  path_group_seed_pool:
+    unique_pins: true
   top_k_candidate_groups: 6
   timing_path_object_export:
     max_ordered_pins: 4096
