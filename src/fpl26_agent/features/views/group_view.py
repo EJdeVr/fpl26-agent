@@ -14,7 +14,7 @@ from fpl26_agent.features.views.common import (
 )
 
 
-GROUP_FEATURE_VIEW_SCHEMA_VERSION = "group_feature_view_v2"
+GROUP_FEATURE_VIEW_SCHEMA_VERSION = "group_feature_view_v3"
 
 _WORST_PATH_TIMING_FIELDS = (
     "slack_ns",
@@ -227,6 +227,7 @@ def _project_group_timing(
         "failing_path_count": sum(1 for slack in slacks if slack < 0),
         "worst_slack_ns": min(slacks),
         "median_slack_ns": median(slacks),
+        "best_slack_ns": max(slacks),
         "tns_ns": sum(slack for slack in slacks if slack < 0),
         "net_delay_percent": median(net_delay_percent),
         "logic_delay_percent": median(logic_delay_percent),

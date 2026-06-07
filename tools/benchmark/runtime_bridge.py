@@ -321,14 +321,24 @@ class BenchmarkLlmArtifactWriter:
                 round_index=round_index,
                 turn=turn,
             )
-        elif self._print_previous_attempts and event == "prompt":
-            self._print_previous_attempts_section(
-                text=text,
-                payload=payload,
-                iteration=iteration,
-                round_index=round_index,
-                turn=turn,
-            )
+        elif self._print_previous_attempts:
+            if event == "prompt":
+                self._print_previous_attempts_section(
+                    text=text,
+                    payload=payload,
+                    iteration=iteration,
+                    round_index=round_index,
+                    turn=turn,
+                )
+            else:
+                self._print_record(
+                    event=event,
+                    text=text,
+                    payload=payload,
+                    iteration=iteration,
+                    round_index=round_index,
+                    turn=turn,
+                )
         return artifact_ref
 
     def _print_record(
@@ -368,7 +378,7 @@ class BenchmarkLlmArtifactWriter:
         if latest_attempt is None:
             rendered = "[no previous attempts]"
         else:
-            rendered = json.dumps(latest_attempt, indent=2, sort_keys=True)
+            rendered = json.dumps(latest_attempt, indent=2, sort_keys=False)
         backend = payload.get("backend") or "unknown"
         print(
             "\n"

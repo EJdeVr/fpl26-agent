@@ -24,11 +24,18 @@ def build_prompt_attempt_summary(
         raise ValueError("provenance must be a mapping when provided")
 
     scope_data = _scope_data(provenance)
+    global_before = _global_metrics(
+        candidate.get("contest_before"),
+        _global_timing(scope_data, "before"),
+    )
+    global_after = _global_metrics(
+        candidate.get("contest_after"),
+        _global_timing(scope_data, "after"),
+    )
     record: dict[str, Any] = {}
     _put(record, "iteration", _int_or_none(candidate.get("iteration")))
     _put(record, "action_id", _string_or_none(candidate.get("action_id")))
     _put(record, "outcome", _string_or_none(candidate.get("outcome")))
-    _put(record, "delta_fmax_mhz", _number_or_none(candidate.get("delta_fmax_mhz")))
     _put(
         record,
         "recipe_runtime_sec",
@@ -41,20 +48,32 @@ def build_prompt_attempt_summary(
         _number_or_none(controller_loop_runtime_sec),
         include_none=True,
     )
+    _put(
+        record,
+        "delta_fmax_mhz",
+        _rounded_delta_fmax_mhz(candidate.get("delta_fmax_mhz")),
+    )
+    _put(
+        record,
+        "delta_worst_slack_ns",
+        _delta_worst_slack_ns(global_before, global_after),
+    )
     temporary_target = _number_or_none(
         scope_data.get("temporary_setup_wns_target_effective_ns")
     )
     if temporary_target is not None:
         record["temporary_setup_wns_target_effective_ns"] = temporary_target
+        temporary_clock_worst_slack = _temporary_clock_worst_slack_after_ns(
+            temporary_target,
+            record.get("delta_worst_slack_ns"),
+        )
+        if temporary_clock_worst_slack is not None:
+            record["temporary_clock_worst_slack_after_ns"] = (
+                temporary_clock_worst_slack
+            )
     _put(record, "params", _clean_params(candidate.get("action_params")))
-    record["global_before"] = _global_metrics(
-        candidate.get("contest_before"),
-        _global_timing(scope_data, "before"),
-    )
-    record["global_after"] = _global_metrics(
-        candidate.get("contest_after"),
-        _global_timing(scope_data, "after"),
-    )
+    record["global_before"] = global_before
+    record["global_after"] = global_after
     clean_rationale = _string_or_none(rationale)
     if clean_rationale is None:
         clean_rationale = _string_or_none(candidate.get("rationale"))
@@ -129,14 +148,62 @@ def _ordered_attempt_record(record: Mapping[str, Any]) -> dict[str, Any]:
         and old_runtime is not None
     ):
         normalized["full_controller_loop_runtime_sec"] = old_runtime
+    if "delta_fmax_mhz" in normalized:
+        rounded_delta = _rounded_delta_fmax_mhz(normalized.get("delta_fmax_mhz"))
+        if rounded_delta is None:
+            normalized.pop("delta_fmax_mhz", None)
+        else:
+            normalized["delta_fmax_mhz"] = rounded_delta
+    if "delta_worst_slack_ns" in normalized:
+        rounded_delta = _rounded_delta_worst_slack_ns(
+            normalized.get("delta_worst_slack_ns")
+        )
+        if rounded_delta is None:
+            normalized.pop("delta_worst_slack_ns", None)
+        else:
+            normalized["delta_worst_slack_ns"] = rounded_delta
+    elif isinstance(normalized.get("global_before"), Mapping) and isinstance(
+        normalized.get("global_after"),
+        Mapping,
+    ):
+        delta_worst_slack = _delta_worst_slack_ns(
+            normalized["global_before"],
+            normalized["global_after"],
+        )
+        if delta_worst_slack is not None:
+            normalized["delta_worst_slack_ns"] = delta_worst_slack
+    if "temporary_clock_worst_slack_after_ns" in normalized:
+        rounded_temporary_slack = _rounded_delta_worst_slack_ns(
+            normalized.get("temporary_clock_worst_slack_after_ns")
+        )
+        if rounded_temporary_slack is None:
+            normalized.pop("temporary_clock_worst_slack_after_ns", None)
+        else:
+            normalized["temporary_clock_worst_slack_after_ns"] = (
+                rounded_temporary_slack
+            )
+    elif (
+        "temporary_setup_wns_target_effective_ns" in normalized
+        and "delta_worst_slack_ns" in normalized
+    ):
+        temporary_clock_worst_slack = _temporary_clock_worst_slack_after_ns(
+            normalized.get("temporary_setup_wns_target_effective_ns"),
+            normalized.get("delta_worst_slack_ns"),
+        )
+        if temporary_clock_worst_slack is not None:
+            normalized["temporary_clock_worst_slack_after_ns"] = (
+                temporary_clock_worst_slack
+            )
     priority = (
         "iteration",
         "action_id",
         "outcome",
-        "delta_fmax_mhz",
         "recipe_runtime_sec",
         "full_controller_loop_runtime_sec",
+        "delta_fmax_mhz",
+        "delta_worst_slack_ns",
         "temporary_setup_wns_target_effective_ns",
+        "temporary_clock_worst_slack_after_ns",
         "params",
         "global_before",
         "global_after",
@@ -467,6 +534,46 @@ def _number_or_none(value: Any) -> float | None:
     return None
 
 
+def _rounded_delta_fmax_mhz(value: Any) -> float | None:
+    number = _number_or_none(value)
+    if number is None:
+        return None
+    if abs(number) <= _DELTA_FMAX_ZERO_EPSILON_MHZ:
+        return 0.0
+    return round(number, 6)
+
+
+def _delta_worst_slack_ns(
+    global_before: Mapping[str, Any],
+    global_after: Mapping[str, Any],
+) -> float | None:
+    before_wns = _number_or_none(global_before.get("wns_ns"))
+    after_wns = _number_or_none(global_after.get("wns_ns"))
+    if before_wns is None or after_wns is None:
+        return None
+    return _rounded_delta_worst_slack_ns(after_wns - before_wns)
+
+
+def _rounded_delta_worst_slack_ns(value: Any) -> float | None:
+    number = _number_or_none(value)
+    if number is None:
+        return None
+    if abs(number) <= _DELTA_WORST_SLACK_ZERO_EPSILON_NS:
+        return 0.0
+    return round(number, 6)
+
+
+def _temporary_clock_worst_slack_after_ns(
+    temporary_target_ns: Any,
+    delta_worst_slack_ns: Any,
+) -> float | None:
+    temporary_target = _number_or_none(temporary_target_ns)
+    delta_worst_slack = _number_or_none(delta_worst_slack_ns)
+    if temporary_target is None or delta_worst_slack is None:
+        return None
+    return _rounded_delta_worst_slack_ns(temporary_target + delta_worst_slack)
+
+
 def _int_or_none(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
@@ -491,6 +598,7 @@ _FORBIDDEN_PROMPT_HISTORY_FIELDS = {
     "path_count",
     "target_source",
     "temporary_setup_wns_target_source",
+    "timeout_sec",
 }
 
 _ACCEPTED_NEUTRAL_RESULT_NOTE = (
@@ -498,3 +606,6 @@ _ACCEPTED_NEUTRAL_RESULT_NOTE = (
     "change, or it may have improved non-worst paths without changing the "
     "absolute worst contest-clock path."
 )
+
+_DELTA_FMAX_ZERO_EPSILON_MHZ = 1e-6
+_DELTA_WORST_SLACK_ZERO_EPSILON_NS = 1e-6

@@ -52,7 +52,6 @@ PHYSOPT_PLACEMENT_OPT = "placement_opt"
 PHYSOPT_CRITICAL_CELL_OPT = "critical_cell_opt"
 PATH_GROUP_SOURCE_NONE = "none"
 PATH_GROUP_SOURCE_GENERATED_CANDIDATE = "generated_candidate"
-MAX_TARGET_PATH_GROUP_IDS = 4
 TARGET_GROUP_ID_RE = re.compile(r"^(?:pg_[0-9a-f]{10}(?:[0-9a-f]{2})?|PG_AUTO_[0-9]+)$")
 GENERATED_PATH_GROUP_NAME_RE = re.compile(r"^[A-Za-z_][A-Za-z0-9_]*$")
 _GENERATED_GROUP_KINDS = {
@@ -689,7 +688,7 @@ def _normalize_target_path_group_ids(value: Any) -> tuple[str, ...]:
         return ()
     if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
         raise ValueError(INVALID_PHYSOPT_TARGET_GROUPS)
-    if not 1 <= len(value) <= MAX_TARGET_PATH_GROUP_IDS:
+    if len(value) < 1:
         raise ValueError(INVALID_PHYSOPT_TARGET_GROUPS)
     result: list[str] = []
     for item in value:

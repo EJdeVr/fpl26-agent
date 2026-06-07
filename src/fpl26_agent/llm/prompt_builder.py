@@ -208,6 +208,8 @@ def _previous_attempts_text(attempts: Sequence[Mapping[str, Any]]) -> str:
             "",
             "Use endpoint_midpoint_xy and cell_bbox_tiles to judge whether a similar physical region is recurring across attempts. PG_AUTO_* IDs are current-iteration action IDs and should not be treated as stable identities across iterations.",
             "",
+            "In the rationale, mention the xy coordinates of the current worst path when available, and compare them with the coordinates of critical paths or regions targeted in previous actions.",
+            "",
             "Use these summaries as factual change evidence only. They do not prove root cause. If a broad or scoped action left the same physical region and WNS essentially unchanged, be cautious about repeating overlapping mechanisms unless the current action changes scope, temporary WNS pressure, or mechanism in a way the previous action did not actually cover.",
             "",
             _json_block(
@@ -296,15 +298,15 @@ def _legal_actions_text() -> str:
             "",
             "On larger or highly congested designs, aggressive global actions can consume significant runtime, so prefer them when the expected QoR upside justifies the cost.",
             "",
-            "Do not treat actions as independent menu items. A broad directive that returns accepted-neutral or negligible Fmax gain is evidence that simpler or narrower overlapping actions may also be weak unless something material changes.",
+            "Do not treat actions as independent menu items, but keep coverage direction correct. A broad directive that returns accepted-neutral or negligible Fmax gain is evidence that simpler or narrower overlapping choose_physopt actions may also be weak unless something material changes. A neutral choose_physopt option-switch action is not evidence that Explore/AggressiveExplore-style directive exploration has already been covered.",
             "",
             "Materially different is necessary but not sufficient. Do not choose an action merely because it has a different directive name, option list, or scope. Choose another action only when current evidence identifies a specific remaining mechanism, scope, or timing-pressure change that prior neutral attempts did not already test. If the rationale is mostly \"this is different from before,\" choose stop.",
             "",
             "Accepted-neutral broad/global actions are strong negative evidence only for the mechanisms, scopes, and active slack bands they actually covered. They are not proof that all broader exploration is exhausted. Continue when the next action tests a plausible untested mechanism, a meaningfully different active slack band, or a global option/directive that prior attempts did not cover. If the remaining choices are weaker, narrower, or only syntactically different variants of already-neutral attempts, choose stop.",
             "",
-            "Reason about whether prior actions actually covered the current critical paths. Do not treat action names alone as proof that a mechanism was tried. For each relevant previous action, compare its scope, temporary target, and result to the current critical paths.",
+            "Reason separately about path coverage and mechanism coverage. A prior action may have exposed the same critical paths under its scope and temporary target without exercising the same Vivado algorithm. For each relevant previous action, compare scope, active slack band, mechanism, and result.",
             "",
-            "For a previous global or directive action with contest WNS W and temporary target T, paths with contest-clock slack S were likely active only when S < W - T. If the current most critical paths satisfy that condition for the prior action, then those paths were likely already exposed to that action's mechanism. A neutral result is then strong evidence against repeating the same or weaker mechanism.",
+            "For a previous global or directive action with contest WNS W and temporary target T, paths with contest-clock slack S were likely active only when S < W - T with enough margin. If the current most critical paths satisfy that condition, then those paths were likely exposed to that prior action. A neutral result is strong evidence only against repeating the same or weaker mechanism, not against different directive algorithms.",
             "",
             "If the current most critical paths were outside the prior action's active slack band, or were not part of a prior scoped group action, then a previously tried mechanism may still be useful because the current limiter was not actually tested by it.",
             "",
@@ -314,7 +316,7 @@ def _legal_actions_text() -> str:
             "",
             "Estimate runtime from the current scope, design size, temporary target pressure, and previous action runtimes on similar scopes. Compare that estimate to the remaining seconds before deciding that runtime risk should prevent an otherwise plausible action.",
             "",
-            "Global choose_physopt is a valid middle ground between narrow path-group actions and broad directive actions. If evidence calls for global scope but a directive such as Explore or AggressiveExplore is too broad or runtime-risky, consider global choose_physopt with selected options. It can cover all currently negative-slack paths under the chosen temporary target while often costing less runtime than exploratory global directives.",
+            "Global choose_physopt is a valid middle ground between narrow path-group actions and broad directive actions. If evidence calls for global scope but Explore or AggressiveExplore is too broad or runtime-risky, consider global choose_physopt with selected options. Global choose_physopt can expose the same negative-slack path population under the chosen temporary target, but selected option switches are not equivalent to Explore/AggressiveExplore directive flows. Treat Explore/AggressiveExplore as likely to cover the simpler overlapping global choose_physopt cleanup mechanisms; do not treat a prior global choose_physopt run as having covered Explore/AggressiveExplore.",
             "",
             "choose_physopt runs phys_opt_design with zero or more option switches. Target may be global, most_critical_group, or explicit available groups. If target is global, Vivado operates on current negative-slack paths globally. If options is empty, this is plain phys_opt_design.",
             "",
@@ -342,7 +344,13 @@ def _temporary_wns_text() -> str:
             "",
             "S < W - T",
             "",
+            "Previous attempts may include temporary_setup_wns_target_effective_ns, delta_worst_slack_ns, and temporary_clock_worst_slack_after_ns. Use these fields only when comparing actions with similar scope and mechanism. temporary_clock_worst_slack_after_ns shows whether that prior action still had setup-violating paths under its own temporary target. Values near or above 0 mean the action may have stopped because the temporary clock looked timing-clean; this does not prove the mechanism is exhausted under a tighter, more negative target. Clearly negative values mean setup pressure remained and Vivado did not close the active paths with that action; for the same paths, scope, and mechanism, treat this as evidence the mechanism struggled, not as evidence of unused headroom.",
+            "",
+            "If an action improves WNS enough to meet or nearly meet its temporary target, Vivado may have stopped because the temporary clock looked timing-clean; do not treat that result as exhausting the same action mechanism under a tighter, more negative temporary target.",
+            "",
             "Targets closer to 0 relax more timing pressure and make fewer original negative-slack paths remain active. More negative targets preserve more timing pressure and keep a broader timing tail active. Omitting the temporary target keeps the original contest clock for the action.",
+            "",
+            "Temporary targets are absolute temporary WNS goals, not relative deltas from current global WNS. Choose them as scope limiters and optimistic stopping points for the selected scope/mechanism: they should keep the intended paths active without assuming the action can close the full gap to the next limiter. The slack distance to the next limiter is an upper bound on useful improvement, not a prediction that the current action can achieve that improvement. Choose a target that is optimistic but plausible for the selected mechanism, design size, runtime budget, and prior observed WNS/Fmax changes.",
             "",
             f"For designs that already have positive setup WNS, a negative temporary target tightens the clock to create setup paths for phys_opt_design to optimize. If all current setup WNS is positive and you omit temporary_setup_wns_target_ns, it defaults to an effective temporary target of {DEFAULT_POSITIVE_WNS_TEMPORARY_TARGET_NS:g} ns.",
             "",
@@ -426,7 +434,7 @@ def _response_schema_text(debug: bool) -> str:
             }
         ),
         "",
-        "In the rationale, briefly name the evidence and tradeoff behind the choice, such as worst group focus, overlap batching, runtime risk, previous QoR, or temporary target aggressiveness. When choosing an action after neutral attempts, explain why the current critical paths were or were not covered by relevant previous actions. Use prior scope and temporary WNS target, not only directive/action names.",
+        "In the rationale, briefly describe what the current worst path or critical region looks like using available evidence: xy coordinates, compact region shape, logic/routing balance, fanout, route pressure, and whether it appears to be the same physical limiter as previous attempts. Explain the chosen approach: which prior hypothesis you are keeping or rejecting, what mechanism or scope you are testing now, why the temporary target is appropriate, and what result would make you stop or change direction next. When choosing an action after neutral attempts, explain why the current critical paths were or were not covered by relevant previous actions. Say whether the prior action covered the same paths, the same mechanism, or both. When evaluating prior attempts, if an action improved Fmax/WNS and met or nearly met its temporary target, say whether the same mechanism may still have room under a tighter, more negative temporary target. Do not claim a prior mechanism was \"not exhausted\" merely because temporary_clock_worst_slack_after_ns remained negative; explain what changes in scope, mechanism, or temporary target make the next action more than a repeat. Use prior scope, coordinates, previous rationale, previous QoR, and temporary WNS target, not only directive/action names. Treat previous rationales as hypotheses, not facts: keep reasoning that is still supported by current features and outcomes, but revise or discard prior assumptions when later results, coordinates, slack bands, or QoR show they were wrong.",
     ]
     if debug:
         parts.extend(
@@ -469,6 +477,24 @@ def _sanitize_previous_attempt(attempt: Mapping[str, Any]) -> dict[str, Any]:
             continue
         if key == "rejection_reason" and not value:
             continue
+        if text_key == "delta_fmax_mhz":
+            sanitized_delta = _rounded_delta_fmax_mhz(value)
+            if sanitized_delta is None:
+                continue
+            sanitized[text_key] = sanitized_delta
+            continue
+        if text_key == "delta_worst_slack_ns":
+            sanitized_delta = _rounded_delta_worst_slack_ns(value)
+            if sanitized_delta is None:
+                continue
+            sanitized[text_key] = sanitized_delta
+            continue
+        if text_key == "temporary_clock_worst_slack_after_ns":
+            sanitized_delta = _rounded_delta_worst_slack_ns(value)
+            if sanitized_delta is None:
+                continue
+            sanitized[text_key] = sanitized_delta
+            continue
         sanitized[text_key] = _sanitize_prompt_payload(
             value,
             preserve_params=True,
@@ -482,10 +508,12 @@ def _ordered_previous_attempt(attempt: Mapping[str, Any]) -> dict[str, Any]:
         "iteration",
         "action_id",
         "outcome",
-        "delta_fmax_mhz",
         "recipe_runtime_sec",
         "full_controller_loop_runtime_sec",
+        "delta_fmax_mhz",
+        "delta_worst_slack_ns",
         "temporary_setup_wns_target_effective_ns",
+        "temporary_clock_worst_slack_after_ns",
         "params",
         "global_before",
         "global_after",
@@ -499,6 +527,22 @@ def _ordered_previous_attempt(attempt: Mapping[str, Any]) -> dict[str, Any]:
         "critical_region_summary",
     )
     remaining = dict(attempt)
+    if "delta_worst_slack_ns" not in remaining:
+        delta_worst_slack = _delta_worst_slack_ns(
+            remaining.get("global_before"),
+            remaining.get("global_after"),
+        )
+        if delta_worst_slack is not None:
+            remaining["delta_worst_slack_ns"] = delta_worst_slack
+    if "temporary_clock_worst_slack_after_ns" not in remaining:
+        temporary_clock_worst_slack = _temporary_clock_worst_slack_after_ns(
+            remaining.get("temporary_setup_wns_target_effective_ns"),
+            remaining.get("delta_worst_slack_ns"),
+        )
+        if temporary_clock_worst_slack is not None:
+            remaining["temporary_clock_worst_slack_after_ns"] = (
+                temporary_clock_worst_slack
+            )
     ordered: dict[str, Any] = {}
     for key in priority:
         if key in remaining:
@@ -573,6 +617,48 @@ def _json_number_or_none(value: Any) -> float | int | None:
     if number.is_integer():
         return int(number)
     return number
+
+
+def _rounded_delta_fmax_mhz(value: Any) -> float | None:
+    if not _is_number(value):
+        return None
+    number = float(value)
+    if abs(number) <= _DELTA_FMAX_ZERO_EPSILON_MHZ:
+        return 0.0
+    return round(number, 6)
+
+
+def _delta_worst_slack_ns(
+    global_before: Any,
+    global_after: Any,
+) -> float | None:
+    if not isinstance(global_before, Mapping) or not isinstance(global_after, Mapping):
+        return None
+    before_wns = global_before.get("wns_ns")
+    after_wns = global_after.get("wns_ns")
+    if not _is_number(before_wns) or not _is_number(after_wns):
+        return None
+    return _rounded_delta_worst_slack_ns(float(after_wns) - float(before_wns))
+
+
+def _rounded_delta_worst_slack_ns(value: Any) -> float | None:
+    if not _is_number(value):
+        return None
+    number = float(value)
+    if abs(number) <= _DELTA_WORST_SLACK_ZERO_EPSILON_NS:
+        return 0.0
+    return round(number, 6)
+
+
+def _temporary_clock_worst_slack_after_ns(
+    temporary_target_ns: Any,
+    delta_worst_slack_ns: Any,
+) -> float | None:
+    if not _is_number(temporary_target_ns) or not _is_number(delta_worst_slack_ns):
+        return None
+    return _rounded_delta_worst_slack_ns(
+        float(temporary_target_ns) + float(delta_worst_slack_ns)
+    )
 
 
 def _first_group_id(payload: Mapping[str, Any]) -> str | None:
@@ -665,4 +751,8 @@ _DROP_PREVIOUS_ATTEMPT_KEYS = {
     "path_count",
     "target_source",
     "temporary_setup_wns_target_source",
+    "timeout_sec",
 }
+
+_DELTA_FMAX_ZERO_EPSILON_MHZ = 1e-6
+_DELTA_WORST_SLACK_ZERO_EPSILON_NS = 1e-6

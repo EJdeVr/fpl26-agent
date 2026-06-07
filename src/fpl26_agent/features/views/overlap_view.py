@@ -15,7 +15,7 @@ from fpl26_agent.features.views.common import (
 
 
 OVERLAP_SUMMARY_WITH_GROUP_CONTEXT_VIEW_SCHEMA_VERSION = (
-    "overlap_summary_with_group_context_view_v1"
+    "overlap_summary_with_group_context_view_v2"
 )
 PAIR_OVERLAP_VIEW_SCHEMA_VERSION = "pair_overlap_view_v2"
 
@@ -113,8 +113,7 @@ def project_overlap_context_with_group_context_for_matrix(
             relationship,
             candidate_group_context=group,
         )
-        if _has_routed_overlap(projected):
-            projected_relationships.append(projected)
+        projected_relationships.append(projected)
     return {"relationships": projected_relationships}
 
 
@@ -164,10 +163,11 @@ def _group_index(
 
 def _project_candidate_group_context(group: Mapping[str, Any]) -> dict[str, Any]:
     physical_context = _project_candidate_group_physical_context(group)
+    best_slack = _candidate_group_best_slack(group)
     wns = group.get("candidate_group_wns_ns")
     path_count = group.get("candidate_group_path_count")
     if wns is not None or path_count is not None:
-        return {
+        result = {
             "candidate_group_wns_ns": _finite_number(
                 wns,
                 "candidate_group_wns_ns",
@@ -178,10 +178,13 @@ def _project_candidate_group_context(group: Mapping[str, Any]) -> dict[str, Any]
             ),
             **physical_context,
         }
+        if best_slack is not None:
+            result["candidate_group_best_slack_ns"] = best_slack
+        return result
 
     group_timing = group.get("group_timing")
     if isinstance(group_timing, Mapping):
-        return {
+        result = {
             "candidate_group_wns_ns": _finite_number(
                 group_timing.get("worst_slack_ns"),
                 "group_timing.worst_slack_ns",
@@ -192,6 +195,9 @@ def _project_candidate_group_context(group: Mapping[str, Any]) -> dict[str, Any]
             ),
             **physical_context,
         }
+        if best_slack is not None:
+            result["candidate_group_best_slack_ns"] = best_slack
+        return result
 
     covered_paths = sequence(group.get("covered_seed_paths"), "covered_seed_paths")
     slacks: list[float | int] = []
@@ -203,9 +209,39 @@ def _project_candidate_group_context(group: Mapping[str, Any]) -> dict[str, Any]
         raise FeatureViewProjectionError("covered_seed_paths must not be empty")
     return {
         "candidate_group_wns_ns": min(slacks),
+        "candidate_group_best_slack_ns": max(slacks),
         "candidate_group_path_count": len(slacks),
         **physical_context,
     }
+
+
+def _candidate_group_best_slack(group: Mapping[str, Any]) -> float | int | None:
+    explicit = group.get("candidate_group_best_slack_ns")
+    if explicit is not None:
+        return _finite_number(explicit, "candidate_group_best_slack_ns")
+
+    group_timing = group.get("group_timing")
+    if isinstance(group_timing, Mapping):
+        value = group_timing.get("best_slack_ns")
+        if value is not None:
+            return _finite_number(value, "group_timing.best_slack_ns")
+
+    covered_paths = group.get("covered_seed_paths")
+    if not isinstance(covered_paths, Sequence) or isinstance(
+        covered_paths,
+        (str, bytes, bytearray),
+    ):
+        return None
+    slacks: list[float | int] = []
+    for index, path_value in enumerate(covered_paths):
+        path = mapping(path_value, f"covered_seed_paths[{index}]")
+        slacks.append(
+            _finite_number(
+                path.get("slack_ns"),
+                "covered_seed_paths[].slack_ns",
+            )
+        )
+    return max(slacks) if slacks else None
 
 
 def _project_candidate_group_physical_context(group: Mapping[str, Any]) -> dict[str, Any]:
@@ -316,10 +352,3 @@ def _project_route_overlap(value: Any) -> dict[str, Any]:
         ),
     }
 
-
-def _has_routed_overlap(value: Mapping[str, Any]) -> bool:
-    for field in ("shared_pip_count", "shared_tile_count"):
-        count = value.get(field)
-        if isinstance(count, int) and not isinstance(count, bool) and count > 0:
-            return True
-    return False
