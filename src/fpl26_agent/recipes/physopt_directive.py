@@ -14,6 +14,10 @@ from fpl26_agent.recipes.base import (
     RecipeScopeKind,
     stable_scope_digest,
 )
+from fpl26_agent.recipes.physopt_portfolio import (
+    ALLOWED_PHYSOPT_OPTION_NAMES,
+    PHYSOPT_OPTION_TO_ARG,
+)
 from fpl26_agent.sessions.vivado_session import CandidateGroupPhysOptRun
 from fpl26_agent.types import ActionId
 from fpl26_agent.recipes.physopt_timing_constraint import (
@@ -29,7 +33,12 @@ from fpl26_agent.recipes.physopt_timing_constraint import (
 
 PHYSOPT_DIRECTIVE_RECIPE_NAME = "physopt_directive"
 PHYSOPT_DIRECTIVE_RECIPE_VERSION = "physopt-directive-v1"
-PHYSOPT_DIRECTIVE_NAMES = (
+PHYSOPT_COMPREHENSIVE_DIRECTIVE = "ComprehensivePhysOpt"
+PHYSOPT_COMPREHENSIVE_OPTION_NAMES = ALLOWED_PHYSOPT_OPTION_NAMES
+PHYSOPT_COMPREHENSIVE_OPTION_ARGS = tuple(
+    PHYSOPT_OPTION_TO_ARG[name] for name in PHYSOPT_COMPREHENSIVE_OPTION_NAMES
+)
+PHYSOPT_VIVADO_DIRECTIVE_NAMES = (
     "Default",
     "Explore",
     "AggressiveExplore",
@@ -40,6 +49,14 @@ PHYSOPT_DIRECTIVE_NAMES = (
     "AlternateReplication",
     "AggressiveFanoutOpt",
     "RuntimeOptimized",
+)
+PHYSOPT_DIRECTIVE_NAMES = (
+    PHYSOPT_COMPREHENSIVE_DIRECTIVE,
+    *PHYSOPT_VIVADO_DIRECTIVE_NAMES[1:],
+)
+PHYSOPT_ACCEPTED_DIRECTIVE_NAMES = (
+    *PHYSOPT_DIRECTIVE_NAMES,
+    PHYSOPT_VIVADO_DIRECTIVE_NAMES[0],
 )
 PHYSOPT_DIRECTIVE_ACTION_IDS = {ActionId.PHYSOPT_DIRECTIVE.value}
 
@@ -60,6 +77,8 @@ class PhysoptDirectiveNormalizedParams:
 
     @property
     def physopt_command(self) -> str:
+        if self.directive == PHYSOPT_COMPREHENSIVE_DIRECTIVE:
+            return _comprehensive_physopt_command()
         return f"phys_opt_design -directive {self.directive}"
 
     def to_action_params(self) -> dict[str, Any]:
@@ -91,7 +110,7 @@ class PhysoptDirectiveNormalizedParams:
             "path_group_source": "none",
             "path_group_names": [],
             "target_candidate_group_ids": [],
-            "options": ["-directive", self.directive],
+            "options": list(_directive_options(self.directive)),
             "physopt_command": self.physopt_command,
             "timeout_sec": self.timeout_sec,
             "source_checkpoint_identity": source_checkpoint_identity,
@@ -168,13 +187,28 @@ class PhysoptDirectiveRecipe:
                 if temporary_constraint is None
                 else temporary_constraint.to_session_dict()
             )
-            physopt_run = request.vivado_session.run_physopt_directive_design(
-                preset_name=request.action_id,
-                directive=normalized.directive,
-                temporary_timing_constraint=session_temporary_constraint,
-                report_dir=_report_dir(request),
-                timeout_sec=normalized.timeout_sec,
-            )
+            if normalized.directive == PHYSOPT_COMPREHENSIVE_DIRECTIVE:
+                physopt_run = request.vivado_session.run_physopt_design(
+                    preset_name=request.action_id,
+                    physopt_directive=normalized.directive,
+                    physopt_mode="physopt_design",
+                    physopt_options=PHYSOPT_COMPREHENSIVE_OPTION_ARGS,
+                    path_group_names=(),
+                    target_candidate_group_ids=(),
+                    group_path_commands=(),
+                    cleanup_group_path_commands=(),
+                    temporary_timing_constraint=session_temporary_constraint,
+                    report_dir=_report_dir(request),
+                    timeout_sec=normalized.timeout_sec,
+                )
+            else:
+                physopt_run = request.vivado_session.run_physopt_directive_design(
+                    preset_name=request.action_id,
+                    directive=normalized.directive,
+                    temporary_timing_constraint=session_temporary_constraint,
+                    report_dir=_report_dir(request),
+                    timeout_sec=normalized.timeout_sec,
+                )
             request.vivado_session.save_checkpoint(request.scratch_checkpoint_path)
         except Exception as exc:
             return _failed_result(
@@ -221,7 +255,7 @@ def normalize_physopt_directive_params(
     if unexpected:
         raise ValueError(UNSUPPORTED_PHYSOPT_DIRECTIVE_PARAM)
     directive = params.get("directive")
-    if not isinstance(directive, str) or directive not in PHYSOPT_DIRECTIVE_NAMES:
+    if not isinstance(directive, str) or directive not in PHYSOPT_ACCEPTED_DIRECTIVE_NAMES:
         raise ValueError(INVALID_PHYSOPT_DIRECTIVE)
     if not isinstance(estimated_runtime_sec, int) or estimated_runtime_sec <= 0:
         raise ValueError("invalid_physopt_directive_timeout")
@@ -239,6 +273,24 @@ def normalize_physopt_directive_params(
 
 def is_physopt_directive_action(action_id: str) -> bool:
     return action_id in PHYSOPT_DIRECTIVE_ACTION_IDS
+
+
+def is_comprehensive_physopt_directive(directive: object) -> bool:
+    return directive == PHYSOPT_COMPREHENSIVE_DIRECTIVE
+
+
+def comprehensive_physopt_command() -> str:
+    return _comprehensive_physopt_command()
+
+
+def _directive_options(directive: str) -> tuple[str, ...]:
+    if directive == PHYSOPT_COMPREHENSIVE_DIRECTIVE:
+        return PHYSOPT_COMPREHENSIVE_OPTION_ARGS
+    return ("-directive", directive)
+
+
+def _comprehensive_physopt_command() -> str:
+    return " ".join(("phys_opt_design", *PHYSOPT_COMPREHENSIVE_OPTION_ARGS))
 
 
 def _action_params_with_effective_temporary_target(

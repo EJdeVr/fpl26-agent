@@ -89,6 +89,13 @@ class FeatureGateway:
                 code="feature_view_projection_error",
                 message=str(exc),
             )
+        except Exception as exc:
+            return PlannerBoundaryResponse.failure(
+                kind="feature_unavailable",
+                request_kind=request_kind(request),
+                code="feature_view_unavailable",
+                message=f"{exc.__class__.__name__}: {exc}",
+            )
         return PlannerBoundaryResponse.failure(
             kind="unsupported_request",
             request_kind=request_kind(request),

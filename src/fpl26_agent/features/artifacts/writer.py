@@ -70,8 +70,9 @@ def build_production_feature_artifacts(
         contracts.DERIVED_EVIDENCE_FLAGS_DIAGNOSTICS_ARTIFACT: _copy_json_like(
             derived_evidence_flags_diagnostics
         ),
-        contracts.FINAL_FEATURE_MATRIX_ARTIFACT: _copy_json_like(
-            final_feature_matrix_builder(feature_snapshot)
+        contracts.FINAL_FEATURE_MATRIX_ARTIFACT: _safe_final_feature_matrix(
+            final_feature_matrix_builder,
+            feature_snapshot,
         ),
     }
     artifacts[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT] = _copy_json_like(
@@ -85,6 +86,21 @@ def build_production_feature_artifacts(
 
 def _copy_json_like(value: Any) -> Any:
     return deepcopy(value)
+
+
+def _safe_final_feature_matrix(
+    builder: Callable[[Any], Mapping[str, Any]],
+    feature_snapshot: Any,
+) -> Mapping[str, Any]:
+    try:
+        return _copy_json_like(builder(feature_snapshot))
+    except Exception as exc:
+        return {
+            "available": False,
+            "reason": "feature_matrix_projection_failed",
+            "error_type": exc.__class__.__name__,
+            "message": str(exc),
+        }
 
 
 def _project_artifacts_for_policy(

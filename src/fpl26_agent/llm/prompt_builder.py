@@ -344,18 +344,13 @@ def _overlap_text(context: LlmPromptContext) -> str:
                 _json_block(_sanitize_prompt_payload(context.overlap_summary_with_group_context)),
             )
         )
-    similar_group_sentence = (
-        "When several critical groups have similar WNS, optimizing only the current worst group can leave the next group as the immediate global limiter. In that case, prefer including nearby critical groups, using a broader scope, or choosing a temporary target that avoids over-optimizing one group far beyond the others."
-        if context.enable_temporary_setup_wns_target
-        else "When several critical groups have similar WNS, optimizing only the current worst group can leave the next group as the immediate global limiter. In that case, prefer including nearby critical groups or using a broader scope."
-    )
     return "\n".join(
         (
-            "Overlap below compares the most critical group with other critical groups. High route overlap suggests groups may benefit from being optimized together.",
+            "Overlap below compares the most critical group with other critical groups. High route overlap, shared tiles, similar geometry, similar limiter type, congestion or pressure evidence, and recurring fingerprints suggest groups may benefit from being optimized together.",
             "",
-            "It can be runtime-efficient to include small additional path groups with the most critical group because one physopt pass may optimize them with less overhead than separate narrow actions.",
+            "It can be runtime-efficient to include multiple close-critical path groups with the most critical group when the evidence shows they share the same physical or timing limiter. If close-critical groups do not overlap in the summary, use prior attempt rationales, coordinates, and available group evidence to decide whether they appear to share the same limiter type; request extra features when that information would materially change the scope choice.",
             "",
-            similar_group_sentence,
+            "When many close-critical groups share approximately the same limiter type, global scope or a matching global directive may be more efficient than selecting many groups individually.",
             "",
             _json_block(_sanitize_prompt_payload(context.overlap_summary_with_group_context)),
         )
@@ -421,14 +416,9 @@ def _legal_actions_text(context: LlmPromptContext) -> str:
         different_items.append("scope")
     if context.enable_temporary_setup_wns_target:
         different_items.append("temporary target")
-    remaining_axes = ["mechanism"]
-    if action_path_targeting:
-        remaining_axes.append("scope")
-    if context.enable_temporary_setup_wns_target:
-        remaining_axes.append("timing-pressure change")
     lines.extend(
         (
-            f"Materially different is necessary but not sufficient. Do not choose an action merely because it has a different {_human_join(different_items)}. Choose another action only when current evidence identifies a specific remaining {_human_join(remaining_axes)} that prior attempts did not already test. If the rationale is mostly \"this is different from before,\" choose stop.",
+            _material_difference_text(context, different_items),
             "",
             _negative_evidence_text(context),
             "",
@@ -463,6 +453,12 @@ def _legal_actions_text(context: LlmPromptContext) -> str:
                 "",
                 _choose_physopt_definition_text(context),
                 "",
+            )
+        )
+        if action_path_targeting:
+            lines.extend((_path_group_targeting_guidance_text(), ""))
+        lines.extend(
+            (
                 "Options:",
                 *option_lines,
                 "",
@@ -472,7 +468,7 @@ def _legal_actions_text(context: LlmPromptContext) -> str:
         )
     lines.extend(
         (
-            "choose_physopt_directive runs phys_opt_design -directive <Directive>. Choose the directive most likely to improve the current contest-clock limiter based on the physical and timing evidence. Vivado mainly works near WNS/top timing problems and does not necessarily optimize every failing path.",
+            "choose_physopt_directive chooses one named global phys_opt_design strategy. Choose the directive most likely to improve the current contest-clock limiter based on the physical and timing evidence, prior QoR/runtime, and whether its directive-specific search style has already been tried on the same fingerprint. Vivado mainly works near WNS/top timing problems and does not necessarily optimize every failing path.",
             "",
             "Directives:",
             *directive_lines,
@@ -488,6 +484,30 @@ def _action_coverage_rule_text(context: LlmPromptContext) -> str:
         )
     return (
         "Do not treat directives as independent menu items or as a fixed checklist. At each iteration, choose the directive whose documented mechanism best matches the current worst limiter. A different directive name is useful only when current evidence identifies a matching, untested directive hypothesis for the recurring physical/timing fingerprint."
+    )
+
+
+def _material_difference_text(
+    context: LlmPromptContext,
+    different_items: Sequence[str],
+) -> str:
+    improvement_paths = []
+    if context.enable_choose_physopt:
+        improvement_paths.append("a directly matching untested mechanism")
+    else:
+        improvement_paths.append("a matching untested directive hypothesis")
+    improvement_paths.append(
+        "a directive-specific search style not already tried on this fingerprint"
+    )
+    if _path_group_action_targeting_enabled(context):
+        improvement_paths.append("a meaningful scope change")
+    if context.enable_temporary_setup_wns_target:
+        improvement_paths.append("a meaningful timing-pressure change")
+    return (
+        f"Materially different is necessary but not sufficient. Do not choose an action merely because it has a different {_human_join(different_items)}. "
+        "Choose another action when current evidence or prior QoR/runtime supports a plausible remaining improvement path for the current fingerprint: "
+        + _human_join(improvement_paths)
+        + '. If the rationale is mostly "this is different from before," choose stop.'
     )
 
 
@@ -521,13 +541,16 @@ def _coverage_reasoning_text(context: LlmPromptContext) -> str:
     if context.enable_temporary_setup_wns_target:
         axes.append("active slack band")
     axes.extend(("mechanism", "QoR result"))
-    path_phrase = (
-        "path eligibility"
-        if context.enable_temporary_setup_wns_target
-        else "top-failing path coverage"
-    )
+    if context.enable_temporary_setup_wns_target:
+        return (
+            "Reason separately about physical fingerprint, path eligibility, active top-failing path coverage, mechanism coverage, and result. "
+            "Vivado mainly optimizes paths near the temporary WNS/top-failing frontier of that action, so eligibility alone is weak coverage evidence for a later limiter if that limiter was not close to the active frontier when the prior action finished and did not appear as the same recurring fingerprint. "
+            f"Compare the current {_human_join_and(axes)} against all prior attempts, not only the immediately previous one. If a promoted action changed the worst-path fingerprint, the pre-action fingerprint is evidence for the limiter it moved, and the post-action WNS fingerprint is evidence for the limiter it exposed but did not keep moving. If either fingerprint later reappears, count that prior attempt again as evidence for the recurring limiter."
+        )
     return (
-        f"Reason separately about physical fingerprint, {path_phrase}, mechanism coverage, and result. Compare the current {_human_join_and(axes)} against all prior attempts, not only the immediately previous one. If a promoted action changed the worst-path fingerprint, prior attempts are strongest evidence for the fingerprint they acted on; if that older fingerprint later reappears, count those older attempts again as evidence for the recurring limiter."
+        "Reason separately about physical fingerprint, active top-failing path coverage, mechanism coverage, and result. "
+        "Vivado mainly optimizes paths near the WNS/top-failing frontier of that action, so a prior action is weak evidence for a later limiter if that limiter was not close to WNS when the prior action finished and did not appear as the same recurring fingerprint. "
+        f"Compare the current {_human_join_and(axes)} against all prior attempts, not only the immediately previous one. If a promoted action changed the worst-path fingerprint, the pre-action fingerprint is evidence for the limiter it moved, and the post-action WNS fingerprint is evidence for the limiter it exposed but did not keep moving. If either fingerprint later reappears, count that prior attempt again as evidence for the recurring limiter."
     )
 
 
@@ -558,9 +581,14 @@ def _retry_mechanism_text(context: LlmPromptContext) -> str:
         reason_parts = []
         if context.enable_temporary_setup_wns_target:
             reason_parts.append("outside the active slack band")
-        base = (
-            "Before retrying or skipping a directive mechanism such as exploration, fanout optimization, replication, retiming, hold fixing, or runtime-optimized cleanup, decide whether that directive hypothesis has been tested on the current recurring fingerprint. If it was tested and produced accepted-neutral or negligible Fmax gain on the same fingerprint, prefer stop or a genuinely different matching directive."
-        )
+        if context.enable_temporary_setup_wns_target:
+            base = (
+                "Before retrying or skipping a directive mechanism such as exploration, fanout optimization, replication, retiming, hold fixing, or runtime-optimized cleanup, decide whether that directive hypothesis has been tested on the current recurring fingerprint. If it was tested and produced accepted-neutral or negligible Fmax gain on the same fingerprint, prefer stop unless another directive offers a distinct search style with plausible QoR/runtime upside."
+            )
+        else:
+            base = (
+                "Before retrying or skipping a directive mechanism such as exploration, fanout optimization, replication, retiming, hold fixing, or runtime-optimized cleanup, decide whether that directive hypothesis has been tested on the current recurring fingerprint near that action's top-failing frontier. If it was tested and produced accepted-neutral or negligible Fmax gain on the same fingerprint, prefer stop unless another directive offers a distinct search style with plausible QoR/runtime upside. If the action mainly improved or stopped on a different WNS fingerprint, retrying the directive can be reasonable when it now matches the current limiter."
+            )
         if not reason_parts:
             return base
         return (
@@ -572,11 +600,29 @@ def _retry_mechanism_text(context: LlmPromptContext) -> str:
         reason_parts.append("out of scope")
     if context.enable_temporary_setup_wns_target:
         reason_parts.append("outside the active slack band")
-    if not reason_parts:
-        return "Before retrying or skipping a mechanism family such as fanout, replication, retiming, routing, placement, restructuring, clock optimization, hold fixing, critical-pin optimization, or critical-cell optimization, decide whether that specific mechanism has been directly tested on the current recurring fingerprint. Do not treat nearby option families as equivalent: critical_pin_opt is not critical_cell_opt, and retiming is not restructuring. If the best symptom-matched mechanism has not been directly tested on this fingerprint, one direct attempt can be reasonable; if it has already failed or produced negligible gain on the same fingerprint, prefer stop or a genuinely different matching mechanism."
-    return (
+    prefix = (
         "Before retrying or skipping a mechanism family such as fanout, replication, retiming, routing, placement, restructuring, clock optimization, hold fixing, critical-pin optimization, or critical-cell optimization, decide whether that specific mechanism has been directly tested on the current recurring fingerprint. Do not treat nearby option families as equivalent: critical_pin_opt is not critical_cell_opt, and retiming is not restructuring. "
-        f"If the best symptom-matched mechanism has not been directly tested on this fingerprint because the current critical paths were {_human_join(reason_parts)}, one direct attempt can be reasonable; if it has already failed or produced negligible gain on the same fingerprint, prefer stop or a genuinely different matching mechanism."
+        if context.enable_temporary_setup_wns_target
+        else "Before retrying or skipping a mechanism family such as fanout, replication, retiming, routing, placement, restructuring, clock optimization, hold fixing, critical-pin optimization, or critical-cell optimization, decide whether that specific mechanism has been directly tested on the current recurring fingerprint near that action's top-failing frontier. Do not treat nearby option families as equivalent: critical_pin_opt is not critical_cell_opt, and retiming is not restructuring. "
+    )
+    if not reason_parts:
+        return (
+            prefix
+            + "If the best symptom-matched mechanism has not been directly tested on this fingerprint, one direct attempt can be reasonable. If direct option-switch mechanisms have already failed or produced negligible gain on the same fingerprint, prefer stop unless an untried directive offers a distinct search style with plausible QoR/runtime upside."
+            + (
+                ""
+                if context.enable_temporary_setup_wns_target
+                else " If the prior action mainly improved or stopped on a different WNS fingerprint, retrying the mechanism can be reasonable when it now matches the current limiter."
+            )
+        )
+    return (
+        prefix
+        + f"If the best symptom-matched mechanism has not been directly tested on this fingerprint because the current critical paths were {_human_join(reason_parts)}, one direct attempt can be reasonable. If direct option-switch mechanisms have already failed or produced negligible gain on the same fingerprint, prefer stop unless an untried directive offers a distinct search style with plausible QoR/runtime upside."
+        + (
+            ""
+            if context.enable_temporary_setup_wns_target
+            else " If the prior action mainly improved or stopped on a different WNS fingerprint, retrying the mechanism can be reasonable when it now matches the current limiter."
+        )
     )
 
 
@@ -613,19 +659,26 @@ def _runtime_cost_text(context: LlmPromptContext) -> str:
 
 
 def _choose_physopt_relationship_text(context: LlmPromptContext) -> str:
+    comprehensive_sentence = (
+        " ComprehensivePhysOpt is equivalent to a global choose_physopt action with all available option switches selected."
+    )
     if _path_group_action_targeting_enabled(context):
         if context.enable_temporary_setup_wns_target:
-            return "Global choose_physopt is a valid middle ground between narrow path-group actions and broad directive actions. If evidence calls for a selected mechanism rather than a broad directive, consider global choose_physopt with the option family that best matches the current limiter. Global choose_physopt can make the same negative-slack paths eligible under the chosen temporary target, but selected option switches are restrictive mechanism tests, not equivalent to directive flows. Treat directive results as cautionary evidence, not proof that specific option families were exercised."
-        return "Global choose_physopt is a valid middle ground between narrow path-group actions and broad directive actions. If evidence calls for a selected mechanism rather than a broad directive, consider global choose_physopt with the option family that best matches the current limiter. Selected option switches are restrictive mechanism tests, not equivalent to directive flows. Treat directive results as cautionary evidence, not proof that specific option families were exercised."
+            return "Global choose_physopt is a valid middle ground between narrow path-group actions and broad directive actions. If evidence calls for a selected mechanism rather than a broad directive, consider global choose_physopt with the option family that best matches the current limiter. Global choose_physopt can make the same negative-slack paths eligible under the chosen temporary target, but selected option switches are restrictive mechanism tests, not equivalent to directive flows. Treat directive results as cautionary evidence, not proof that specific option families were exercised." + comprehensive_sentence
+        return "Global choose_physopt is a valid middle ground between narrow path-group actions and broad directive actions. If evidence calls for a selected mechanism rather than a broad directive, consider global choose_physopt with the option family that best matches the current limiter. Selected option switches are restrictive mechanism tests, not equivalent to directive flows. Treat directive results as cautionary evidence, not proof that specific option families were exercised." + comprehensive_sentence
     if context.enable_temporary_setup_wns_target:
-        return "choose_physopt is a valid middle ground between plain/default phys_opt_design and broad directive actions. Selected option switches can focus Vivado on the mechanism that best matches the current limiter while often costing less runtime than exploratory directives. choose_physopt can make the same negative-slack paths eligible under the chosen temporary target, but selected option switches are restrictive mechanism tests, not equivalent to directive flows. Treat directive results as cautionary evidence, not proof that specific option families were exercised."
-    return "choose_physopt is a valid middle ground between plain/default phys_opt_design and broad directive actions. Selected option switches can focus Vivado on the mechanism that best matches the current limiter while often costing less runtime than exploratory directives. Selected option switches are restrictive mechanism tests, not equivalent to directive flows. Treat directive results as cautionary evidence, not proof that specific option families were exercised."
+        return "choose_physopt is a valid middle ground between plain/default phys_opt_design and broad directive actions. Selected option switches can focus Vivado on the mechanism that best matches the current limiter while often costing less runtime than exploratory directives. choose_physopt can make the same negative-slack paths eligible under the chosen temporary target, but selected option switches are restrictive mechanism tests, not equivalent to directive flows. Treat directive results as cautionary evidence, not proof that specific option families were exercised." + comprehensive_sentence
+    return "choose_physopt is a valid middle ground between plain/default phys_opt_design and broad directive actions. Selected option switches can focus Vivado on the mechanism that best matches the current limiter while often costing less runtime than exploratory directives. Selected option switches are restrictive mechanism tests, not equivalent to directive flows. Treat directive results as cautionary evidence, not proof that specific option families were exercised." + comprehensive_sentence
 
 
 def _choose_physopt_definition_text(context: LlmPromptContext) -> str:
     if _path_group_action_targeting_enabled(context):
         return "choose_physopt runs phys_opt_design with zero or more option switches. Target may be global, most_critical_group, or explicit available groups. If target is global, Vivado may consider timing-critical negative-slack paths globally, but it still mainly works near WNS/top timing problems and does not necessarily optimize every failing path. If options is empty, this is plain/default post-route phys_opt_design. If options are supplied, Vivado runs only those selected optimizations; selected option switches are restrictive, not default-plus-extra."
     return "choose_physopt runs phys_opt_design with zero or more option switches. Vivado may consider timing-critical negative-slack paths globally, but it still mainly works near WNS/top timing problems and does not necessarily optimize every failing path. If options is empty, this is plain/default post-route phys_opt_design. If options are supplied, Vivado runs only those selected optimizations; selected option switches are restrictive, not default-plus-extra."
+
+
+def _path_group_targeting_guidance_text() -> str:
+    return "Use explicit group targeting when selected choose_physopt switches fit the current critical limiter and the selected group or group set has a focused physical/timing hypothesis: route overlap, tile overlap, common geometry, similar limiter type, congestion or pressure evidence, or a recurring fingerprint. Use global scope or a directive when that better matches the current limiter evidence, such as broad fanout/load distribution, broad repeated routing symptoms, retiming evidence, or unclear design-wide symptoms."
 
 
 def _option_selection_guidance_text() -> str:
@@ -661,11 +714,7 @@ def _temporary_wns_text(context: LlmPromptContext) -> str:
     if action_path_targeting:
         lines.extend(
             (
-                "For scoped path-group actions, choose the temporary target by first choosing the desired original-slack cutoff C. If the selected worst group has WNS W and the nearest important excluded group has WNS E, then C near E focuses work around catching the successor limiter, and the corresponding target is T = W - C. Do not choose a very negative T just because the selected group is far from timing-clean; that makes C closer to 0 and broadens the eligible tail. If the rationale claims a target is focused or bounded, it should compare C = W - T with the next excluded limiter or current group slack distribution.",
-                "",
-                "If the top critical path groups have very similar WNS values, treat them as evidence of a broad timing tail rather than a small isolated group problem. In that case, prefer global or broader actions with temporary_setup_wns_target_ns controlling how much of the tail remains active, instead of selecting a few specific path groups. Narrow group selection can leave similarly critical unselected paths behind and produce little global Fmax gain even when selected groups improve.",
-                "",
-                "Use explicit group targeting when the selected group is clearly more critical, structurally distinct, or has overlap/congestion evidence that makes local optimization likely to move global Fmax. When many groups are close together, use the temporary target to focus Vivado on the desired slack band across the whole contest clock.",
+                "For scoped path-group actions, choose the temporary target by first choosing the desired original-slack cutoff C, then set T = W - C where W is the current contest WNS. Use C to set a useful improvement band for the selected scope: enough pressure to make more than a tiny capped improvement, because very small scoped gains can be lost to fixed per-action overhead and may leave the same selected paths likely to reappear soon as the limiter; but keep the target plausible for the selected mechanism, group slack distribution, prior QoR gains, design size, and remaining runtime so the action does not spend excessive time pushing one scope far beyond the contest-clock benefit. Do not choose a very negative T just because the selected group is far from timing-clean; that makes C closer to 0 and broadens the eligible tail. If the rationale claims a target is focused or bounded, it should compare C = W - T with the selected group slack distribution and expected useful improvement.",
                 "",
             )
         )
@@ -732,7 +781,7 @@ def _extra_data_request_text() -> str:
     }
     return "\n".join(
         (
-            "You may request extra group features and/or route pressure for one or more available groups before choosing an action. Only request extra data if it will likely improve the decision. Prefer no extra request.",
+            "Sections 6 and 7 already provide group features and route pressure for the current most critical group. You may request extra group features and/or route pressure for other available groups before choosing an action. Only request extra data if it will likely improve the decision. Prefer no extra request. If you request extra data, use the follow-up rationale to summarize what you learned, including relevant xy coordinates and whether the groups appear to share the same limiter type, so later iterations can reuse that conclusion.",
             "",
             "Extra feature request schema:",
             _json_block(schema),
@@ -834,16 +883,24 @@ def _rationale_requirements_text(context: LlmPromptContext) -> str:
     sentences = [
         "In the rationale, briefly describe what the current worst path or critical region looks like using available evidence: xy coordinates, compact region shape, logic/routing balance, fanout, route pressure, and whether it appears to be the same physical limiter as previous attempts.",
     ]
-    approach_parts = ["what mechanism you are testing now"]
     if action_path_targeting:
-        approach_parts.append("what scope you are testing now")
-    if context.enable_temporary_setup_wns_target:
-        approach_parts.append("why the temporary target is appropriate")
-    sentences.append(
-        "Explain the chosen approach: which prior hypothesis you are keeping or rejecting, "
-        + _human_join_and(approach_parts)
-        + ", and what result would make you stop or change direction next."
-    )
+        if context.enable_temporary_setup_wns_target:
+            sentences.append(
+                "Explain the chosen approach: which prior hypothesis you are keeping or rejecting, what mechanism you are testing now, why the selected scope or group set matches the physical/timing evidence, why the temporary target is appropriate, and what result would make you stop or change direction next."
+            )
+        else:
+            sentences.append(
+                "Explain the chosen approach: which prior hypothesis you are keeping or rejecting, what mechanism you are testing now, why the selected scope or group set matches the physical/timing evidence, and what result would make you stop or change direction next."
+            )
+    else:
+        approach_parts = ["what mechanism you are testing now"]
+        if context.enable_temporary_setup_wns_target:
+            approach_parts.append("why the temporary target is appropriate")
+        sentences.append(
+            "Explain the chosen approach: which prior hypothesis you are keeping or rejecting, "
+            + _human_join_and(approach_parts)
+            + ", and what result would make you stop or change direction next."
+        )
     coverage_parts = ["the same recurring physical/timing fingerprint"]
     if action_path_targeting:
         coverage_parts.append("the same scope")
@@ -964,6 +1021,12 @@ def _sanitize_previous_attempt(
                 continue
             sanitized[text_key] = sanitized_delta
             continue
+        if (
+            not include_choose_physopt
+            and text_key == "rationale"
+            and _previous_attempt_uses_choose_physopt(attempt)
+        ):
+            continue
         sanitized_value = _sanitize_prompt_payload(
             value,
             preserve_params=True,
@@ -1080,6 +1143,14 @@ def _drop_choose_physopt_payload(value: Any) -> Any:
     return value
 
 
+def _previous_attempt_uses_choose_physopt(attempt: Mapping[str, Any]) -> bool:
+    action_id = attempt.get("action_id")
+    if isinstance(action_id, str) and action_id == "physopt.design":
+        return True
+    params = attempt.get("params")
+    return isinstance(params, Mapping) and "physopt_options" in params
+
+
 def _sanitize_prompt_payload(
     value: Any,
     *,
@@ -1120,10 +1191,223 @@ def _section(title: str, body: str) -> str:
     return f"## {title}\n\n{body.strip()}"
 
 
-def _json_block(payload: Any, *, sort_keys: bool = True) -> str:
+_PROMPT_JSON_SIGNATURE_ORDERS: tuple[tuple[frozenset[str], tuple[str, ...]], ...] = (
+    (
+        frozenset(("reference_group_id", "relationships")),
+        ("reference_group_id", "relationships"),
+    ),
+    (
+        frozenset(("candidate_group_id", "candidate_group_wns_ns")),
+        (
+            "candidate_group_id",
+            "candidate_group_wns_ns",
+            "candidate_group_best_slack_ns",
+            "candidate_group_path_count",
+            "candidate_group_endpoint_midpoint_xy",
+            "candidate_group_cell_bbox_tiles",
+            "shared_pip_count",
+            "shared_tile_count",
+            "candidate_pip_fraction",
+            "reference_pip_fraction",
+        ),
+    ),
+    (
+        frozenset(("candidate_group_id", "group_timing")),
+        (
+            "candidate_group_id",
+            "group",
+            "group_timing",
+            "worst_path",
+            "group_geometry",
+            "worst_path_geometry",
+            "group_routing",
+            "worst_path_routing",
+        ),
+    ),
+    (
+        frozenset(("worst_slack_ns", "best_slack_ns")),
+        (
+            "worst_slack_ns",
+            "best_slack_ns",
+            "median_slack_ns",
+            "tns_ns",
+            "path_count",
+            "failing_path_count",
+            "logic_levels",
+            "logic_delay_percent",
+            "net_delay_percent",
+            "setup_clock_skew_ns",
+            "hold_slack_min_ns",
+        ),
+    ),
+    (
+        frozenset(("slack_ns", "datapath_delay_ns")),
+        (
+            "seed_path_id",
+            "slack_ns",
+            "requirement_ns",
+            "datapath_delay_ns",
+            "logic_delay_ns",
+            "net_delay_ns",
+            "logic_delay_percent",
+            "net_delay_percent",
+            "logic_levels",
+            "setup_clock_skew_ns",
+            "hold_slack_min_ns",
+        ),
+    ),
+    (
+        frozenset(("launch_data_pin_xy", "endpoint_midpoint_xy")),
+        (
+            "launch_data_pin_xy",
+            "capture_data_pin_centroid_xy",
+            "capture_data_pin_spread_tiles",
+            "capture_endpoint_pin_count",
+            "endpoint_midpoint_xy",
+            "source_to_capture_centroid_distance_tiles",
+            "cell_bbox_tiles",
+            "logic_placement_balance",
+            "interior_logic_centroid_xy",
+            "hard_block_endpoint_mix",
+        ),
+    ),
+    (
+        frozenset(("xmin", "xmax", "ymin", "ymax")),
+        ("xmin", "xmax", "ymin", "ymax", "area_tiles2"),
+    ),
+    (
+        frozenset(("min_x", "max_x", "min_y", "max_y")),
+        ("min_x", "max_x", "min_y", "max_y", "area_tiles2"),
+    ),
+    (
+        frozenset(("candidate_group_id", "route_utilization_bbox_tiles")),
+        (
+            "candidate_group_id",
+            "route_utilization_bbox_tiles",
+            "routing_pip_utilization",
+            "sliding_window_pip_utilization",
+        ),
+    ),
+)
+
+_PROMPT_JSON_GENERAL_ORDER: tuple[str, ...] = (
+    "candidate_group_id",
+    "kind",
+    "group_id",
+    "reference_group_id",
+    "iteration",
+    "action_id",
+    "outcome",
+    "directive",
+    "options",
+    "target",
+    "mode",
+    "group_ids",
+    "rationale",
+    "debug",
+    "remaining_seconds",
+    "previous_action_runtimes",
+    "previous_attempts",
+    "global_before",
+    "global_after",
+    "params",
+    "temporary_setup_wns_target_ns",
+    "temporary_setup_wns_target_effective_ns",
+    "temporary_clock_worst_slack_after_ns",
+    "delta_fmax_mhz",
+    "delta_worst_slack_ns",
+    "full_controller_loop_runtime_sec",
+    "recipe_runtime_sec",
+    "rejection_reason",
+    "post_action_note",
+    "critical_region_summary",
+    "pre_action_worst_fingerprint",
+    "post_action_worst_fingerprint",
+    "group",
+    "group_timing",
+    "worst_path",
+    "group_geometry",
+    "worst_path_geometry",
+    "group_routing",
+    "worst_path_routing",
+    "clocking",
+    "implementation_state",
+    "timing",
+    "design_size",
+    "setup",
+    "hold",
+    "wns_ns",
+    "worst_slack_ns",
+    "best_slack_ns",
+    "median_slack_ns",
+    "tns_ns",
+    "fmax_mhz",
+    "num_failing_endpoints",
+    "path_count",
+    "failing_path_count",
+    "logic_levels",
+    "logic_delay_percent",
+    "net_delay_percent",
+    "setup_clock_skew_ns",
+    "hold_slack_min_ns",
+    "endpoint_midpoint_xy",
+    "launch_data_pin_xy",
+    "capture_data_pin_centroid_xy",
+    "capture_endpoint_pin_count",
+    "capture_data_pin_spread_tiles",
+    "cell_bbox_tiles",
+    "xmin",
+    "xmax",
+    "ymin",
+    "ymax",
+    "min_x",
+    "max_x",
+    "min_y",
+    "max_y",
+    "area_tiles2",
+    "interior_logic_centroid_xy",
+    "logic_placement_balance",
+    "source_to_capture_centroid_distance_tiles",
+    "hard_block_endpoint_mix",
+    "fanout",
+    "max_branch_fanout",
+    "branch_count",
+    "detour_ratio",
+    "routed_length_tiles",
+    "route_tile_count",
+    "route_pip_count",
+    "route_utilization_bbox_tiles",
+    "routing_pip_utilization",
+    "sliding_window_pip_utilization",
+    "relationships",
+    "candidate_group_wns_ns",
+    "candidate_group_best_slack_ns",
+    "candidate_group_path_count",
+    "candidate_group_endpoint_midpoint_xy",
+    "candidate_group_cell_bbox_tiles",
+    "shared_pip_count",
+    "shared_tile_count",
+    "candidate_pip_fraction",
+    "reference_pip_fraction",
+    "max",
+    "p90",
+    "median",
+    "min",
+    "total",
+    "available_pip_count",
+    "used_pip_count",
+    "used_pip_fraction",
+    "unique_routed_net_count",
+    "include_group_features",
+    "include_route_pressure",
+    "extra_feature_responses",
+)
+
+
+def _json_block(payload: Any, *, sort_keys: bool = False) -> str:
     try:
         return json.dumps(
-            payload,
+            _order_prompt_json_payload(payload),
             indent=2,
             sort_keys=sort_keys,
             ensure_ascii=True,
@@ -1131,6 +1415,30 @@ def _json_block(payload: Any, *, sort_keys: bool = True) -> str:
         )
     except (TypeError, ValueError) as exc:
         raise ValueError("payload is not JSON serializable") from exc
+
+
+def _order_prompt_json_payload(value: Any) -> Any:
+    if isinstance(value, Mapping):
+        ordered: dict[str, Any] = {}
+        normalized = {str(key): item for key, item in value.items()}
+        text_keys = list(normalized.keys())
+        text_key_set = set(text_keys)
+        priority: tuple[str, ...] = ()
+        for required_keys, candidate_order in _PROMPT_JSON_SIGNATURE_ORDERS:
+            if required_keys.issubset(text_key_set):
+                priority = candidate_order
+                break
+        ordered_keys: list[str] = []
+        for key in (*priority, *_PROMPT_JSON_GENERAL_ORDER):
+            if key in text_key_set and key not in ordered_keys:
+                ordered_keys.append(key)
+        ordered_keys.extend(sorted(key for key in text_keys if key not in ordered_keys))
+        for key in ordered_keys:
+            ordered[key] = _order_prompt_json_payload(normalized[key])
+        return ordered
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return [_order_prompt_json_payload(item) for item in value]
+    return value
 
 
 def _remaining_seconds_value(value: float | None) -> int | None:
@@ -1233,7 +1541,7 @@ def _described_lines(names: Sequence[str], descriptions: Mapping[str, str]) -> l
 
 _OPTION_DESCRIPTIONS = {
     "routing_opt": "post-route rerouting on timing-critical nets; use for net-delay or detour-dominated limiters",
-    "critical_pin_opt": "LUT input pin remapping/pin-swapping on timing-critical paths; not a substitute for critical-cell optimization",
+    "critical_pin_opt": "focused LUT input pin remapping/pin-swapping on timing-critical paths; useful as a low-risk cleanup option when critical paths include LUT/logic levels",
     "hold_fix": "hold-violation repair by adding data-path delay; use for hold problems, not generic Fmax improvement",
     "aggressive_hold_fix": "stronger hold-violation repair; use for serious hold risk",
     "clock_opt": "useful-skew clock optimization; consider only when adverse setup skew is a material limiter and hold margin is sufficient",
@@ -1243,9 +1551,9 @@ _OPTION_DESCRIPTIONS = {
 }
 
 _DIRECTIVE_DESCRIPTIONS = {
-    "Default": "default post-route phys_opt_design strategy",
-    "Explore": "broad global multi-pass optimization, including replication for very high fanout nets; useful when symptoms are broad or unclear",
-    "AggressiveExplore": "broad Explore-like optimization using different algorithms and more aggressive QoR goals",
+    "ComprehensivePhysOpt": "broad non-directive phys_opt_design strategy for general post-route cleanup across routing, placement, logic, clock-skew, pin, and cell-level optimizations; distinct from Explore/AggressiveExplore directive searches",
+    "Explore": "broad global multi-pass directive search using an Explore-specific algorithm mix, including replication for very high fanout nets",
+    "AggressiveExplore": "broad global multi-pass directive search using a different AggressiveExplore-specific algorithm mix with more aggressive QoR goals than Explore",
     "ExploreWithHoldFix": "broad exploration plus hold violation fixing; use mainly when hold risk matters",
     "ExploreWithAggressiveHoldFix": "broad exploration plus stronger hold fixing; use mainly for serious hold risk",
     "AddRetime": "default phys_opt_design flow with retiming; consider for register-bound or logic-depth limiters without strong replication/hard-block evidence",

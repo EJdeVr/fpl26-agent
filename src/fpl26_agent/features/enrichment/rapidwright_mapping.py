@@ -1657,7 +1657,7 @@ def _validate_geometry_block(geometry: Mapping[str, Any], field: str) -> None:
         total += value
     classified_count = mix.get("classified_endpoint_count")
     if isinstance(classified_count, int) and not isinstance(classified_count, bool) and classified_count > 0:
-        if abs(total - 1.0) > 0.000001:
+        if abs(total - 1.0) > 0.000005:
             raise RapidWrightMappingError(
                 f"{field}.hard_block_endpoint_mix fractions must sum to 1.0"
             )

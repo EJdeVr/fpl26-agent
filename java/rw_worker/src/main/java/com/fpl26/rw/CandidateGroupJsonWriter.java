@@ -1573,10 +1573,14 @@ final class CandidateGroupJsonWriter {
             return;
         }
         double count = mix.classifiedEndpointCount;
-        appendDoubleField(builder, "clb", mix.clbCount / count);
-        appendDoubleField(builder, "bram", mix.bramCount / count);
-        appendDoubleField(builder, "dsp", mix.dspCount / count);
-        appendDoubleField(builder, "uram", mix.uramCount / count);
+        double clb = roundJsonNumber(mix.clbCount / count);
+        double bram = roundJsonNumber(mix.bramCount / count);
+        double dsp = roundJsonNumber(mix.dspCount / count);
+        double uram = Math.max(0.0, Math.min(1.0, roundJsonNumber(1.0 - clb - bram - dsp)));
+        appendDoubleField(builder, "clb", clb);
+        appendDoubleField(builder, "bram", bram);
+        appendDoubleField(builder, "dsp", dsp);
+        appendDoubleField(builder, "uram", uram);
         appendIntField(builder, "classified_endpoint_count", mix.classifiedEndpointCount);
         appendIntField(builder, "unclassified_endpoint_count", mix.unclassifiedEndpointCount);
         appendBooleanField(builder, "available", true);
@@ -1701,7 +1705,7 @@ final class CandidateGroupJsonWriter {
         if (!Double.isFinite(value)) {
             throw new IllegalArgumentException("RapidWright enrichment produced non-finite geometry");
         }
-        double rounded = Math.rint(value * 1_000_000.0) / 1_000_000.0;
+        double rounded = roundJsonNumber(value);
         if (Math.abs(rounded) == 0.0) {
             rounded = 0.0;
         }
@@ -1716,6 +1720,10 @@ final class CandidateGroupJsonWriter {
             text = text.substring(0, text.length() - 1);
         }
         return text;
+    }
+
+    private static double roundJsonNumber(double value) {
+        return Math.rint(value * 1_000_000.0) / 1_000_000.0;
     }
 
     private static String sha256Prefix(String sha256) {

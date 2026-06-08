@@ -104,7 +104,7 @@ llm:
   prompt_timeout_sec: 120
   codex_cli_executable: codex
   codex_reasoning_effort: low
-  max_feature_request_rounds_per_iteration: 1
+  max_feature_request_rounds_per_iteration: 3
   prompt_enable_temporary_setup_wns_target: true
   prompt_enable_path_group_targeting: true
   prompt_enable_choose_physopt: true

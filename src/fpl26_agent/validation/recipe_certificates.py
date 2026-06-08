@@ -12,7 +12,12 @@ from jsonschema import Draft202012Validator
 
 from fpl26_agent.config import repo_root
 from fpl26_agent.recipes.base import RecipeScopeKind, stable_scope_digest
-from fpl26_agent.recipes.physopt_directive import PHYSOPT_DIRECTIVE_NAMES
+from fpl26_agent.recipes.physopt_directive import (
+    PHYSOPT_ACCEPTED_DIRECTIVE_NAMES,
+    PHYSOPT_COMPREHENSIVE_OPTION_ARGS,
+    comprehensive_physopt_command,
+    is_comprehensive_physopt_directive,
+)
 from fpl26_agent.recipes.physopt_portfolio import PHYSOPT_OPTION_TO_ARG
 from fpl26_agent.types import ActionId, EquivalenceReasonCode
 from fpl26_agent.utils.json_io import read_json
@@ -1698,7 +1703,7 @@ def _validate_physopt_directive_certificate(payload: Mapping[str, Any]) -> list[
     _expect(payload.get("recipe_name") == "physopt_directive", errors, "invalid physopt directive recipe_name")
     _expect(payload.get("scope_kind") == "physopt_design", errors, "invalid physopt directive scope_kind")
     _expect(
-        directive in PHYSOPT_DIRECTIVE_NAMES,
+        directive in PHYSOPT_ACCEPTED_DIRECTIVE_NAMES,
         errors,
         "physopt directive name is invalid",
     )
@@ -1732,14 +1737,19 @@ def _validate_physopt_directive_certificate(payload: Mapping[str, Any]) -> list[
         errors,
         "physopt directive must not list cleanup_group_path_commands",
     )
-    expected_options = ("-directive", str(directive))
+    if is_comprehensive_physopt_directive(directive):
+        expected_options = PHYSOPT_COMPREHENSIVE_OPTION_ARGS
+        expected_command = comprehensive_physopt_command()
+    else:
+        expected_options = ("-directive", str(directive))
+        expected_command = f"phys_opt_design -directive {directive}"
     _expect(
         tuple(scope_data.get("options") or ()) == expected_options,
         errors,
         "physopt directive options are not the deterministic command line",
     )
     _expect(
-        scope_data.get("physopt_command") == f"phys_opt_design -directive {directive}",
+        scope_data.get("physopt_command") == expected_command,
         errors,
         "physopt directive command is not deterministic",
     )

@@ -190,6 +190,10 @@ class FeatureProvider:
 
     def get_global_features(self) -> Mapping[str, Any]:
         result = self._get_clean_design_result()
+        try:
+            design_size = self._get_design_size_features()
+        except Exception:
+            design_size = None
         return self._cached_view(
             stage="global_features",
             schema_version=LLM_GLOBAL_CONTEXT_SCHEMA_VERSION,
@@ -197,7 +201,7 @@ class FeatureProvider:
             dependency_values=(result.feature_snapshot.global_context,),
             compute=lambda: build_global_feature_view(
                 result.feature_snapshot,
-                design_size=self._get_design_size_features(),
+                design_size=design_size,
             ),
         )
 
@@ -586,9 +590,17 @@ def _artifacts_with_final_feature_snapshot(
     final_artifacts[contracts.CANDIDATE_PATH_GROUP_SNAPSHOT_ARTIFACT] = deepcopy(
         feature_snapshot.candidate_path_group_snapshot
     )
-    final_artifacts[contracts.FINAL_FEATURE_MATRIX_ARTIFACT] = (
-        build_llm_feature_matrix(feature_snapshot)
-    )
+    try:
+        final_artifacts[contracts.FINAL_FEATURE_MATRIX_ARTIFACT] = (
+            build_llm_feature_matrix(feature_snapshot)
+        )
+    except Exception as exc:
+        final_artifacts[contracts.FINAL_FEATURE_MATRIX_ARTIFACT] = {
+            "available": False,
+            "reason": "feature_matrix_projection_failed",
+            "error_type": exc.__class__.__name__,
+            "message": str(exc),
+        }
     final_artifacts[contracts.FINAL_FEATURE_EXTRACTION_ARTIFACT] = (
         feature_snapshot.to_dict()
     )

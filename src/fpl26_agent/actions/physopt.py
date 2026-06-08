@@ -19,7 +19,7 @@ from fpl26_agent.actions.base import (
 from fpl26_agent.actions.presets import ActionPreset
 from fpl26_agent.recipes.base import RecipeExecutionRequest, RecipeExecutionResult
 from fpl26_agent.recipes.physopt_directive import (
-    PHYSOPT_DIRECTIVE_NAMES,
+    PHYSOPT_ACCEPTED_DIRECTIVE_NAMES,
     PhysoptDirectiveRecipe,
 )
 from fpl26_agent.recipes.physopt_portfolio import (
@@ -253,7 +253,7 @@ def _physopt_directive_params_schema() -> dict[str, Any]:
         "properties": {
             "directive": {
                 "type": "string",
-                "enum": list(PHYSOPT_DIRECTIVE_NAMES),
+                "enum": list(PHYSOPT_ACCEPTED_DIRECTIVE_NAMES),
             },
             TEMPORARY_SETUP_WNS_TARGET_PARAM: _temporary_setup_wns_target_schema(),
             "evidence_used": {

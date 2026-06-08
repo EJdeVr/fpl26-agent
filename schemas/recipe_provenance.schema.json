@@ -108,6 +108,7 @@
               "physopt_directive_name": {
                 "type": ["string", "null"],
                 "enum": [
+                  "ComprehensivePhysOpt",
                   "Default",
                   "Explore",
                   "AggressiveExplore",

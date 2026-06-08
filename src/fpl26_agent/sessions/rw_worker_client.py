@@ -37,6 +37,7 @@ from fpl26_agent.features.rapidwright_mapping import (
     RW_ROUTE_BRANCH_CANDIDATE_EVALUATION_LIMIT_DEFAULT,
     RW_ROUTE_PRESSURE_WINDOW_HEIGHT_TILES_DEFAULT,
     RW_ROUTE_PRESSURE_WINDOW_WIDTH_TILES_DEFAULT,
+    RapidWrightMappingError,
     build_path_group_predicate_mapping_payload,
     validate_design_size_features_report,
     validate_path_group_predicate_enrichment_report,
@@ -215,6 +216,25 @@ _DETOUR_MOVE_NUMBER_PARAM_FIELDS = (
 class RwWorkerResponse:
     request_id: str
     result: Mapping[str, Any]
+
+
+def _response_with_validation_warning(
+    response: RwWorkerResponse,
+    *,
+    stage: str,
+    error: BaseException,
+) -> RwWorkerResponse:
+    result = dict(response.result)
+    warnings = list(result.get("validation_warnings", []))
+    warnings.append(
+        {
+            "stage": stage,
+            "error_type": error.__class__.__name__,
+            "message": str(error),
+        }
+    )
+    result["validation_warnings"] = warnings
+    return RwWorkerResponse(request_id=response.request_id, result=result)
 
 
 class RwWorkerClientError(RuntimeError):
@@ -455,17 +475,24 @@ class RwWorkerClient:
             params=request_payload,
             timeout_sec=self.feature_timeout_sec,
         )
-        if mapping_only:
-            validate_path_group_predicate_mapping_report(
-                response.result,
-                checkpoint=checkpoint,
-                predicate_mapping_payload=request_payload,
-            )
-        else:
-            validate_path_group_predicate_enrichment_report(
-                response.result,
-                checkpoint=checkpoint,
-                predicate_mapping_payload=request_payload,
+        try:
+            if mapping_only:
+                validate_path_group_predicate_mapping_report(
+                    response.result,
+                    checkpoint=checkpoint,
+                    predicate_mapping_payload=request_payload,
+                )
+            else:
+                validate_path_group_predicate_enrichment_report(
+                    response.result,
+                    checkpoint=checkpoint,
+                    predicate_mapping_payload=request_payload,
+                )
+        except RapidWrightMappingError as exc:
+            response = _response_with_validation_warning(
+                response,
+                stage="enrich_candidate_path_groups",
+                error=exc,
             )
         return response
 
@@ -506,7 +533,14 @@ class RwWorkerClient:
             params=request_payload,
             timeout_sec=self.feature_timeout_sec,
         )
-        validate_route_pressure_features_report(response.result, checkpoint=checkpoint)
+        try:
+            validate_route_pressure_features_report(response.result, checkpoint=checkpoint)
+        except RapidWrightMappingError as exc:
+            response = _response_with_validation_warning(
+                response,
+                stage="compute_route_pressure_features",
+                error=exc,
+            )
         return response
 
     def compute_design_size_features(
@@ -526,7 +560,14 @@ class RwWorkerClient:
             params=request_payload,
             timeout_sec=self.feature_timeout_sec,
         )
-        validate_design_size_features_report(response.result, checkpoint=checkpoint)
+        try:
+            validate_design_size_features_report(response.result, checkpoint=checkpoint)
+        except RapidWrightMappingError as exc:
+            response = _response_with_validation_warning(
+                response,
+                stage="compute_design_size_features",
+                error=exc,
+            )
         return response
 
     def extract_path_group_seed_branches(

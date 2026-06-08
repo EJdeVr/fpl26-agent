@@ -201,7 +201,6 @@ def run_optimizer_loop(
                     )
                     break
                 if decision.kind == "invalid" or decision.action is None:
-                    status = "failed"
                     stop_reason = (
                         f"{ACTION_VALIDATION_FAILED}: "
                         f"{decision.reason or 'invalid_planner_decision'}"
@@ -234,7 +233,6 @@ def run_optimizer_loop(
                     action,
                 )
                 if validation_error is not None:
-                    status = "failed"
                     stop_reason = validation_error
                     iterations.append(
                         RuntimeIteration(

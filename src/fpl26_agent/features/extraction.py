@@ -703,6 +703,7 @@ def extract_feature_evidence(
     checkpoint = _checkpoint_payload(checkpoint_identity)
     checkpoint_id = _checkpoint_id(checkpoint, iteration=iteration)
     operations: list[dict[str, Any]] = []
+    feature_warnings: list[dict[str, Any]] = []
 
     def timed_operation(operation: str, details: Mapping[str, Any] | None = None):
         return _timed_operation(
@@ -887,13 +888,27 @@ def extract_feature_evidence(
                 ),
             )
             rapidwright_enrichment_report = dict(response.result)
-            validate_path_group_predicate_enrichment_report(
-                rapidwright_enrichment_report,
-                checkpoint=checkpoint_identity,
-                predicate_mapping_payload=predicate_mapping_payload,
-            )
-            rapidwright_mapping_report = dict(
-                rapidwright_enrichment_report.get("mapping_report", {})
+            try:
+                validate_path_group_predicate_enrichment_report(
+                    rapidwright_enrichment_report,
+                    checkpoint=checkpoint_identity,
+                    predicate_mapping_payload=predicate_mapping_payload,
+                )
+            except Exception as exc:
+                _record_feature_warning(
+                    feature_warnings,
+                    timeline=timeline,
+                    stage="validate_path_group_predicate_enrichment_report",
+                    error=exc,
+                )
+                _append_validation_warning(
+                    rapidwright_enrichment_report,
+                    stage="validate_path_group_predicate_enrichment_report",
+                    error=exc,
+                )
+            mapping_report = rapidwright_enrichment_report.get("mapping_report", {})
+            rapidwright_mapping_report = (
+                dict(mapping_report) if isinstance(mapping_report, Mapping) else {}
             )
             _apply_rapidwright_global_context_summaries(
                 global_context_payload,
@@ -925,37 +940,74 @@ def extract_feature_evidence(
         "build_cross_group_context",
         {"candidate_group_count": _candidate_group_count(candidate_snapshot)},
     ):
-        cross_group_result = build_cross_group_context(
-            snapshot=candidate_snapshot,
-            rapidwright_enrichment=rapidwright_enrichment_report,
-            global_context=global_context_payload,
-            config=extraction_config.cross_group,
-        )
-        candidate_snapshot = cross_group_result.candidate_path_group_snapshot
-        cross_group_context_diagnostics = cross_group_result.diagnostics
+        try:
+            cross_group_result = build_cross_group_context(
+                snapshot=candidate_snapshot,
+                rapidwright_enrichment=rapidwright_enrichment_report,
+                global_context=global_context_payload,
+                config=extraction_config.cross_group,
+            )
+            candidate_snapshot = cross_group_result.candidate_path_group_snapshot
+            cross_group_context_diagnostics = cross_group_result.diagnostics
+        except Exception as exc:
+            _record_feature_warning(
+                feature_warnings,
+                timeline=timeline,
+                stage="build_cross_group_context",
+                error=exc,
+            )
+            cross_group_context_diagnostics = _unavailable_feature_diagnostics(
+                "build_cross_group_context",
+                exc,
+            )
 
     with timed_operation(
         "add_derived_evidence_flags",
         {"candidate_group_count": _candidate_group_count(candidate_snapshot)},
     ):
-        evidence_flag_result = add_derived_evidence_flags(
-            snapshot=candidate_snapshot,
-            global_context=global_context_payload,
-            config=extraction_config.evidence_flags,
-        )
-        candidate_snapshot = evidence_flag_result.candidate_path_group_snapshot
-        derived_evidence_flags_diagnostics = evidence_flag_result.diagnostics
+        try:
+            evidence_flag_result = add_derived_evidence_flags(
+                snapshot=candidate_snapshot,
+                global_context=global_context_payload,
+                config=extraction_config.evidence_flags,
+            )
+            candidate_snapshot = evidence_flag_result.candidate_path_group_snapshot
+            derived_evidence_flags_diagnostics = evidence_flag_result.diagnostics
+        except Exception as exc:
+            _record_feature_warning(
+                feature_warnings,
+                timeline=timeline,
+                stage="add_derived_evidence_flags",
+                error=exc,
+            )
+            candidate_snapshot = _candidate_snapshot_with_default_evidence_flags(
+                candidate_snapshot
+            )
+            derived_evidence_flags_diagnostics = _unavailable_feature_diagnostics(
+                "add_derived_evidence_flags",
+                exc,
+            )
 
     with timed_operation(
         "validate_evidence_bundle",
         {"candidate_group_count": _candidate_group_count(candidate_snapshot)},
     ):
-        _validate_evidence_bundle(
-            global_context_payload,
-            candidate_snapshot,
-            rapidwright_mapping_report=rapidwright_mapping_report,
-            rapidwright_enrichment_report=rapidwright_enrichment_report,
-        )
+        try:
+            _validate_evidence_bundle(
+                global_context_payload,
+                candidate_snapshot,
+                rapidwright_mapping_report=rapidwright_mapping_report,
+                rapidwright_enrichment_report=rapidwright_enrichment_report,
+            )
+        except Exception as exc:
+            _record_feature_warning(
+                feature_warnings,
+                timeline=timeline,
+                stage="validate_evidence_bundle",
+                error=exc,
+            )
+    if feature_warnings:
+        global_context_payload["feature_extraction_warnings"] = feature_warnings
     feature_snapshot = EvidenceFeatureSnapshot(
         benchmark_id=benchmark_id,
         global_context=global_context_payload,
@@ -2543,6 +2595,78 @@ def _checkpoint_payload(
 def _checkpoint_id(checkpoint: Mapping[str, Any], *, iteration: int) -> str:
     sha256 = _non_empty_string(checkpoint.get("sha256"), "checkpoint_identity.sha256")
     return f"iter_{iteration:02d}_start_{sha256[:16]}"
+
+
+def _record_feature_warning(
+    warnings: list[dict[str, Any]],
+    *,
+    timeline: Any | None,
+    stage: str,
+    error: BaseException,
+) -> None:
+    warning = _feature_warning(stage, error)
+    warnings.append(warning)
+    _timeline_event(
+        timeline,
+        "feature_extraction.warning",
+        status="warning",
+        details=warning,
+        error=error,
+    )
+
+
+def _append_validation_warning(
+    payload: dict[str, Any],
+    *,
+    stage: str,
+    error: BaseException,
+) -> None:
+    warnings = list(payload.get("validation_warnings", []))
+    warnings.append(_feature_warning(stage, error))
+    payload["validation_warnings"] = warnings
+
+
+def _feature_warning(stage: str, error: BaseException) -> dict[str, Any]:
+    return {
+        "stage": stage,
+        "error_type": error.__class__.__name__,
+        "message": str(error),
+    }
+
+
+def _unavailable_feature_diagnostics(stage: str, error: BaseException) -> dict[str, Any]:
+    return {
+        "available": False,
+        "reason": "feature_calculation_failed",
+        **_feature_warning(stage, error),
+    }
+
+
+def _candidate_snapshot_with_default_evidence_flags(
+    candidate_snapshot: Mapping[str, Any],
+) -> dict[str, Any]:
+    snapshot = _copy_json_like(candidate_snapshot)
+    groups = snapshot.get("candidate_path_groups", [])
+    if not isinstance(groups, list):
+        return snapshot
+    default_flags = {
+        "route_dominated_by_delay_split": False,
+        "detour_supported_by_branch_geometry": False,
+        "congestion_overlap_present": False,
+        "high_fanout_branch_present": False,
+        "logic_depth_extreme_relative_to_sample": False,
+    }
+    for group in groups:
+        if not isinstance(group, dict):
+            continue
+        flags = group.get("derived_evidence_flags")
+        if isinstance(flags, Mapping):
+            updated = dict(default_flags)
+            updated.update({key: bool(flags.get(key)) for key in default_flags})
+            group["derived_evidence_flags"] = updated
+        else:
+            group["derived_evidence_flags"] = dict(default_flags)
+    return snapshot
 
 
 @contextmanager

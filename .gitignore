@@ -20,7 +20,8 @@ tools/code_health/
 tools/feature_extraction/_work/
 tools/feature_extraction/outputs/
 tools/feature_extraction/tmp/
-tools/benchmark/*.local.yaml
+tools/benchmark/*.yaml
+tools/benchmark/*.yml
 tools/tmp/*.local.yaml
 tools/tmp/generated_clock_probe_runs/
 tools/legacy_development/

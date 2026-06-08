@@ -722,7 +722,7 @@ def load_config(
             max_feature_request_rounds_per_iteration=_optional_positive_int(
                 llm_raw,
                 "max_feature_request_rounds_per_iteration",
-                default=1,
+                default=3,
             ),
             prompt_enable_temporary_setup_wns_target=_optional_bool(
                 llm_raw,

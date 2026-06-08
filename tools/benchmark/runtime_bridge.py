@@ -272,7 +272,7 @@ class BenchmarkLlmArtifactWriter:
 
     def __call__(self, payload: Mapping[str, Any]) -> Mapping[str, Any] | None:
         event = payload.get("event")
-        if event not in {"prompt", "response"}:
+        if event not in {"prompt", "response", "controller_message"}:
             return None
         if (
             not self._write_enabled
@@ -280,7 +280,13 @@ class BenchmarkLlmArtifactWriter:
             and not self._print_previous_attempts
         ):
             return None
-        text_key = "prompt" if event == "prompt" else "raw_response"
+        text_key = (
+            "prompt"
+            if event == "prompt"
+            else "raw_response"
+            if event == "response"
+            else "message"
+        )
         text = payload.get(text_key)
         if not isinstance(text, str):
             text = "" if text is None else str(text)
@@ -289,7 +295,13 @@ class BenchmarkLlmArtifactWriter:
         turn = _artifact_index_value(payload.get("call_index"))
         artifact_ref = None
         if self._write_enabled:
-            suffix = "prompt.txt" if event == "prompt" else "response.txt"
+            suffix = (
+                "prompt.txt"
+                if event == "prompt"
+                else "response.txt"
+                if event == "response"
+                else "controller.txt"
+            )
             path = (
                 self._artifact_root
                 / f"iter_{iteration:04d}_round_{round_index:02d}_turn_{turn:02d}.{suffix}"
@@ -310,7 +322,9 @@ class BenchmarkLlmArtifactWriter:
                 "path": str(path),
                 "sha256": payload.get("prompt_hash")
                 if event == "prompt"
-                else payload.get("raw_response_hash"),
+                else payload.get("raw_response_hash")
+                if event == "response"
+                else None,
             }
         if self._print_conversation:
             self._print_record(
@@ -330,7 +344,7 @@ class BenchmarkLlmArtifactWriter:
                     round_index=round_index,
                     turn=turn,
                 )
-            else:
+            elif event == "response":
                 self._print_record(
                     event=event,
                     text=text,
@@ -413,10 +427,21 @@ class BenchmarkLlmArtifactWriter:
             "backend": payload.get("backend"),
             "text_artifact_path": str(path),
         }
+        conversation_messages = payload.get("conversation_messages")
+        if isinstance(conversation_messages, Sequence) and not isinstance(
+            conversation_messages,
+            (str, bytes, bytearray),
+        ):
+            record["conversation_messages"] = [
+                dict(item) for item in conversation_messages if isinstance(item, Mapping)
+            ]
+        turn_kind = payload.get("turn_kind")
+        if isinstance(turn_kind, str) and turn_kind:
+            record["turn_kind"] = turn_kind
         if event == "prompt":
             record["prompt_sha256"] = payload.get("prompt_hash")
             record["prompt"] = text
-        else:
+        elif event == "response":
             record["response_sha256"] = payload.get("raw_response_hash")
             record["raw_response"] = text
             record["duration_sec"] = payload.get("duration_sec")
@@ -424,6 +449,10 @@ class BenchmarkLlmArtifactWriter:
             record["decoded_intent"] = payload.get("decoded_intent")
             record["error"] = payload.get("error") or payload.get("failure_reason")
             record["backend_metadata"] = payload.get("backend_metadata")
+        else:
+            record["message"] = text
+            record["message_role"] = payload.get("message_role")
+            record["message_kind"] = payload.get("message_kind")
         self._conversation_jsonl.parent.mkdir(parents=True, exist_ok=True)
         with self._conversation_jsonl.open("a", encoding="utf-8", newline="\n") as handle:
             handle.write(json.dumps(record, sort_keys=True))
@@ -701,6 +730,24 @@ class TracedCandidateStore(CandidateStore):
             },
         )
         return path
+
+
+def _load_candidate_records(path: Path) -> list[dict[str, Any]]:
+    if not path.is_file():
+        return []
+    records: list[dict[str, Any]] = []
+    with path.open("r", encoding="utf-8") as handle:
+        for line in handle:
+            text = line.strip()
+            if not text:
+                continue
+            try:
+                payload = json.loads(text)
+            except json.JSONDecodeError:
+                continue
+            if isinstance(payload, Mapping):
+                records.append(dict(payload))
+    return records
 
 
 def validate_scenario_actions(
@@ -1390,6 +1437,29 @@ def run_one_scenario(
         ),
         timeline.events,
     )
+    record_candidate_records = (
+        _load_candidate_records(paths.candidates_jsonl)
+        if result is None
+        else list(result.candidate_records)
+    )
+    record_promoted_count = (
+        None
+        if result is None and not record_candidate_records
+        else sum(
+            1
+            for candidate in record_candidate_records
+            if candidate.get("outcome") == CandidateOutcome.PROMOTED.value
+        )
+    )
+    record_accepted_neutral_count = (
+        None
+        if result is None and not record_candidate_records
+        else sum(
+            1
+            for candidate in record_candidate_records
+            if candidate.get("outcome") == CandidateOutcome.ACCEPTED_NEUTRAL.value
+        )
+    )
     record = {
         "record_type": "dcp_scenario",
         "run_id": run_id,
@@ -1437,11 +1507,9 @@ def run_one_scenario(
         "input_before": None if input_before is None else input_before.to_dict(),
         "input_after": None if input_after is None else input_after.to_dict(),
         "final_official": None if final_identity is None else final_identity.to_dict(),
-        "candidate_count": 0 if result is None else result.candidate_count,
-        "promoted_count": None if result is None else result.promoted_count,
-        "accepted_neutral_count": (
-            None if result is None else result.accepted_neutral_count
-        ),
+        "candidate_count": len(record_candidate_records),
+        "promoted_count": record_promoted_count,
+        "accepted_neutral_count": record_accepted_neutral_count,
         "stop_reason": None if result is None else result.stop_reason,
         "event_counts": event_counts,
         "tool_state_evidence": tool_state_evidence(event_counts, result=result),
@@ -1453,7 +1521,7 @@ def run_one_scenario(
         "lifecycle_working_best_paths": [
             str(path) for path in lifecycle_working_best_dcps(paths.scratch_root)
         ],
-        "candidate_results": [] if result is None else list(result.candidate_records),
+        "candidate_results": record_candidate_records,
         "recipe_provenance_artifact_paths": (
             [] if result is None else [str(path) for path in result.artifacts["recipe_provenance_artifact_paths"]]
         ),

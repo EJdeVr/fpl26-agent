@@ -69,20 +69,29 @@ class LlmPlanner(ActionPlanner):
         if initial.failure_reason is not None:
             return self._invalid(initial.failure_reason, trace)
 
-        extra_feature_responses: tuple[Mapping[str, Any], ...] = ()
+        prompt_context = self._prompt_context(
+            request=request,
+            initial=initial,
+            extra_feature_responses=(),
+            feature_request_round_index=0,
+        )
+        conversation = _Conversation(
+            initial_prompt=render_llm_prompt(prompt_context),
+            capabilities=_prompt_capabilities(self.llm_config),
+        )
+        feature_cache: dict[tuple[str, bool, bool], Mapping[str, Any]] = {}
         feature_request_rounds = 0
-        intent: LlmIntent | None = None
+        feature_request_followups = 0
+        action_correction_followups = 0
+        max_feature_rounds = _feature_request_round_limit(self.llm_config)
 
         while True:
-            prompt_context = self._prompt_context(
-                request=request,
-                initial=initial,
-                extra_feature_responses=extra_feature_responses,
-                feature_request_round_index=feature_request_rounds,
-            )
-            prompt = render_llm_prompt(prompt_context)
+            if len(conversation.backend_turns) > _max_conversation_backend_turns(
+                max_feature_rounds
+            ):
+                return self._invalid("llm planner conversation turn limit exceeded", trace)
             decoded = self._call_and_decode_with_corrections(
-                prompt,
+                conversation,
                 trace,
                 planning_request=request,
                 feature_request_round_index=feature_request_rounds,
@@ -90,27 +99,73 @@ class LlmPlanner(ActionPlanner):
             if decoded.failure_reason is not None:
                 return self._invalid(decoded.failure_reason, trace)
             intent = decoded.intent
+            if intent is None:
+                return self._invalid("llm planner produced no intent", trace)
 
-            if not isinstance(intent, RequestMoreFeaturesIntent):
-                break
-            max_rounds = _feature_request_round_limit(self.llm_config)
-            if feature_request_rounds >= max_rounds:
+            if isinstance(intent, RequestMoreFeaturesIntent):
+                feature_result = self._handle_feature_request(
+                    dispatcher=dispatcher,
+                    intent=intent,
+                    trace=trace,
+                    cache=feature_cache,
+                    feature_request_rounds=feature_request_rounds,
+                    max_rounds=max_feature_rounds,
+                )
+                if feature_result.failure_reason is not None:
+                    return self._invalid(feature_result.failure_reason, trace)
+                if feature_result.counts_as_round:
+                    feature_request_rounds += 1
+                    trace.feature_request_rounds = feature_request_rounds
+                else:
+                    feature_request_followups += 1
+                    if feature_request_followups > _max_soft_feature_followups():
+                        return self._stop(
+                            "feature request budget exhausted; no final action selected",
+                            trace,
+                        )
+                conversation.add_controller_message(
+                    feature_result.message,
+                    kind=feature_result.message_kind,
+                )
+                self._record_controller_message(
+                    conversation.messages[-1],
+                    trace,
+                    planning_request=request,
+                    feature_request_round_index=feature_request_rounds,
+                    call_index=len(trace.llm_calls),
+                )
+                continue
+
+            feature_request_followups = 0
+            decision_result = self._decision_from_final_intent(
+                dispatcher,
+                intent,
+                trace,
+            )
+            if decision_result.decision is not None:
                 trace.feature_request_rounds = feature_request_rounds
+                return decision_result.decision
+            action_correction_followups += 1
+            if action_correction_followups > _max_action_correction_followups():
                 return self._invalid(
-                    f"feature request round limit exceeded: {max_rounds}",
+                    decision_result.failure_reason or "llm action correction limit exceeded",
                     trace,
                 )
-            feature_request_rounds += 1
-            trace.feature_request_rounds = feature_request_rounds
-            extra = self._dispatch_extra_features(dispatcher, intent, trace)
-            if extra.failure_reason is not None:
-                return self._invalid(extra.failure_reason, trace)
-            extra_feature_responses = extra_feature_responses + extra.records
-
-        if intent is None:
-            return self._invalid("llm planner produced no intent", trace)
-        trace.feature_request_rounds = feature_request_rounds
-        return self._decision_from_final_intent(dispatcher, intent, trace)
+            conversation.add_controller_message(
+                _action_validation_followup_text(
+                    error=decision_result.failure_reason or "action validation failed",
+                    capabilities=conversation.capabilities,
+                    debug=_llm_debug(self.llm_config),
+                ),
+                kind="action_validation_error",
+            )
+            self._record_controller_message(
+                conversation.messages[-1],
+                trace,
+                planning_request=request,
+                feature_request_round_index=feature_request_rounds,
+                call_index=len(trace.llm_calls),
+            )
 
     def _initial_features(
         self,
@@ -118,31 +173,37 @@ class LlmPlanner(ActionPlanner):
         trace: _TraceBuilder,
     ) -> "_InitialFeatures":
         global_response = _dispatch_required(dispatcher, GetGlobalFeatures(), trace)
-        if global_response.failure_reason is not None:
-            return _InitialFeatures(failure_reason=global_response.failure_reason)
+        global_features = _response_payload_or_unavailable(
+            global_response,
+            feature_name="global_features",
+        )
 
         group_response = _dispatch_required(dispatcher, ListPathGroups(), trace)
-        if group_response.failure_reason is not None:
-            return _InitialFeatures(failure_reason=group_response.failure_reason)
+        group_index = _response_payload_or_unavailable(
+            group_response,
+            feature_name="path_group_index",
+        )
 
         most_critical_response = _dispatch_required(
             dispatcher,
             GetMostCriticalGroupFeatures(),
             trace,
         )
-        if most_critical_response.failure_reason is not None:
-            return _InitialFeatures(failure_reason=most_critical_response.failure_reason)
+        most_critical_group = _response_payload_or_unavailable(
+            most_critical_response,
+            feature_name="most_critical_group_features",
+        )
 
         overlap_response = _dispatch_required(
             dispatcher,
             GetOverlapSummaryWithGroupContext(),
             trace,
         )
-        if overlap_response.failure_reason is not None:
-            return _InitialFeatures(failure_reason=overlap_response.failure_reason)
+        overlap_summary = _response_payload_or_unavailable(
+            overlap_response,
+            feature_name="overlap_summary_with_group_context",
+        )
 
-        group_index = group_response.response.payload or {}
-        most_critical_group = most_critical_response.response.payload
         most_critical_group_id = _most_critical_group_id(most_critical_group)
         route_pressure_payload: Mapping[str, Any] | None = None
         if most_critical_group_id is not None:
@@ -156,16 +217,17 @@ class LlmPlanner(ActionPlanner):
                 ),
                 trace,
             )
-            if route_response.failure_reason is not None:
-                return _InitialFeatures(failure_reason=route_response.failure_reason)
-            route_pressure_payload = route_response.response.payload
+            route_pressure_payload = _response_payload_or_unavailable(
+                route_response,
+                feature_name="most_critical_route_pressure",
+            )
 
         return _InitialFeatures(
-            global_features=global_response.response.payload,
+            global_features=global_features,
             group_index=group_index,
             most_critical_group_features=most_critical_group,
             most_critical_route_pressure=route_pressure_payload,
-            overlap_summary_with_group_context=overlap_response.response.payload,
+            overlap_summary_with_group_context=overlap_summary,
             available_group_ids=available_group_ids_from_group_index(group_index),
         )
 
@@ -220,19 +282,24 @@ class LlmPlanner(ActionPlanner):
 
     def _call_backend(
         self,
-        prompt: str,
+        conversation: "_Conversation",
         trace: "_TraceBuilder",
         *,
         planning_request: PlanningRequest,
         feature_request_round_index: int,
     ) -> "_BackendCall":
+        prompt = conversation.backend_prompt()
         llm_request = LlmRequest(
             prompt=prompt,
             timeout_sec=_prompt_timeout_sec(self.llm_config),
             debug=_llm_debug(self.llm_config),
             reasoning_effort=_reasoning_effort(self.llm_config),
         )
-        call_index = trace.add_prompt(prompt)
+        call_index = trace.add_prompt(
+            prompt,
+            turn_kind=conversation.next_turn_kind,
+            conversation_messages=conversation.messages_json(),
+        )
         prompt_artifact = self._write_artifact(
             {
                 "event": "prompt",
@@ -244,6 +311,8 @@ class LlmPlanner(ActionPlanner):
                 "feature_request_round": feature_request_round_index,
                 "prompt_hash": trace.prompt_hashes[-1],
                 "prompt": prompt,
+                "turn_kind": conversation.next_turn_kind,
+                "conversation_messages": conversation.messages_json(),
             }
         )
         if prompt_artifact:
@@ -254,17 +323,16 @@ class LlmPlanner(ActionPlanner):
 
     def _call_and_decode_with_corrections(
         self,
-        prompt: str,
+        conversation: "_Conversation",
         trace: "_TraceBuilder",
         *,
         planning_request: PlanningRequest,
         feature_request_round_index: int,
     ) -> "_DecodedIntentResult":
-        current_prompt = prompt
         correction_attempt = 0
         while True:
             backend_call = self._call_backend(
-                current_prompt,
+                conversation,
                 trace,
                 planning_request=planning_request,
                 feature_request_round_index=feature_request_round_index,
@@ -279,6 +347,7 @@ class LlmPlanner(ActionPlanner):
                     error=response.failure_reason,
                 )
                 return _DecodedIntentResult(failure_reason=response.failure_reason)
+            conversation.add_assistant_message(response.raw_text)
             try:
                 intent = decode_llm_intent(
                     response.raw_text,
@@ -294,19 +363,29 @@ class LlmPlanner(ActionPlanner):
                     error=error,
                 )
                 correction_attempt += 1
-                correction_prompt = _correction_prompt(
-                    original_prompt=prompt,
+                correction_text = _correction_text(
                     raw_response=response.raw_text,
                     error=str(exc),
                     correction_attempt=correction_attempt,
                     debug=_llm_debug(self.llm_config),
+                    capabilities=conversation.capabilities,
                 )
                 trace.add_correction(
                     error=error,
                     correction_attempt=correction_attempt,
                     correction_kind=_correction_kind(response.raw_text, str(exc)),
                 )
-                current_prompt = correction_prompt
+                conversation.add_controller_message(
+                    correction_text,
+                    kind="decode_correction",
+                )
+                self._record_controller_message(
+                    conversation.messages[-1],
+                    trace,
+                    planning_request=planning_request,
+                    feature_request_round_index=feature_request_round_index,
+                    call_index=len(trace.llm_calls),
+                )
                 continue
             trace.set_decoded_intent(intent)
             self._record_response_artifact(
@@ -352,17 +431,71 @@ class LlmPlanner(ActionPlanner):
         if response_artifact:
             trace.set_response_artifact(backend_call.call_index, response_artifact)
 
+    def _record_controller_message(
+        self,
+        message: "_ConversationMessage",
+        trace: "_TraceBuilder",
+        *,
+        planning_request: PlanningRequest,
+        feature_request_round_index: int,
+        call_index: int,
+    ) -> None:
+        artifact = self._write_artifact(
+            {
+                "event": "controller_message",
+                "backend": trace.backend,
+                "iteration_index": planning_request.iteration_index,
+                "scenario_id": planning_request.scenario_id,
+                "benchmark_id": planning_request.benchmark_id,
+                "call_index": call_index,
+                "feature_request_round": feature_request_round_index,
+                "message": message.content,
+                "message_role": message.role,
+                "message_kind": message.kind,
+                "conversation_messages": [message.to_json_dict()],
+            }
+        )
+        trace.add_controller_message(message, artifact)
+
     def _write_artifact(self, payload: Mapping[str, Any]) -> Mapping[str, Any] | None:
         if self.artifact_sink is None:
             return None
         return self.artifact_sink(payload)
 
-    def _dispatch_extra_features(
+    def _handle_feature_request(
         self,
+        *,
         dispatcher: PlannerBoundaryDispatcher,
         intent: RequestMoreFeaturesIntent,
         trace: "_TraceBuilder",
-    ) -> "_ExtraFeatureResult":
+        cache: dict[tuple[str, bool, bool], Mapping[str, Any]],
+        feature_request_rounds: int,
+        max_rounds: int,
+    ) -> "_FeatureRequestHandlingResult":
+        request_payload = intent.to_json_dict()
+        cached_records = _cached_feature_records(intent, cache)
+        if cached_records is not None:
+            return _FeatureRequestHandlingResult(
+                message=_feature_result_message(
+                    request_payload=request_payload,
+                    records=cached_records,
+                    status="reused_cached_feature_response",
+                    allow_more_features=feature_request_rounds < max_rounds,
+                ),
+                message_kind="feature_result_cached",
+                counts_as_round=False,
+            )
+        if feature_request_rounds >= max_rounds:
+            return _FeatureRequestHandlingResult(
+                message=_feature_budget_message(
+                    request_payload=request_payload,
+                    max_rounds=max_rounds,
+                    capabilities=_prompt_capabilities(self.llm_config),
+                    debug=_llm_debug(self.llm_config),
+                ),
+                message_kind="feature_request_budget_exhausted",
+                counts_as_round=False,
+            )
         records: list[Mapping[str, Any]] = []
         for group_id in intent.group_ids:
             record: dict[str, Any] = {"group_id": group_id}
@@ -373,7 +506,17 @@ class LlmPlanner(ActionPlanner):
                     trace,
                 )
                 if group_response.failure_reason is not None:
-                    return _ExtraFeatureResult(failure_reason=group_response.failure_reason)
+                    return _FeatureRequestHandlingResult(
+                        message=_feature_request_error_message(
+                            request_payload=request_payload,
+                            response=group_response.response,
+                            capabilities=_prompt_capabilities(self.llm_config),
+                            debug=_llm_debug(self.llm_config),
+                            allow_more_features=feature_request_rounds < max_rounds,
+                        ),
+                        message_kind="feature_request_error",
+                        counts_as_round=False,
+                    )
                 record["group_features"] = group_response.response.payload
             if intent.include_route_pressure:
                 route_response = _dispatch_required(
@@ -387,21 +530,48 @@ class LlmPlanner(ActionPlanner):
                     trace,
                 )
                 if route_response.failure_reason is not None:
-                    return _ExtraFeatureResult(failure_reason=route_response.failure_reason)
+                    return _FeatureRequestHandlingResult(
+                        message=_feature_request_error_message(
+                            request_payload=request_payload,
+                            response=route_response.response,
+                            capabilities=_prompt_capabilities(self.llm_config),
+                            debug=_llm_debug(self.llm_config),
+                            allow_more_features=feature_request_rounds < max_rounds,
+                        ),
+                        message_kind="feature_request_error",
+                        counts_as_round=False,
+                    )
                 record["route_pressure"] = route_response.response.payload
             records.append(record)
-        return _ExtraFeatureResult(records=tuple(records))
+        result_records = tuple(records)
+        _store_feature_records(intent, result_records, cache)
+        return _FeatureRequestHandlingResult(
+            message=_feature_result_message(
+                request_payload=request_payload,
+                records=result_records,
+                status="fresh_feature_response",
+                allow_more_features=(feature_request_rounds + 1) < max_rounds,
+            ),
+            message_kind="feature_result",
+            counts_as_round=True,
+        )
 
     def _decision_from_final_intent(
         self,
         dispatcher: PlannerBoundaryDispatcher,
         intent: LlmIntent,
         trace: "_TraceBuilder",
-    ) -> PlannerDecision:
+    ) -> "_DecisionHandlingResult":
         if isinstance(intent, StopIntent):
             decision = PlannerDecision.stop(intent.reason, raw_response=trace.payload())
             self._emit_trace(decision.raw_response)
-            return decision
+            return _DecisionHandlingResult(decision=decision)
+        mode_failure = _intent_mode_failure(
+            intent,
+            _prompt_capabilities(self.llm_config),
+        )
+        if mode_failure is not None:
+            return _DecisionHandlingResult(failure_reason=mode_failure)
         if isinstance(intent, ChoosePhysoptIntent):
             action_request = BoundaryPhysoptRequest(
                 target=PhysoptTarget(
@@ -420,24 +590,33 @@ class LlmPlanner(ActionPlanner):
                 rationale=intent.rationale,
             )
             return self._action_decision(dispatcher, action_request, trace)
-        return self._invalid(f"unexpected final intent: {type(intent).__name__}", trace)
+        return _DecisionHandlingResult(
+            failure_reason=f"unexpected final intent: {type(intent).__name__}"
+        )
 
     def _action_decision(
         self,
         dispatcher: PlannerBoundaryDispatcher,
         action_request: PlannerBoundaryRequest,
         trace: "_TraceBuilder",
-    ) -> PlannerDecision:
+    ) -> "_DecisionHandlingResult":
         response = dispatcher.handle(action_request)
         trace.add_boundary_response(action_request, response)
         if not response.ok:
-            return self._invalid(_response_error_reason(response), trace)
+            return _DecisionHandlingResult(failure_reason=_response_error_reason(response))
         if response.planned_action is None:
-            return self._invalid("boundary action response missing planned_action", trace)
+            return _DecisionHandlingResult(
+                failure_reason="boundary action response missing planned_action"
+            )
         decision = PlannerDecision.choose_action(
             response.planned_action,
             raw_response=trace.payload(),
         )
+        self._emit_trace(decision.raw_response)
+        return _DecisionHandlingResult(decision=decision)
+
+    def _stop(self, reason: str, trace: "_TraceBuilder") -> PlannerDecision:
+        decision = PlannerDecision.stop(reason, raw_response=trace.payload())
         self._emit_trace(decision.raw_response)
         return decision
 
@@ -472,8 +651,16 @@ class _BoundaryDispatchResult:
 
 
 @dataclass(frozen=True)
-class _ExtraFeatureResult:
-    records: tuple[Mapping[str, Any], ...] = ()
+class _FeatureRequestHandlingResult:
+    message: str = ""
+    message_kind: str = ""
+    counts_as_round: bool = False
+    failure_reason: str | None = None
+
+
+@dataclass(frozen=True)
+class _DecisionHandlingResult:
+    decision: PlannerDecision | None = None
     failure_reason: str | None = None
 
 
@@ -489,6 +676,86 @@ class _DecodedIntentResult:
     failure_reason: str | None = None
 
 
+@dataclass(frozen=True)
+class _PromptCapabilities:
+    enable_temporary_setup_wns_target: bool
+    enable_path_group_targeting: bool
+    enable_choose_physopt: bool
+    allow_feature_requests: bool = True
+
+
+@dataclass(frozen=True)
+class _ConversationMessage:
+    role: str
+    content: str
+    kind: str
+
+    def to_json_dict(self) -> dict[str, str]:
+        return {
+            "role": self.role,
+            "kind": self.kind,
+            "content": self.content,
+        }
+
+
+@dataclass
+class _Conversation:
+    initial_prompt: str
+    capabilities: _PromptCapabilities
+    messages: list[_ConversationMessage] = field(default_factory=list)
+    next_turn_kind: str = "initial_prompt"
+
+    def __post_init__(self) -> None:
+        if not self.messages:
+            self.messages.append(
+                _ConversationMessage(
+                    role="user",
+                    kind="initial_prompt",
+                    content=self.initial_prompt,
+                )
+            )
+
+    @property
+    def backend_turns(self) -> tuple[_ConversationMessage, ...]:
+        return tuple(message for message in self.messages if message.role == "assistant")
+
+    def initial_message(self) -> _ConversationMessage:
+        return self.messages[0]
+
+    def add_assistant_message(self, content: str) -> None:
+        self.messages.append(
+            _ConversationMessage(role="assistant", kind="response", content=content)
+        )
+
+    def add_controller_message(self, content: str, *, kind: str) -> None:
+        self.messages.append(
+            _ConversationMessage(role="controller", kind=kind, content=content)
+        )
+        self.next_turn_kind = kind
+
+    def backend_prompt(self) -> str:
+        if len(self.messages) == 1:
+            return self.initial_prompt
+        parts = [
+            "This is a continuing planner conversation for one control-loop iteration.",
+            "Use the original prompt and all later assistant/controller messages as one chat context.",
+            "Return exactly one JSON object for the next assistant response. No markdown. No prose.",
+        ]
+        for index, message in enumerate(self.messages, start=1):
+            parts.extend(
+                (
+                    "",
+                    f"## Message {index}: {message.role} / {message.kind}",
+                    "",
+                    message.content.rstrip(),
+                )
+            )
+        return "\n".join(parts).strip() + "\n"
+
+    def messages_json(self) -> list[dict[str, str]]:
+        return [message.to_json_dict() for message in self.messages]
+
+
 @dataclass
 class _TraceBuilder:
     backend: str
@@ -496,6 +763,7 @@ class _TraceBuilder:
     prompt_hashes: list[str] = field(default_factory=list)
     raw_response_hashes: list[str] = field(default_factory=list)
     llm_calls: list[dict[str, Any]] = field(default_factory=list)
+    controller_messages: list[dict[str, Any]] = field(default_factory=list)
     boundary_request_trace: list[dict[str, Any]] = field(default_factory=list)
     correction_retries: list[dict[str, Any]] = field(default_factory=list)
     decoded_intent: Mapping[str, Any] | None = None
@@ -504,7 +772,13 @@ class _TraceBuilder:
     validation_error: str | None = None
     debug: str = ""
 
-    def add_prompt(self, prompt: str) -> int:
+    def add_prompt(
+        self,
+        prompt: str,
+        *,
+        turn_kind: str,
+        conversation_messages: Sequence[Mapping[str, Any]],
+    ) -> int:
         digest = _sha256_text(prompt)
         call_index = len(self.llm_calls)
         self.prompt_hashes.append(digest)
@@ -517,6 +791,10 @@ class _TraceBuilder:
                 "duration_sec": None,
                 "exit_status": None,
                 "failure_reason": None,
+                "turn_kind": turn_kind,
+                "conversation_messages": [
+                    dict(message) for message in conversation_messages
+                ],
             }
         )
         return call_index
@@ -561,6 +839,16 @@ class _TraceBuilder:
         if isinstance(debug_text, str):
             self.debug = debug_text
 
+    def add_controller_message(
+        self,
+        message: _ConversationMessage,
+        artifact: Mapping[str, Any] | None,
+    ) -> None:
+        payload: dict[str, Any] = message.to_json_dict()
+        if artifact is not None:
+            payload["artifact"] = dict(artifact)
+        self.controller_messages.append(payload)
+
     def add_boundary_response(
         self,
         request: PlannerBoundaryRequest,
@@ -604,6 +892,7 @@ class _TraceBuilder:
             "decoded_intent": self.decoded_intent,
             "feature_request_rounds": self.feature_request_rounds,
             "boundary_request_trace": list(self.boundary_request_trace),
+            "controller_messages": list(self.controller_messages),
             "correction_retries": list(self.correction_retries),
             "duration_sec": self.duration_sec,
             "llm_calls": list(self.llm_calls),
@@ -650,6 +939,21 @@ def _response_error_reason(response: PlannerBoundaryResponse) -> str:
     return f"{response.request_kind or response.kind} failed"
 
 
+def _response_payload_or_unavailable(
+    result: _BoundaryDispatchResult,
+    *,
+    feature_name: str,
+) -> Mapping[str, Any]:
+    if result.failure_reason is None and isinstance(result.response.payload, Mapping):
+        return result.response.payload
+    return {
+        "available": False,
+        "feature": feature_name,
+        "reason": "feature_unavailable",
+        "detail": result.failure_reason or "payload missing",
+    }
+
+
 def _correction_prompt(
     *,
     original_prompt: str,
@@ -657,6 +961,7 @@ def _correction_prompt(
     error: str,
     correction_attempt: int,
     debug: bool,
+    capabilities: "_PromptCapabilities",
 ) -> str:
     return "\n\n".join(
         (
@@ -666,6 +971,7 @@ def _correction_prompt(
                 error=error,
                 correction_attempt=correction_attempt,
                 debug=debug,
+                capabilities=capabilities,
             ),
         )
     ).strip() + "\n"
@@ -677,6 +983,7 @@ def _correction_text(
     error: str,
     correction_attempt: int,
     debug: bool,
+    capabilities: "_PromptCapabilities",
 ) -> str:
     payload = _raw_response_mapping(raw_response)
     kind = _intentish_kind(payload)
@@ -695,17 +1002,26 @@ def _correction_text(
     if _looks_like_directive_with_scoped_arguments(payload, kind):
         return _correction_block(
             prefix,
-            "You chose a physopt directive action but included scoped physopt arguments such as target, group_ids, path groups, or options. Directive physopt is always global and cannot name path groups or option switches.",
-            _directive_shape(),
+            "You chose a directive physopt action with arguments that do not match the directive response shape.",
+            _directive_shape(capabilities),
             debug=debug,
             invalid_excerpt=invalid_excerpt,
         )
 
     if _looks_like_scoped_physopt_with_directive_arguments(payload, kind):
+        if not capabilities.enable_choose_physopt:
+            return _valid_shapes_correction(
+                prefix=prefix,
+                message="The response mixed fields from different action shapes.",
+                capabilities=capabilities,
+                include_feature_request=capabilities.allow_feature_requests,
+                debug=debug,
+                invalid_excerpt=invalid_excerpt,
+            )
         return _correction_block(
             prefix,
-            "You chose scoped physopt but included directive-style arguments. Scoped physopt uses target plus options; it does not accept directive.",
-            _physopt_shape(),
+            "You chose physopt with fields that do not match the physopt response shape.",
+            _physopt_shape(capabilities),
             debug=debug,
             invalid_excerpt=invalid_excerpt,
         )
@@ -723,16 +1039,25 @@ def _correction_text(
         return _known_action_correction(
             prefix=prefix,
             action_name="directive physopt",
-            shape=_directive_shape(),
+            shape=_directive_shape(capabilities),
             debug=debug,
             invalid_excerpt=invalid_excerpt,
         )
 
     if _kind_matches(kind, "choose_physopt"):
+        if not capabilities.enable_choose_physopt:
+            return _valid_shapes_correction(
+                prefix=prefix,
+                message="The response used a shape that does not match this planner turn.",
+                capabilities=capabilities,
+                include_feature_request=capabilities.allow_feature_requests,
+                debug=debug,
+                invalid_excerpt=invalid_excerpt,
+            )
         return _known_action_correction(
             prefix=prefix,
-            action_name="scoped physopt",
-            shape=_physopt_shape(),
+            action_name="physopt",
+            shape=_physopt_shape(capabilities),
             debug=debug,
             invalid_excerpt=invalid_excerpt,
         )
@@ -755,22 +1080,13 @@ def _correction_text(
             invalid_excerpt=invalid_excerpt,
         )
 
-    return "\n\n".join(
-        (
-            prefix,
-            "The requested action could not be recognized. Valid actions are choose_physopt, choose_physopt_directive, request_more_features, and stop.",
-            "Valid output shapes:",
-            "Scoped physopt:",
-            _json_example(_physopt_shape()),
-            "Directive physopt:",
-            _json_example(_directive_shape()),
-            "Extra features:",
-            _json_example(_request_more_features_shape()),
-            "Stop:",
-            _json_example(_stop_shape()),
-            _debug_shape_note(debug),
-            invalid_excerpt,
-        )
+    return _valid_shapes_correction(
+        prefix=prefix,
+        message="The requested action could not be recognized.",
+        capabilities=capabilities,
+        include_feature_request=capabilities.allow_feature_requests,
+        debug=debug,
+        invalid_excerpt=invalid_excerpt,
     )
 
 
@@ -811,6 +1127,21 @@ def _known_action_correction(
             invalid_excerpt,
         )
     )
+
+
+def _valid_shapes_correction(
+    *,
+    prefix: str,
+    message: str,
+    capabilities: "_PromptCapabilities",
+    include_feature_request: bool,
+    debug: bool,
+    invalid_excerpt: str,
+) -> str:
+    parts = [prefix, message, "Valid output shapes:"]
+    parts.extend(_valid_shape_examples(capabilities, include_feature_request=include_feature_request))
+    parts.extend((_debug_shape_note(debug), invalid_excerpt))
+    return "\n\n".join(parts)
 
 
 def _correction_kind(raw_response: str, error: str) -> str:
@@ -942,26 +1273,71 @@ def _has_any_field(
     return False
 
 
-def _physopt_shape() -> dict[str, Any]:
-    return {
+def _valid_shape_examples(
+    capabilities: _PromptCapabilities,
+    *,
+    include_feature_request: bool,
+) -> list[str]:
+    examples: list[str] = []
+    if capabilities.enable_choose_physopt:
+        examples.extend(("Physopt:", _json_example(_physopt_shape(capabilities))))
+    examples.extend(("Directive physopt:", _json_example(_directive_shape(capabilities))))
+    if include_feature_request:
+        examples.extend(("Extra features:", _json_example(_request_more_features_shape())))
+    examples.extend(("Stop:", _json_example(_stop_shape())))
+    return examples
+
+
+def _intent_mode_failure(
+    intent: LlmIntent,
+    capabilities: _PromptCapabilities,
+) -> str | None:
+    if isinstance(intent, ChoosePhysoptIntent):
+        if not capabilities.enable_choose_physopt:
+            return "response shape does not match this planner turn"
+        if (
+            not capabilities.enable_temporary_setup_wns_target
+            and intent.temporary_setup_wns_target_ns is not None
+        ):
+            return "response fields do not match this planner turn"
+        if not capabilities.enable_path_group_targeting and (
+            intent.target_mode != "global" or bool(intent.group_ids)
+        ):
+            return "response fields do not match this planner turn"
+    if isinstance(intent, ChoosePhysoptDirectiveIntent):
+        if (
+            not capabilities.enable_temporary_setup_wns_target
+            and intent.temporary_setup_wns_target_ns is not None
+        ):
+            return "response fields do not match this planner turn"
+    return None
+
+
+def _physopt_shape(capabilities: _PromptCapabilities) -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "kind": "choose_physopt",
-        "target": {
+        "options": ["routing_opt", "placement_opt"],
+        "rationale": "Brief evidence-based rationale.",
+    }
+    if capabilities.enable_path_group_targeting:
+        payload["target"] = {
             "mode": "groups",
             "group_ids": ["PG_AUTO_0"],
-        },
-        "options": ["routing_opt", "placement_opt"],
-        "temporary_setup_wns_target_ns": -0.5,
-        "rationale": "Brief evidence-based rationale.",
-    }
+        }
+    if capabilities.enable_temporary_setup_wns_target:
+        payload["temporary_setup_wns_target_ns"] = -0.5
+    return payload
 
 
-def _directive_shape() -> dict[str, Any]:
-    return {
+def _directive_shape(capabilities: _PromptCapabilities) -> dict[str, Any]:
+    payload: dict[str, Any] = {
         "kind": "choose_physopt_directive",
         "directive": "Explore",
-        "temporary_setup_wns_target_ns": -0.5,
         "rationale": "Brief evidence-based rationale.",
     }
+    if capabilities.enable_temporary_setup_wns_target:
+        payload["temporary_setup_wns_target_ns"] = -0.5
+    return payload
 
 
 def _request_more_features_shape() -> dict[str, Any]:
@@ -1011,6 +1387,188 @@ def _most_critical_group_id(payload: Mapping[str, Any] | None) -> str | None:
             if isinstance(value, str) and value.strip():
                 return value.strip()
     return None
+
+
+def _prompt_capabilities(config: Any, *, allow_feature_requests: bool = True) -> _PromptCapabilities:
+    return _PromptCapabilities(
+        enable_temporary_setup_wns_target=_llm_prompt_enable_temporary_setup_wns_target(
+            config
+        ),
+        enable_path_group_targeting=_llm_prompt_enable_path_group_targeting(config),
+        enable_choose_physopt=_llm_prompt_enable_choose_physopt(config),
+        allow_feature_requests=allow_feature_requests,
+    )
+
+
+def _feature_request_cache_keys(
+    intent: RequestMoreFeaturesIntent,
+) -> tuple[tuple[str, bool, bool], ...]:
+    return tuple(
+        (group_id, intent.include_group_features, intent.include_route_pressure)
+        for group_id in intent.group_ids
+    )
+
+
+def _cached_feature_records(
+    intent: RequestMoreFeaturesIntent,
+    cache: Mapping[tuple[str, bool, bool], Mapping[str, Any]],
+) -> tuple[Mapping[str, Any], ...] | None:
+    records: list[Mapping[str, Any]] = []
+    for key in _feature_request_cache_keys(intent):
+        record = cache.get(key)
+        if record is None:
+            return None
+        records.append(record)
+    return tuple(records)
+
+
+def _store_feature_records(
+    intent: RequestMoreFeaturesIntent,
+    records: Sequence[Mapping[str, Any]],
+    cache: dict[tuple[str, bool, bool], Mapping[str, Any]],
+) -> None:
+    for key, record in zip(_feature_request_cache_keys(intent), records, strict=False):
+        cache[key] = dict(record)
+
+
+def _feature_result_message(
+    *,
+    request_payload: Mapping[str, Any],
+    records: Sequence[Mapping[str, Any]],
+    status: str,
+    allow_more_features: bool,
+) -> str:
+    payload = {
+        "kind": "feature_result",
+        "status": status,
+        "request": dict(request_payload),
+        "records": [dict(record) for record in records],
+    }
+    next_step = (
+        "You may return exactly one action, stop, or another request_more_features JSON object if more evidence is still necessary."
+        if allow_more_features
+        else "Return exactly one action or stop JSON object using the evidence already in this conversation."
+    )
+    return "\n\n".join(
+        (
+            "Controller feature result:",
+            json.dumps(payload, indent=2, sort_keys=True),
+            next_step,
+            "No markdown. No prose outside the JSON response.",
+        )
+    )
+
+
+def _feature_budget_message(
+    *,
+    request_payload: Mapping[str, Any],
+    max_rounds: int,
+    capabilities: _PromptCapabilities,
+    debug: bool,
+) -> str:
+    budget_capabilities = _PromptCapabilities(
+        enable_temporary_setup_wns_target=capabilities.enable_temporary_setup_wns_target,
+        enable_path_group_targeting=capabilities.enable_path_group_targeting,
+        enable_choose_physopt=capabilities.enable_choose_physopt,
+        allow_feature_requests=False,
+    )
+    parts = [
+        "Controller feature request budget notice:",
+        json.dumps(
+            {
+                "kind": "feature_request_budget_exhausted",
+                "max_feature_request_rounds": max_rounds,
+                "request_not_dispatched": dict(request_payload),
+            },
+            indent=2,
+            sort_keys=True,
+        ),
+        "Use the evidence already in this conversation. Return exactly one action or stop JSON object.",
+        "Valid output shapes:",
+    ]
+    parts.extend(
+        _valid_shape_examples(budget_capabilities, include_feature_request=False)
+    )
+    parts.append(_debug_shape_note(debug))
+    return "\n\n".join(parts)
+
+
+def _feature_request_error_message(
+    *,
+    request_payload: Mapping[str, Any],
+    response: PlannerBoundaryResponse,
+    capabilities: _PromptCapabilities,
+    debug: bool,
+    allow_more_features: bool,
+) -> str:
+    include_feature_request = allow_more_features and capabilities.allow_feature_requests
+    parts = [
+        "Controller feature request result:",
+        json.dumps(
+            {
+                "kind": "feature_request_error",
+                "request": dict(request_payload),
+                "boundary_response": response.to_json_dict(),
+            },
+            indent=2,
+            sort_keys=True,
+        ),
+    ]
+    if include_feature_request:
+        parts.append(
+            "Return exactly one action, stop, or corrected request_more_features JSON object."
+        )
+    else:
+        parts.append(
+            "Return exactly one action or stop JSON object using the evidence already in this conversation."
+        )
+    parts.append("Valid output shapes:")
+    parts.extend(
+        _valid_shape_examples(
+            capabilities,
+            include_feature_request=include_feature_request,
+        )
+    )
+    parts.append(_debug_shape_note(debug))
+    return "\n\n".join(parts)
+
+
+def _action_validation_followup_text(
+    *,
+    error: str,
+    capabilities: _PromptCapabilities,
+    debug: bool,
+) -> str:
+    parts = [
+        "Controller action validation result:",
+        json.dumps(
+            {
+                "kind": "action_validation_error",
+                "error": error,
+            },
+            indent=2,
+            sort_keys=True,
+        ),
+        "Return exactly one corrected action or stop JSON object.",
+        "Valid output shapes:",
+    ]
+    parts.extend(
+        _valid_shape_examples(capabilities, include_feature_request=False)
+    )
+    parts.append(_debug_shape_note(debug))
+    return "\n\n".join(parts)
+
+
+def _max_conversation_backend_turns(max_feature_rounds: int) -> int:
+    return max(8, max_feature_rounds * 3 + 6)
+
+
+def _max_soft_feature_followups() -> int:
+    return 2
+
+
+def _max_action_correction_followups() -> int:
+    return 3
 
 
 def _llm_debug(config: Any) -> bool:
