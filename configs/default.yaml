@@ -37,7 +37,13 @@ feature_extraction:
   high_fanout_min: 100
   nworst: 16
   path_group_seed_pool:
-    unique_pins: true
+    size: 500
+    nworst: 1
+    unique_pins: false
+    unique_probe_timeout_sec: 180
+    fallback:
+      size: 1000
+      nworst: 10
   top_k_candidate_groups: 6
   timing_path_object_export:
     max_ordered_pins: 4096
@@ -99,3 +105,6 @@ llm:
   codex_cli_executable: codex
   codex_reasoning_effort: low
   max_feature_request_rounds_per_iteration: 1
+  prompt_enable_temporary_setup_wns_target: true
+  prompt_enable_path_group_targeting: true
+  prompt_enable_choose_physopt: true

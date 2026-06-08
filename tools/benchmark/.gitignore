@@ -1,5 +1,8 @@
 outputs/
 _work/
+experiments/
+_prompt_mode_checks/
+run_prompt_mode_experiment.py
 tmp/*
 !tmp/
 !tmp/replay_generic_sandbox.py

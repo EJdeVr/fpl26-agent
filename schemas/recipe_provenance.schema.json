@@ -333,7 +333,6 @@
               },
               "path_group_names": {
                 "type": "array",
-                "maxItems": 8,
                 "uniqueItems": true,
                 "items": {
                   "type": "string",
@@ -342,7 +341,6 @@
               },
               "target_candidate_group_ids": {
                 "type": "array",
-                "maxItems": 4,
                 "uniqueItems": true,
                 "items": {
                   "type": "string",

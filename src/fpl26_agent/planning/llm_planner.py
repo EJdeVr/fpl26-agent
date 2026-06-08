@@ -209,6 +209,13 @@ class LlmPlanner(ActionPlanner):
             extra_feature_responses=extra_feature_responses,
             feature_request_round_index=feature_request_round_index,
             debug=_llm_debug(self.llm_config),
+            enable_temporary_setup_wns_target=_llm_prompt_enable_temporary_setup_wns_target(
+                self.llm_config
+            ),
+            enable_path_group_targeting=_llm_prompt_enable_path_group_targeting(
+                self.llm_config
+            ),
+            enable_choose_physopt=_llm_prompt_enable_choose_physopt(self.llm_config),
         )
 
     def _call_backend(
@@ -1027,6 +1034,21 @@ def _feature_request_round_limit(config: Any) -> int:
     if isinstance(value, bool) or not isinstance(value, int) or value < 0:
         return 1
     return value
+
+
+def _llm_prompt_enable_temporary_setup_wns_target(config: Any) -> bool:
+    value = getattr(config, "prompt_enable_temporary_setup_wns_target", True)
+    return value if isinstance(value, bool) else True
+
+
+def _llm_prompt_enable_path_group_targeting(config: Any) -> bool:
+    value = getattr(config, "prompt_enable_path_group_targeting", True)
+    return value if isinstance(value, bool) else True
+
+
+def _llm_prompt_enable_choose_physopt(config: Any) -> bool:
+    value = getattr(config, "prompt_enable_choose_physopt", True)
+    return value if isinstance(value, bool) else True
 
 
 def _optional_int(value: Any) -> int | None:

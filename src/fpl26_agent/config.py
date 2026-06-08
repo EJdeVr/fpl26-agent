@@ -306,6 +306,9 @@ class LlmConfig:
     codex_cli_executable: str
     codex_reasoning_effort: str
     max_feature_request_rounds_per_iteration: int
+    prompt_enable_temporary_setup_wns_target: bool
+    prompt_enable_path_group_targeting: bool
+    prompt_enable_choose_physopt: bool
 
 
 @dataclass(frozen=True)
@@ -720,6 +723,21 @@ def load_config(
                 llm_raw,
                 "max_feature_request_rounds_per_iteration",
                 default=1,
+            ),
+            prompt_enable_temporary_setup_wns_target=_optional_bool(
+                llm_raw,
+                "prompt_enable_temporary_setup_wns_target",
+                default=True,
+            ),
+            prompt_enable_path_group_targeting=_optional_bool(
+                llm_raw,
+                "prompt_enable_path_group_targeting",
+                default=True,
+            ),
+            prompt_enable_choose_physopt=_optional_bool(
+                llm_raw,
+                "prompt_enable_choose_physopt",
+                default=True,
             ),
         ),
         repo_root=root,

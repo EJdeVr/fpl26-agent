@@ -192,22 +192,27 @@ def _decode_choose_physopt(
         },
         debug=debug,
     )
-    target = _required_mapping(payload, "target")
-    _reject_forbidden_fields(target)
-    _reject_route_pressure_knobs(target)
-    _reject_unknown_fields(target, {"mode", "group_ids"}, debug=False, prefix="target.")
-    target_mode = _required_string(target, "mode")
-    if target_mode not in _PHYSOPT_TARGET_MODES:
-        raise LlmIntentDecodeError(
-            "target.mode must be one of: global, most_critical_group, groups"
-        )
-    group_ids = _group_ids(target.get("group_ids", ()), field="target.group_ids")
-    if target_mode == "groups" and not group_ids:
-        raise LlmIntentDecodeError("target.group_ids must not be empty for groups mode")
-    if target_mode in {"global", "most_critical_group"} and group_ids:
-        raise LlmIntentDecodeError(
-            "target.group_ids must be empty for global and most_critical_group modes"
-        )
+    raw_target = payload.get("target")
+    if raw_target is None:
+        target_mode = "global"
+        group_ids = ()
+    else:
+        target = _required_mapping(payload, "target")
+        _reject_forbidden_fields(target)
+        _reject_route_pressure_knobs(target)
+        _reject_unknown_fields(target, {"mode", "group_ids"}, debug=False, prefix="target.")
+        target_mode = _required_string(target, "mode")
+        if target_mode not in _PHYSOPT_TARGET_MODES:
+            raise LlmIntentDecodeError(
+                "target.mode must be one of: global, most_critical_group, groups"
+            )
+        group_ids = _group_ids(target.get("group_ids", ()), field="target.group_ids")
+        if target_mode == "groups" and not group_ids:
+            raise LlmIntentDecodeError("target.group_ids must not be empty for groups mode")
+        if target_mode in {"global", "most_critical_group"} and group_ids:
+            raise LlmIntentDecodeError(
+                "target.group_ids must be empty for global and most_critical_group modes"
+            )
     return ChoosePhysoptIntent(
         target_mode=target_mode,  # type: ignore[arg-type]
         group_ids=group_ids,
