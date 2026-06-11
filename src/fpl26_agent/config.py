@@ -15,6 +15,12 @@ from fpl26_agent.feature_extraction_limits import validate_feature_extraction_li
 
 ThreadBudgetSetting = int | Literal["auto"]
 
+LLM_PROMPT_MODES = {
+    "full",
+    "no_temp_no_path_choose",
+    "directive_only_no_temp",
+}
+
 
 @dataclass(frozen=True)
 class PathConfig:
@@ -306,9 +312,7 @@ class LlmConfig:
     codex_cli_executable: str
     codex_reasoning_effort: str
     max_feature_request_rounds_per_iteration: int
-    prompt_enable_temporary_setup_wns_target: bool
-    prompt_enable_path_group_targeting: bool
-    prompt_enable_choose_physopt: bool
+    prompt_mode: str
 
 
 @dataclass(frozen=True)
@@ -724,21 +728,7 @@ def load_config(
                 "max_feature_request_rounds_per_iteration",
                 default=3,
             ),
-            prompt_enable_temporary_setup_wns_target=_optional_bool(
-                llm_raw,
-                "prompt_enable_temporary_setup_wns_target",
-                default=True,
-            ),
-            prompt_enable_path_group_targeting=_optional_bool(
-                llm_raw,
-                "prompt_enable_path_group_targeting",
-                default=True,
-            ),
-            prompt_enable_choose_physopt=_optional_bool(
-                llm_raw,
-                "prompt_enable_choose_physopt",
-                default=True,
-            ),
+            prompt_mode=_llm_prompt_mode(llm_raw),
         ),
         repo_root=root,
         config_path=path,
@@ -852,6 +842,38 @@ def _validate_feature_override(value: Any) -> None:
     for key, item in value.items():
         if key not in _FEATURE_OVERRIDE_KEYS:
             raise ValueError(f"Unsupported benchmark override key: feature_extraction.{key}")
+
+
+def _llm_prompt_mode(mapping: Mapping[str, Any]) -> str:
+    if "prompt_mode" in mapping:
+        return _optional_enum(
+            mapping,
+            "prompt_mode",
+            default="full",
+            allowed=LLM_PROMPT_MODES,
+        )
+
+    enable_choose = _optional_bool(
+        mapping,
+        "prompt_enable_choose_physopt",
+        default=True,
+    )
+    if not enable_choose:
+        return "directive_only_no_temp"
+
+    enable_temporary = _optional_bool(
+        mapping,
+        "prompt_enable_temporary_setup_wns_target",
+        default=True,
+    )
+    enable_path_group = _optional_bool(
+        mapping,
+        "prompt_enable_path_group_targeting",
+        default=True,
+    )
+    if enable_temporary and enable_path_group:
+        return "full"
+    return "no_temp_no_path_choose"
 
 
 def _validate_override_section(section: str, value: Any, allowed_keys: set[str]) -> None:

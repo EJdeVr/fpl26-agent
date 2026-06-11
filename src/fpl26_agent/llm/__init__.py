@@ -7,6 +7,9 @@ from fpl26_agent.llm.clients import (
 )
 from fpl26_agent.llm.prompt_builder import (
     LLM_PROMPT_SCHEMA_VERSION,
+    PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP,
+    PROMPT_MODE_FULL,
+    PROMPT_MODE_NO_TEMP_NO_PATH_CHOOSE,
     LlmPromptContext,
     available_group_ids_from_group_index,
     format_json_block,
@@ -27,6 +30,9 @@ __all__ = [
     "ChoosePhysoptIntent",
     "CodexCliBackend",
     "LLM_PROMPT_SCHEMA_VERSION",
+    "PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP",
+    "PROMPT_MODE_FULL",
+    "PROMPT_MODE_NO_TEMP_NO_PATH_CHOOSE",
     "LlmBackend",
     "LlmIntent",
     "LlmIntentDecodeError",

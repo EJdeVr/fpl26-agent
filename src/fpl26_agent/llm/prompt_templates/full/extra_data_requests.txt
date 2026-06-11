@@ -1,0 +1,12 @@
+The prompt already provides group features and route pressure for the current most critical group. You may request extra group features and/or route pressure for other available groups before choosing an action. Use extra data when it helps decide whether a close group should stay excluded as the next limiter or be included because it shares the same physical/timing issue. Prefer no extra request. If you request extra data, use the follow-up rationale to summarize what you learned, including relevant xy coordinates, whether the groups appear to share the same limiter type, and whether that supports isolation or a shared group scope.
+
+Extra feature request schema:
+{
+  "kind": "request_more_features",
+  "group_ids": [
+    "PG_AUTO_1",
+    "PG_AUTO_2"
+  ],
+  "include_group_features": true,
+  "include_route_pressure": true
+}

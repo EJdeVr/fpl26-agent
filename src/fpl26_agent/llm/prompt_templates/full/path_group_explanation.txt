@@ -1,0 +1,3 @@
+Available path groups sorted by criticality: {available_group_ids}
+
+Path groups are generated from the top failing setup paths that share routed resources. They are current-iteration IDs only and may change after the design changes. These IDs are the only path groups you may name. They are not the complete set of failing paths, so a scoped action only controls the selected group evidence; a global action can still optimize other near-WNS paths outside the listed groups.

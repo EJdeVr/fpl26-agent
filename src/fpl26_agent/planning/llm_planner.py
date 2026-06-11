@@ -9,8 +9,13 @@ from typing import Any
 from fpl26_agent.llm.clients import LlmBackend, LlmRequest, LlmResponse
 from fpl26_agent.llm.prompt_builder import (
     LLM_PROMPT_SCHEMA_VERSION,
+    PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP,
+    PROMPT_MODE_FULL,
+    PROMPT_MODE_NO_TEMP_NO_PATH_CHOOSE,
     LlmPromptContext,
     available_group_ids_from_group_index,
+    build_prompt_history_entry,
+    render_conversation_prompt,
     render_llm_prompt,
 )
 from fpl26_agent.llm.schemas import (
@@ -89,6 +94,7 @@ class LlmPlanner(ActionPlanner):
             if len(conversation.backend_turns) > _max_conversation_backend_turns(
                 max_feature_rounds
             ):
+                self._set_trace_prompt_history(trace, prompt_context, conversation)
                 return self._invalid("llm planner conversation turn limit exceeded", trace)
             decoded = self._call_and_decode_with_corrections(
                 conversation,
@@ -97,9 +103,11 @@ class LlmPlanner(ActionPlanner):
                 feature_request_round_index=feature_request_rounds,
             )
             if decoded.failure_reason is not None:
+                self._set_trace_prompt_history(trace, prompt_context, conversation)
                 return self._invalid(decoded.failure_reason, trace)
             intent = decoded.intent
             if intent is None:
+                self._set_trace_prompt_history(trace, prompt_context, conversation)
                 return self._invalid("llm planner produced no intent", trace)
 
             if isinstance(intent, RequestMoreFeaturesIntent):
@@ -112,6 +120,7 @@ class LlmPlanner(ActionPlanner):
                     max_rounds=max_feature_rounds,
                 )
                 if feature_result.failure_reason is not None:
+                    self._set_trace_prompt_history(trace, prompt_context, conversation)
                     return self._invalid(feature_result.failure_reason, trace)
                 if feature_result.counts_as_round:
                     feature_request_rounds += 1
@@ -119,6 +128,11 @@ class LlmPlanner(ActionPlanner):
                 else:
                     feature_request_followups += 1
                     if feature_request_followups > _max_soft_feature_followups():
+                        self._set_trace_prompt_history(
+                            trace,
+                            prompt_context,
+                            conversation,
+                        )
                         return self._stop(
                             "feature request budget exhausted; no final action selected",
                             trace,
@@ -137,6 +151,7 @@ class LlmPlanner(ActionPlanner):
                 continue
 
             feature_request_followups = 0
+            self._set_trace_prompt_history(trace, prompt_context, conversation)
             decision_result = self._decision_from_final_intent(
                 dispatcher,
                 intent,
@@ -147,6 +162,7 @@ class LlmPlanner(ActionPlanner):
                 return decision_result.decision
             action_correction_followups += 1
             if action_correction_followups > _max_action_correction_followups():
+                self._set_trace_prompt_history(trace, prompt_context, conversation)
                 return self._invalid(
                     decision_result.failure_reason or "llm action correction limit exceeded",
                     trace,
@@ -271,13 +287,14 @@ class LlmPlanner(ActionPlanner):
             extra_feature_responses=extra_feature_responses,
             feature_request_round_index=feature_request_round_index,
             debug=_llm_debug(self.llm_config),
-            enable_temporary_setup_wns_target=_llm_prompt_enable_temporary_setup_wns_target(
+            enable_temporary_setup_wns_target=_effective_prompt_flags(
                 self.llm_config
+            )[0],
+            enable_path_group_targeting=_effective_prompt_flags(self.llm_config)[1],
+            enable_choose_physopt=_effective_prompt_flags(self.llm_config)[2],
+            prompt_history=_prompt_history_entries(
+                planning_context.get("llm_prompt_history")
             ),
-            enable_path_group_targeting=_llm_prompt_enable_path_group_targeting(
-                self.llm_config
-            ),
-            enable_choose_physopt=_llm_prompt_enable_choose_physopt(self.llm_config),
         )
 
     def _call_backend(
@@ -632,6 +649,17 @@ class LlmPlanner(ActionPlanner):
         if self.trace_sink is not None:
             self.trace_sink(payload)
 
+    def _set_trace_prompt_history(
+        self,
+        trace: "_TraceBuilder",
+        context: LlmPromptContext,
+        conversation: "_Conversation",
+    ) -> None:
+        trace.prompt_history_entry = build_prompt_history_entry(
+            context,
+            conversation.messages_json(),
+        )
+
 
 @dataclass(frozen=True)
 class _InitialFeatures:
@@ -736,21 +764,7 @@ class _Conversation:
     def backend_prompt(self) -> str:
         if len(self.messages) == 1:
             return self.initial_prompt
-        parts = [
-            "This is a continuing planner conversation for one control-loop iteration.",
-            "Use the original prompt and all later assistant/controller messages as one chat context.",
-            "Return exactly one JSON object for the next assistant response. No markdown. No prose.",
-        ]
-        for index, message in enumerate(self.messages, start=1):
-            parts.extend(
-                (
-                    "",
-                    f"## Message {index}: {message.role} / {message.kind}",
-                    "",
-                    message.content.rstrip(),
-                )
-            )
-        return "\n".join(parts).strip() + "\n"
+        return render_conversation_prompt(self.messages_json())
 
     def messages_json(self) -> list[dict[str, str]]:
         return [message.to_json_dict() for message in self.messages]
@@ -770,6 +784,7 @@ class _TraceBuilder:
     feature_request_rounds: int = 0
     duration_sec: float = 0.0
     validation_error: str | None = None
+    prompt_history_entry: Mapping[str, Any] | None = None
     debug: str = ""
 
     def add_prompt(
@@ -901,6 +916,8 @@ class _TraceBuilder:
             result["debug"] = self.debug
         if self.validation_error:
             result["validation_error"] = self.validation_error
+        if self.prompt_history_entry is not None:
+            result["prompt_history_entry"] = dict(self.prompt_history_entry)
         return result
 
 
@@ -1352,7 +1369,7 @@ def _request_more_features_shape() -> dict[str, Any]:
 def _stop_shape() -> dict[str, Any]:
     return {
         "kind": "stop",
-        "reason": "No promising action remains within the time budget.",
+        "reason": "No promising action remains.",
     }
 
 
@@ -1390,12 +1407,11 @@ def _most_critical_group_id(payload: Mapping[str, Any] | None) -> str | None:
 
 
 def _prompt_capabilities(config: Any, *, allow_feature_requests: bool = True) -> _PromptCapabilities:
+    enable_temporary, enable_path_group, enable_choose = _effective_prompt_flags(config)
     return _PromptCapabilities(
-        enable_temporary_setup_wns_target=_llm_prompt_enable_temporary_setup_wns_target(
-            config
-        ),
-        enable_path_group_targeting=_llm_prompt_enable_path_group_targeting(config),
-        enable_choose_physopt=_llm_prompt_enable_choose_physopt(config),
+        enable_temporary_setup_wns_target=enable_temporary,
+        enable_path_group_targeting=enable_path_group,
+        enable_choose_physopt=enable_choose,
         allow_feature_requests=allow_feature_requests,
     )
 
@@ -1594,25 +1610,34 @@ def _feature_request_round_limit(config: Any) -> int:
     return value
 
 
-def _llm_prompt_enable_temporary_setup_wns_target(config: Any) -> bool:
-    value = getattr(config, "prompt_enable_temporary_setup_wns_target", True)
-    return value if isinstance(value, bool) else True
-
-
-def _llm_prompt_enable_path_group_targeting(config: Any) -> bool:
-    value = getattr(config, "prompt_enable_path_group_targeting", True)
-    return value if isinstance(value, bool) else True
-
-
-def _llm_prompt_enable_choose_physopt(config: Any) -> bool:
-    value = getattr(config, "prompt_enable_choose_physopt", True)
-    return value if isinstance(value, bool) else True
+def _effective_prompt_flags(config: Any) -> tuple[bool, bool, bool]:
+    mode = getattr(config, "prompt_mode", PROMPT_MODE_FULL)
+    if not isinstance(mode, str):
+        raise ValueError("llm prompt_mode must be a string")
+    mode = mode.strip()
+    if mode == PROMPT_MODE_FULL:
+        return (True, True, True)
+    if mode == PROMPT_MODE_NO_TEMP_NO_PATH_CHOOSE:
+        return (False, False, True)
+    if mode == PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP:
+        return (False, False, False)
+    raise ValueError(f"unsupported llm prompt_mode: {mode}")
 
 
 def _optional_int(value: Any) -> int | None:
     if isinstance(value, bool) or not isinstance(value, int):
         return None
     return value
+
+
+def _prompt_history_entries(value: Any) -> tuple[Mapping[str, Any], ...]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        return ()
+    result: list[Mapping[str, Any]] = []
+    for item in value:
+        if isinstance(item, Mapping):
+            result.append(dict(item))
+    return tuple(result)
 
 
 def _runtime_stop_policy(planning_context: Mapping[str, Any]) -> Mapping[str, Any]:

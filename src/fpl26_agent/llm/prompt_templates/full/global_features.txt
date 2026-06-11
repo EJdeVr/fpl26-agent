@@ -1,0 +1,1 @@
+This payload includes implementation state, clocking, and setup/hold timing.

@@ -1,0 +1,3 @@
+Critical path groups sorted by criticality: {available_group_ids}
+
+Path groups summarize clusters of top failing setup paths that share routed resources. They are current-iteration IDs and may change after design changes. They are not the complete set of failing paths.

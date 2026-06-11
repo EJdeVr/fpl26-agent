@@ -1,0 +1,3 @@
+Optimize contest-clock Fmax of the current already placed and routed design by choosing one bounded physopt recipe. If Fmax does not improve, the candidate is rejected and rolled back. Hints are suggestions; use your judgment.
+
+Improve contest-clock Fmax as much as possible over iterative accepted candidates. The goal is not merely to meet timing constraints. The contest clock, not generic overall WNS, is the score target.

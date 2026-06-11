@@ -111,6 +111,7 @@ def run_optimizer_loop(
     equivalence_artifact_paths: list[Path] = []
     feature_attempt_overlay_records: list[Mapping[str, Any]] = []
     prompt_attempt_records: list[Mapping[str, Any]] = []
+    prompt_history_records: list[Mapping[str, Any]] = []
     official_fingerprint_cache = OfficialLogicalFingerprintCache()
     attempts_since_last_promotion = 0
     no_promotion_attempt_limit = context.config.runtime.no_promotion_attempt_limit
@@ -182,6 +183,7 @@ def run_optimizer_loop(
                     measurement=current_measurement,
                     feature_provider=current_feature_provider,
                     previous_attempts=tuple(prompt_attempt_records),
+                    prompt_history=tuple(prompt_history_records),
                     runtime_stop_policy=_runtime_stop_policy(
                         attempts_since_last_promotion=attempts_since_last_promotion,
                         no_promotion_attempt_limit=no_promotion_attempt_limit,
@@ -189,6 +191,7 @@ def run_optimizer_loop(
                 )
                 decision = planner.choose(request)
                 planner_records.append(_planner_record(iteration, decision))
+                _append_prompt_history_record(prompt_history_records, decision)
                 if decision.kind == "stop":
                     stop_reason = decision.reason or PLANNER_NO_ACTION
                     iterations.append(
@@ -355,6 +358,11 @@ def run_optimizer_loop(
                         post_action_feature_snapshot=current_measurement.feature_snapshot,
                     )
                 if prompt_attempt_record is not None:
+                    _attach_prompt_history_action_result(
+                        prompt_history_records,
+                        iteration,
+                        prompt_attempt_record,
+                    )
                     prompt_attempt_records.append(
                         _with_controller_loop_runtime(
                             prompt_attempt_record,
@@ -677,12 +685,14 @@ def _planning_request(
     measurement: CurrentMeasurement,
     feature_provider: Any | None,
     previous_attempts: tuple[Mapping[str, Any], ...],
+    prompt_history: tuple[Mapping[str, Any], ...] = (),
     runtime_stop_policy: Mapping[str, Any] | None = None,
 ) -> PlanningRequest:
     planning_context = _with_runtime_stop_policy(
         _planning_context(feature_provider),
         runtime_stop_policy,
     )
+    planning_context = _with_prompt_history(planning_context, prompt_history)
     return PlanningRequest(
         iteration_index=iteration,
         benchmark_id=context.identity.benchmark_id,
@@ -727,6 +737,17 @@ def _with_runtime_stop_policy(
     return merged
 
 
+def _with_prompt_history(
+    planning_context: Mapping[str, Any] | None,
+    prompt_history: tuple[Mapping[str, Any], ...],
+) -> Mapping[str, Any] | None:
+    if not prompt_history:
+        return planning_context
+    merged = dict(planning_context or {})
+    merged["llm_prompt_history"] = [dict(entry) for entry in prompt_history]
+    return merged
+
+
 def _runtime_stop_policy(
     *,
     attempts_since_last_promotion: int,
@@ -740,6 +761,63 @@ def _runtime_stop_policy(
             and attempts_since_last_promotion == no_promotion_attempt_limit - 1
         ),
     }
+
+
+def _append_prompt_history_record(
+    records: list[Mapping[str, Any]],
+    decision: PlannerDecision,
+) -> None:
+    raw_response = decision.raw_response
+    if not isinstance(raw_response, Mapping):
+        return
+    entry = raw_response.get("prompt_history_entry")
+    if not isinstance(entry, Mapping):
+        return
+    records[:] = [
+        record
+        for record in records
+        if record.get("iteration_index") != entry.get("iteration_index")
+    ]
+    records.append(dict(entry))
+
+
+def _attach_prompt_history_action_result(
+    records: list[Mapping[str, Any]],
+    iteration: int,
+    prompt_attempt_record: Mapping[str, Any],
+) -> None:
+    action_result = _prompt_history_action_result(prompt_attempt_record)
+    if not action_result:
+        return
+    for index, record in enumerate(records):
+        if record.get("iteration_index") != iteration:
+            continue
+        updated = dict(record)
+        updated["controller_action_result"] = action_result
+        records[index] = updated
+        return
+
+
+def _prompt_history_action_result(
+    prompt_attempt_record: Mapping[str, Any],
+) -> dict[str, Any]:
+    keys = (
+        "outcome",
+        "delta_worst_slack_ns",
+        "delta_fmax_mhz",
+        "temporary_setup_wns_target_effective_ns",
+        "temporary_clock_worst_slack_after_ns",
+        "global_before",
+        "global_after",
+        "neutral_result_note",
+        "rejection_reason",
+        "post_action_note",
+        "tool_failure_detail",
+        "tool_failure_note",
+        "target_group_results",
+        "critical_region_summary",
+    )
+    return {key: prompt_attempt_record[key] for key in keys if key in prompt_attempt_record}
 
 
 def _wall_time_budget_exhausted(context: RunContext) -> bool:
