@@ -198,13 +198,13 @@ def _ordered_attempt_record(record: Mapping[str, Any]) -> dict[str, Any]:
         "iteration",
         "action_id",
         "outcome",
-        "recipe_runtime_sec",
+        "params",
         "full_controller_loop_runtime_sec",
+        "recipe_runtime_sec",
         "delta_fmax_mhz",
         "delta_worst_slack_ns",
         "temporary_setup_wns_target_effective_ns",
         "temporary_clock_worst_slack_after_ns",
-        "params",
         "global_before",
         "global_after",
         "rationale",
@@ -384,10 +384,9 @@ def _target_group_results(scope_data: Mapping[str, Any]) -> list[dict[str, Any]]
         (str, bytes, bytearray),
     ):
         return []
-    target_ids = _string_list(scope_data.get("target_candidate_group_ids"))
     fingerprints = _selected_group_fingerprints(scope_data)
     result: list[dict[str, Any]] = []
-    for item_index, item in enumerate(local_timing):
+    for item in local_timing:
         if not isinstance(item, Mapping):
             continue
         group_id = _string_or_none(item.get("candidate_group_id"))
@@ -395,8 +394,7 @@ def _target_group_results(scope_data: Mapping[str, Any]) -> list[dict[str, Any]]
             continue
         if "worst_slack_before_ns" not in item and "worst_slack_after_ns" not in item:
             continue
-        target_index = target_ids.index(group_id) if group_id in target_ids else item_index
-        target_result: dict[str, Any] = {"target_label": f"target_{target_index}"}
+        target_result: dict[str, Any] = {}
         pre_action_fingerprint = dict(fingerprints.get(group_id, {}))
         worst_slack_before = _number_or_none(item.get("worst_slack_before_ns"))
         if worst_slack_before is not None:

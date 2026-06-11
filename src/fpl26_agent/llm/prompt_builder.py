@@ -92,8 +92,11 @@ def render_llm_prompt(context: LlmPromptContext) -> str:
     add_section(
         "Global Features",
         _json_section(
-            _sanitize_prompt_payload(context.global_features),
-            "This payload includes implementation state, clocking, setup/hold timing, design size, and utilization. Fractions are unit fractions, not percentages.",
+            _sanitize_prompt_payload(
+                context.global_features,
+                drop_utilization_fraction=True,
+            ),
+            "This payload includes implementation state, clocking, setup/hold timing, and design size.",
         ),
     )
     add_section("Previous Attempts", _previous_attempts_text(context))
@@ -1049,13 +1052,13 @@ def _ordered_previous_attempt(
         "iteration",
         "action_id",
         "outcome",
-        "recipe_runtime_sec",
+        "params",
         "full_controller_loop_runtime_sec",
+        "recipe_runtime_sec",
         "delta_fmax_mhz",
         "delta_worst_slack_ns",
         "temporary_setup_wns_target_effective_ns",
         "temporary_clock_worst_slack_after_ns",
-        "params",
         "global_before",
         "global_after",
         "rationale",
@@ -1156,6 +1159,7 @@ def _sanitize_prompt_payload(
     *,
     preserve_params: bool = False,
     drop_path_count: bool = False,
+    drop_utilization_fraction: bool = False,
 ) -> Any:
     if value is None:
         return None
@@ -1169,10 +1173,13 @@ def _sanitize_prompt_payload(
                 continue
             if drop_path_count and text_key == "path_count":
                 continue
+            if drop_utilization_fraction and text_key == "utilization_fraction":
+                continue
             result[text_key] = _sanitize_prompt_payload(
                 item,
                 preserve_params=preserve_params,
                 drop_path_count=drop_path_count,
+                drop_utilization_fraction=drop_utilization_fraction,
             )
         return result
     if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
@@ -1181,6 +1188,7 @@ def _sanitize_prompt_payload(
                 item,
                 preserve_params=preserve_params,
                 drop_path_count=drop_path_count,
+                drop_utilization_fraction=drop_utilization_fraction,
             )
             for item in value
         ]
@@ -1215,13 +1223,13 @@ _PROMPT_JSON_SIGNATURE_ORDERS: tuple[tuple[frozenset[str], tuple[str, ...]], ...
         frozenset(("candidate_group_id", "group_timing")),
         (
             "candidate_group_id",
+            "worst_path",
+            "worst_path_geometry",
+            "worst_path_routing",
             "group",
             "group_timing",
-            "worst_path",
             "group_geometry",
-            "worst_path_geometry",
             "group_routing",
-            "worst_path_routing",
         ),
     ),
     (
@@ -1243,7 +1251,6 @@ _PROMPT_JSON_SIGNATURE_ORDERS: tuple[tuple[frozenset[str], tuple[str, ...]], ...
     (
         frozenset(("slack_ns", "datapath_delay_ns")),
         (
-            "seed_path_id",
             "slack_ns",
             "requirement_ns",
             "datapath_delay_ns",
@@ -1298,6 +1305,9 @@ _PROMPT_JSON_GENERAL_ORDER: tuple[str, ...] = (
     "iteration",
     "action_id",
     "outcome",
+    "params",
+    "full_controller_loop_runtime_sec",
+    "recipe_runtime_sec",
     "directive",
     "options",
     "target",
@@ -1310,26 +1320,23 @@ _PROMPT_JSON_GENERAL_ORDER: tuple[str, ...] = (
     "previous_attempts",
     "global_before",
     "global_after",
-    "params",
     "temporary_setup_wns_target_ns",
     "temporary_setup_wns_target_effective_ns",
     "temporary_clock_worst_slack_after_ns",
     "delta_fmax_mhz",
     "delta_worst_slack_ns",
-    "full_controller_loop_runtime_sec",
-    "recipe_runtime_sec",
     "rejection_reason",
     "post_action_note",
     "critical_region_summary",
     "pre_action_worst_fingerprint",
     "post_action_worst_fingerprint",
+    "worst_path",
+    "worst_path_geometry",
+    "worst_path_routing",
     "group",
     "group_timing",
-    "worst_path",
     "group_geometry",
-    "worst_path_geometry",
     "group_routing",
-    "worst_path_routing",
     "clocking",
     "implementation_state",
     "timing",
@@ -1552,8 +1559,8 @@ _OPTION_DESCRIPTIONS = {
 
 _DIRECTIVE_DESCRIPTIONS = {
     "ComprehensivePhysOpt": "broad non-directive phys_opt_design strategy for general post-route cleanup across routing, placement, logic, clock-skew, pin, and cell-level optimizations; distinct from Explore/AggressiveExplore directive searches",
-    "Explore": "broad global multi-pass directive search using an Explore-specific algorithm mix, including replication for very high fanout nets",
-    "AggressiveExplore": "broad global multi-pass directive search using a different AggressiveExplore-specific algorithm mix with more aggressive QoR goals than Explore",
+    "Explore": "broad global multi-pass directive search using an Explore-specific algorithm mix, including replication for very high fanout nets; prefer before AggressiveExplore for early broad exploration",
+    "AggressiveExplore": "broad global multi-pass directive search using a different AggressiveExplore-specific algorithm mix with more aggressive QoR goals",
     "ExploreWithHoldFix": "broad exploration plus hold violation fixing; use mainly when hold risk matters",
     "ExploreWithAggressiveHoldFix": "broad exploration plus stronger hold fixing; use mainly for serious hold risk",
     "AddRetime": "default phys_opt_design flow with retiming; consider for register-bound or logic-depth limiters without strong replication/hard-block evidence",
@@ -1578,6 +1585,8 @@ _DROP_PROMPT_PAYLOAD_KEYS = {
     "recipe_params",
     "request_kind",
     "schema_version",
+    "seed_path_id",
+    "target_label",
     "target_path_group_ids",
     "vivado_path_groups",
     "vivado_tcl",
