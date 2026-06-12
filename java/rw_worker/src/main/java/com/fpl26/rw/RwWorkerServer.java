@@ -36,6 +36,12 @@ public final class RwWorkerServer {
             new RoutePressureFeatureService(dcpStore);
         DesignSizeFeatureService designSizeFeatureService =
             new DesignSizeFeatureService(dcpStore);
+        LocalReplaceScopeService localReplaceScopeService =
+            new LocalReplaceScopeService(dcpStore);
+        SimpleDetourMoveService simpleDetourMoveService =
+            new SimpleDetourMoveService(dcpStore);
+        FanoutSplitService fanoutSplitService =
+            new FanoutSplitService(dcpStore);
         EditService editService = new EditService(dcpStore);
 
         String line;
@@ -50,6 +56,9 @@ public final class RwWorkerServer {
                     pathGroupBranchExtractionService,
                     routePressureFeatureService,
                     designSizeFeatureService,
+                    localReplaceScopeService,
+                    simpleDetourMoveService,
+                    fanoutSplitService,
                     editService,
                     writer
                 );
@@ -70,6 +79,9 @@ public final class RwWorkerServer {
         PathGroupBranchExtractionService pathGroupBranchExtractionService,
         RoutePressureFeatureService routePressureFeatureService,
         DesignSizeFeatureService designSizeFeatureService,
+        LocalReplaceScopeService localReplaceScopeService,
+        SimpleDetourMoveService simpleDetourMoveService,
+        FanoutSplitService fanoutSplitService,
         EditService editService,
         BufferedWriter writer
     ) throws IOException {
@@ -141,6 +153,27 @@ public final class RwWorkerServer {
                         designSizeFeatureService.computeDesignSizeFeatures(
                             request.paramsJson
                         )
+                    );
+                    return false;
+                case "local_replace_scope_plan":
+                    writeOk(
+                        writer,
+                        request.id,
+                        localReplaceScopeService.planLocalReplaceScope(request.paramsJson)
+                    );
+                    return false;
+                case "simple_detour_move_apply":
+                    writeOk(
+                        writer,
+                        request.id,
+                        simpleDetourMoveService.applySimpleDetourMove(request.paramsJson)
+                    );
+                    return false;
+                case "fanout_split_apply":
+                    writeOk(
+                        writer,
+                        request.id,
+                        fanoutSplitService.applyFanoutSplit(request.paramsJson)
                     );
                     return false;
                 case "selective_reroute_localize_unroute":

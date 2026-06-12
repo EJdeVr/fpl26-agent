@@ -21,7 +21,7 @@ from fpl26_agent.features.views.overlap_view import (
 )
 
 LLM_CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION = (
-    "llm_physopt_candidate_path_group_snapshot_v4"
+    "llm_physopt_candidate_path_group_snapshot_v5"
 )
 
 

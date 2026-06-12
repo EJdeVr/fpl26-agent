@@ -22,6 +22,7 @@ tools/feature_extraction/outputs/
 tools/feature_extraction/tmp/
 tools/benchmark/*.yaml
 tools/benchmark/*.yml
+tools/tmp/
 tools/tmp/*.local.yaml
 tools/tmp/generated_clock_probe_runs/
 tools/legacy_development/
@@ -42,6 +43,7 @@ dfx_runtime.txt
 *.jou
 *.log
 *.str
+hs_err_pid*.dmp
 *.xpr
 *.runs/
 *.cache/

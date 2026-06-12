@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+from collections import Counter
 from collections.abc import Mapping, Sequence
 from math import isfinite
 from statistics import median
@@ -14,16 +15,16 @@ from fpl26_agent.features.views.common import (
 )
 
 
-GROUP_FEATURE_VIEW_SCHEMA_VERSION = "group_feature_view_v3"
+GROUP_FEATURE_VIEW_SCHEMA_VERSION = "group_feature_view_v4"
 
 _WORST_PATH_TIMING_FIELDS = (
     "slack_ns",
     "requirement_ns",
     "datapath_delay_ns",
-    "net_delay_ns",
     "logic_delay_ns",
-    "net_delay_percent",
+    "net_delay_ns",
     "logic_delay_percent",
+    "net_delay_percent",
     "logic_levels",
     "setup_clock_skew_ns",
 )
@@ -31,8 +32,8 @@ _WORST_PATH_TIMING_FIELDS = (
 _GEOMETRY_COORD_FIELDS = (
     "launch_data_pin_xy",
     "capture_data_pin_centroid_xy",
-    "interior_logic_centroid_xy",
     "endpoint_midpoint_xy",
+    "interior_logic_centroid_xy",
 )
 
 _GEOMETRY_SCALAR_FIELDS = (
@@ -43,18 +44,32 @@ _GEOMETRY_SCALAR_FIELDS = (
 _LOGIC_PLACEMENT_BALANCE_FIELDS = (
     "along_launch_to_capture_fraction",
     "perpendicular_offset_tiles",
-    "source_side_cell_fraction",
     "sink_side_cell_fraction",
+    "source_side_cell_fraction",
 )
 
-_HARD_BLOCK_ENDPOINT_MIX_FIELDS = ("bram", "dsp", "uram", "clb")
+_HARD_BLOCK_ENDPOINT_MIX_FIELDS = ("bram", "clb", "dsp", "uram")
+
+_WORST_PATH_STRUCTURE_CELL_CATEGORIES = (
+    "lut",
+    "ff",
+    "carry",
+    "dsp",
+    "bram",
+    "uram",
+    "srl",
+    "muxf",
+    "other",
+)
+
+_WORST_PATH_STRUCTURE_HARD_BLOCK_CATEGORIES = ("dsp", "bram", "uram")
 
 _WORST_PATH_ROUTING_FIELDS = (
-    "route_pip_count",
-    "route_tile_count",
-    "routed_length_tiles",
-    "detour_ratio",
     "max_branch_fanout",
+    "detour_ratio",
+    "routed_length_tiles",
+    "route_tile_count",
+    "route_pip_count",
 )
 
 _GROUP_ROUTE_BRANCH_FIELDS = (
@@ -119,6 +134,7 @@ def project_group_feature_entry(
             selected_path,
             hold_slack_min_ns=hold_slack_min_ns,
         ),
+        "worst_path_structure": _project_worst_path_structure(group),
         "worst_path_geometry": _project_worst_path_geometry(group),
         "worst_path_routing": _project_worst_path_routing(group),
         "group": _project_group_summary(group, covered_paths),
@@ -174,14 +190,97 @@ def _project_worst_path(
     *,
     hold_slack_min_ns: float | int | None,
 ) -> dict[str, Any]:
-    projected: dict[str, Any] = {
-        "seed_path_id": _seed_path_id(path),
-    }
+    projected: dict[str, Any] = {}
     for field_name in _WORST_PATH_TIMING_FIELDS:
         projected[field_name] = _finite_number(path.get(field_name), field_name)
     if hold_slack_min_ns is not None:
         projected["hold_slack_min_ns"] = hold_slack_min_ns
     return projected
+
+
+def _project_worst_path_structure(group: Mapping[str, Any]) -> dict[str, Any]:
+    structure = mapping(group.get("worst_path_structure"), "worst_path_structure")
+    counts = mapping(
+        structure.get("cell_type_counts"),
+        "worst_path_structure.cell_type_counts",
+    )
+    _require_exact_keys(
+        counts,
+        _WORST_PATH_STRUCTURE_CELL_CATEGORIES,
+        "worst_path_structure.cell_type_counts",
+    )
+    cell_type_counts = {
+        category: _non_negative_int(
+            counts.get(category),
+            f"worst_path_structure.cell_type_counts.{category}",
+        )
+        for category in _WORST_PATH_STRUCTURE_CELL_CATEGORIES
+    }
+    hard_counts = mapping(
+        structure.get("hard_block_counts_on_path"),
+        "worst_path_structure.hard_block_counts_on_path",
+    )
+    _require_exact_keys(
+        hard_counts,
+        _WORST_PATH_STRUCTURE_HARD_BLOCK_CATEGORIES,
+        "worst_path_structure.hard_block_counts_on_path",
+    )
+    hard_block_counts = {
+        category: _non_negative_int(
+            hard_counts.get(category),
+            f"worst_path_structure.hard_block_counts_on_path.{category}",
+        )
+        for category in _WORST_PATH_STRUCTURE_HARD_BLOCK_CATEGORIES
+    }
+    for category in _WORST_PATH_STRUCTURE_HARD_BLOCK_CATEGORIES:
+        if hard_block_counts[category] != cell_type_counts[category]:
+            raise FeatureViewProjectionError(
+                "worst_path_structure.hard_block_counts_on_path must match "
+                f"cell_type_counts.{category}"
+            )
+
+    longest_lut_chain = _non_negative_int(
+        structure.get("longest_lut_chain"),
+        "worst_path_structure.longest_lut_chain",
+    )
+    longest_carry_chain = _non_negative_int(
+        structure.get("longest_carry_chain"),
+        "worst_path_structure.longest_carry_chain",
+    )
+    if longest_lut_chain > cell_type_counts["lut"]:
+        raise FeatureViewProjectionError(
+            "worst_path_structure.longest_lut_chain must be <= cell_type_counts.lut"
+        )
+    if longest_carry_chain > cell_type_counts["carry"]:
+        raise FeatureViewProjectionError(
+            "worst_path_structure.longest_carry_chain must be <= cell_type_counts.carry"
+        )
+
+    startpoint_cell_type = string(
+        structure.get("startpoint_cell_type"),
+        "worst_path_structure.startpoint_cell_type",
+    )
+    endpoint_cell_type = string(
+        structure.get("endpoint_cell_type"),
+        "worst_path_structure.endpoint_cell_type",
+    )
+    for field_name, category in (
+        ("startpoint_cell_type", startpoint_cell_type),
+        ("endpoint_cell_type", endpoint_cell_type),
+    ):
+        if category not in _WORST_PATH_STRUCTURE_CELL_CATEGORIES:
+            raise FeatureViewProjectionError(
+                f"worst_path_structure.{field_name} has unknown category {category!r}"
+            )
+
+    return {
+        "cell_type_counts": cell_type_counts,
+        "longest_lut_chain": longest_lut_chain,
+        "longest_carry_chain": longest_carry_chain,
+        "hard_block_counts_on_path": hard_block_counts,
+        "startpoint_cell_type": startpoint_cell_type,
+        "endpoint_cell_type": endpoint_cell_type,
+    }
 
 
 def _project_group_summary(
@@ -191,11 +290,25 @@ def _project_group_summary(
     from_set = sequence(group.get("from_set"), "from_set")
     to_set = sequence(group.get("to_set"), "to_set")
     covered_count = _consistent_covered_seed_count(group, covered_paths)
+    top_source_path_fraction = _top_path_endpoint_fraction(
+        covered_paths,
+        primary_key="timing_startpoint_pin",
+        fallback_key="startpoint",
+        field_name="covered_seed_paths[].timing_startpoint_pin",
+    )
+    top_endpoint_path_fraction = _top_path_endpoint_fraction(
+        covered_paths,
+        primary_key="timing_endpoint_pin",
+        fallback_key="endpoint",
+        field_name="covered_seed_paths[].timing_endpoint_pin",
+    )
     return {
         "covered_seed_count": covered_count,
         "from_count": len(from_set),
-        "to_count": len(to_set),
         "group_width": _non_negative_int(group.get("group_width"), "group_width"),
+        "to_count": len(to_set),
+        "top_source_path_fraction": top_source_path_fraction,
+        "top_endpoint_path_fraction": top_endpoint_path_fraction,
     }
 
 
@@ -223,15 +336,15 @@ def _project_group_timing(
     ]
 
     projected: dict[str, Any] = {
+        "worst_slack_ns": min(slacks),
+        "best_slack_ns": max(slacks),
+        "median_slack_ns": median(slacks),
+        "tns_ns": sum(slack for slack in slacks if slack < 0),
         "path_count": len(covered_paths),
         "failing_path_count": sum(1 for slack in slacks if slack < 0),
-        "worst_slack_ns": min(slacks),
-        "median_slack_ns": median(slacks),
-        "best_slack_ns": max(slacks),
-        "tns_ns": sum(slack for slack in slacks if slack < 0),
-        "net_delay_percent": median(net_delay_percent),
-        "logic_delay_percent": median(logic_delay_percent),
         "logic_levels": median(logic_levels),
+        "logic_delay_percent": median(logic_delay_percent),
+        "net_delay_percent": median(net_delay_percent),
         "setup_clock_skew_ns": median(setup_clock_skew),
     }
     if hold_slack_min_ns is not None:
@@ -261,22 +374,34 @@ def _project_geometry(
     context: str,
     include_group_only_fields: bool,
 ) -> dict[str, Any]:
-    projected: dict[str, Any] = {}
-    for field_name in _GEOMETRY_COORD_FIELDS:
-        projected[field_name] = _xy_pair(
-            geometry.get(field_name),
-            f"{context}.{field_name}",
-        )
-    for field_name in _GEOMETRY_SCALAR_FIELDS:
-        projected[field_name] = _finite_number(
-            geometry.get(field_name),
-            f"{context}.{field_name}",
-        )
+    projected: dict[str, Any] = {
+        "launch_data_pin_xy": _xy_pair(
+            geometry.get("launch_data_pin_xy"),
+            f"{context}.launch_data_pin_xy",
+        ),
+        "capture_data_pin_centroid_xy": _xy_pair(
+            geometry.get("capture_data_pin_centroid_xy"),
+            f"{context}.capture_data_pin_centroid_xy",
+        ),
+        "capture_data_pin_spread_tiles": _finite_number(
+            geometry.get("capture_data_pin_spread_tiles"),
+            f"{context}.capture_data_pin_spread_tiles",
+        ),
+    }
     if include_group_only_fields:
         projected["capture_endpoint_pin_count"] = _non_negative_int(
             geometry.get("capture_endpoint_pin_count"),
             f"{context}.capture_endpoint_pin_count",
         )
+    projected["endpoint_midpoint_xy"] = _xy_pair(
+        geometry.get("endpoint_midpoint_xy"),
+        f"{context}.endpoint_midpoint_xy",
+    )
+    projected["source_to_capture_centroid_distance_tiles"] = _finite_number(
+        geometry.get("source_to_capture_centroid_distance_tiles"),
+        f"{context}.source_to_capture_centroid_distance_tiles",
+    )
+    if include_group_only_fields:
         projected["cell_bbox_tiles"] = _cell_bbox_tiles(
             mapping(geometry.get("cell_bbox_tiles"), f"{context}.cell_bbox_tiles"),
             context=f"{context}.cell_bbox_tiles",
@@ -287,6 +412,10 @@ def _project_geometry(
             f"{context}.logic_placement_balance",
         ),
         context=f"{context}.logic_placement_balance",
+    )
+    projected["interior_logic_centroid_xy"] = _xy_pair(
+        geometry.get("interior_logic_centroid_xy"),
+        f"{context}.interior_logic_centroid_xy",
     )
     if include_group_only_fields:
         projected["hard_block_endpoint_mix"] = _project_hard_block_mix(
@@ -335,12 +464,58 @@ def _project_group_routing(group: Mapping[str, Any]) -> dict[str, Any]:
         for field_name in _GROUP_ROUTE_BRANCH_FIELDS
     }
     return {
-        "branch_count": len(branches),
-        "route_pip_count": _total_median_max(values["route_pip_count"]),
-        "route_tile_count": _total_median_max(values["route_tile_count"]),
         "fanout": _median_max(values["fanout"]),
+        "critical_net_reuse": _project_critical_net_reuse(group),
+        "branch_count": len(branches),
         "detour_ratio": _median_max(values["detour_ratio"]),
         "routed_length_tiles": _median_max(values["routed_length_tiles"]),
+        "route_tile_count": _total_median_max(values["route_tile_count"]),
+        "route_pip_count": _total_median_max(values["route_pip_count"]),
+    }
+
+
+def _project_critical_net_reuse(group: Mapping[str, Any]) -> dict[str, Any]:
+    reuse = mapping(group.get("critical_net_reuse"), "critical_net_reuse")
+    fraction = _fraction(
+        reuse.get("top_net_path_fraction"),
+        "critical_net_reuse.top_net_path_fraction",
+    )
+    fanout = _non_negative_int(
+        reuse.get("top_net_fanout"),
+        "critical_net_reuse.top_net_fanout",
+    )
+    bbox = _cell_bbox_tiles(
+        mapping(
+            reuse.get("top_net_load_bbox_tiles"),
+            "critical_net_reuse.top_net_load_bbox_tiles",
+        ),
+        context="critical_net_reuse.top_net_load_bbox_tiles",
+    )
+    spread = _non_negative_number(
+        reuse.get("top_net_load_spread_tiles"),
+        "critical_net_reuse.top_net_load_spread_tiles",
+    )
+    expected_spread = (bbox["max_x"] - bbox["min_x"]) + (
+        bbox["max_y"] - bbox["min_y"]
+    )
+    if spread != expected_spread:
+        raise FeatureViewProjectionError(
+            "critical_net_reuse.top_net_load_spread_tiles must match bbox span"
+        )
+    zero_bbox = all(bbox[key] == 0 for key in ("min_x", "max_x", "min_y", "max_y"))
+    if fraction == 0.0 and (fanout != 0 or spread != 0 or not zero_bbox):
+        raise FeatureViewProjectionError(
+            "critical_net_reuse zero-reuse case must have zero fanout, bbox, and spread"
+        )
+    if fraction > 0.0 and fanout <= 0:
+        raise FeatureViewProjectionError(
+            "critical_net_reuse.top_net_fanout must be positive for nonzero reuse"
+        )
+    return {
+        "top_net_path_fraction": fraction,
+        "top_net_fanout": fanout,
+        "top_net_load_bbox_tiles": bbox,
+        "top_net_load_spread_tiles": spread,
     }
 
 
@@ -377,6 +552,44 @@ def _consistent_covered_seed_count(
     return computed_count
 
 
+def _top_path_endpoint_fraction(
+    covered_paths: Sequence[Mapping[str, Any]],
+    *,
+    primary_key: str,
+    fallback_key: str,
+    field_name: str,
+) -> float:
+    values = Counter(
+        _path_endpoint_alias(
+            path,
+            primary_key=primary_key,
+            fallback_key=fallback_key,
+            field_name=field_name,
+        )
+        for path in covered_paths
+    )
+    if not values:
+        raise FeatureViewProjectionError(f"{field_name} must not be empty")
+    fraction = max(values.values()) / len(covered_paths)
+    return float(_fraction(fraction, field_name))
+
+
+def _path_endpoint_alias(
+    path: Mapping[str, Any],
+    *,
+    primary_key: str,
+    fallback_key: str,
+    field_name: str,
+) -> str:
+    for key in (primary_key, fallback_key):
+        value = path.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    raise FeatureViewProjectionError(
+        f"{field_name} must be available on every covered seed path"
+    )
+
+
 def _seed_path_id(path: Mapping[str, Any]) -> str:
     raw_id = path.get("seed_path_id", path.get("path_id"))
     return string(raw_id, "covered_seed_paths[].seed_path_id")
@@ -405,12 +618,27 @@ def _project_hard_block_mix(
 
 
 def _cell_bbox_tiles(bbox: Mapping[str, Any], *, context: str) -> dict[str, Any]:
-    return {
-        "min_x": _finite_number(_bbox_value(bbox, "min_x", "xmin"), f"{context}.min_x"),
-        "min_y": _finite_number(_bbox_value(bbox, "min_y", "ymin"), f"{context}.min_y"),
-        "max_x": _finite_number(_bbox_value(bbox, "max_x", "xmax"), f"{context}.max_x"),
-        "max_y": _finite_number(_bbox_value(bbox, "max_y", "ymax"), f"{context}.max_y"),
+    projected = {
+        "min_x": _non_negative_number(
+            _bbox_value(bbox, "min_x", "xmin"),
+            f"{context}.min_x",
+        ),
+        "max_x": _non_negative_number(
+            _bbox_value(bbox, "max_x", "xmax"),
+            f"{context}.max_x",
+        ),
+        "min_y": _non_negative_number(
+            _bbox_value(bbox, "min_y", "ymin"),
+            f"{context}.min_y",
+        ),
+        "max_y": _non_negative_number(
+            _bbox_value(bbox, "max_y", "ymax"),
+            f"{context}.max_y",
+        ),
     }
+    if projected["min_x"] > projected["max_x"] or projected["min_y"] > projected["max_y"]:
+        raise FeatureViewProjectionError(f"{context} bounds are inverted")
+    return projected
 
 
 def _bbox_value(bbox: Mapping[str, Any], normalized_key: str, legacy_key: str) -> Any:
@@ -457,10 +685,31 @@ def _non_negative_number(value: Any, field_name: str) -> float | int:
     return number
 
 
+def _fraction(value: Any, field_name: str) -> float | int:
+    number = _finite_number(value, field_name)
+    if number < 0 or number > 1:
+        raise FeatureViewProjectionError(f"{field_name} must be in [0, 1]")
+    return number
+
+
 def _non_negative_int(value: Any, field_name: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         raise FeatureViewProjectionError(f"{field_name} must be a non-negative integer")
     return value
+
+
+def _require_exact_keys(
+    payload: Mapping[str, Any],
+    expected_keys: Sequence[str],
+    field_name: str,
+) -> None:
+    actual = set(payload.keys())
+    expected = set(expected_keys)
+    if actual != expected:
+        raise FeatureViewProjectionError(
+            f"{field_name} keys mismatch; "
+            f"missing={sorted(expected - actual)!r} extra={sorted(actual - expected)!r}"
+        )
 
 
 def _optional_positive_int(value: Any) -> int | None:

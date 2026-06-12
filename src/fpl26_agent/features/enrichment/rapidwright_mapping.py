@@ -22,7 +22,7 @@ from fpl26_agent.types import CheckpointIdentity
 
 
 RAPIDWRIGHT_MAPPING_REPORT_SCHEMA = "rapidwright_mapping_report_v1"
-RAPIDWRIGHT_ENRICHMENT_SCHEMA = "rapidwright_enrichment_v1"
+RAPIDWRIGHT_ENRICHMENT_SCHEMA = "rapidwright_enrichment_v2"
 RAPIDWRIGHT_ROUTE_PRESSURE_FEATURES_SCHEMA = "rapidwright_route_utilization_features_v1"
 RAPIDWRIGHT_DESIGN_SIZE_FEATURES_SCHEMA = "rapidwright_design_size_features_v2"
 RAPIDWRIGHT_MAPPING_REPORT_SOURCE = "RapidWright routed DCP"
@@ -46,6 +46,18 @@ PATH_GROUP_PREDICATE_CROSS_GROUP_CONTEXT_DIAGNOSTICS_ARTIFACT = (
     "path_group_predicate_cross_group_context_diagnostics.json"
 )
 RAPIDWRIGHT_PRESSURE_OVERLAP_SOURCE = "overlap with RapidWright pressure windows"
+RW_STRUCTURE_CELL_CATEGORIES = (
+    "lut",
+    "ff",
+    "carry",
+    "dsp",
+    "bram",
+    "uram",
+    "srl",
+    "muxf",
+    "other",
+)
+RW_STRUCTURE_HARD_BLOCK_CATEGORIES = ("dsp", "bram", "uram")
 RW_MAPPING_MAX_REPRESENTATIVE_PATHS_PER_GROUP_DEFAULT = 256
 RW_MAPPING_MAX_ORDERED_PINS_PER_GROUP_DEFAULT = 8192
 RW_MAPPING_MAX_ORDERED_CELLS_PER_GROUP_DEFAULT = 8192
@@ -726,6 +738,26 @@ def validate_rapidwright_enrichment_report(
             worst_path_routing,
             f"candidate_groups[{index}].worst_path_routing",
         )
+        worst_path_structure = report_group.get("worst_path_structure")
+        if not isinstance(worst_path_structure, Mapping):
+            raise RapidWrightMappingError(
+                "enrichment "
+                f"candidate_groups[{index}].worst_path_structure must be an object"
+            )
+        _validate_worst_path_structure_block(
+            worst_path_structure,
+            f"candidate_groups[{index}].worst_path_structure",
+        )
+        critical_net_reuse = report_group.get("critical_net_reuse")
+        if not isinstance(critical_net_reuse, Mapping):
+            raise RapidWrightMappingError(
+                "enrichment "
+                f"candidate_groups[{index}].critical_net_reuse must be an object"
+            )
+        _validate_critical_net_reuse_block(
+            critical_net_reuse,
+            f"candidate_groups[{index}].critical_net_reuse",
+        )
         route_branches = report_group.get("route_branches")
         if not isinstance(route_branches, Sequence) or isinstance(
             route_branches,
@@ -1110,6 +1142,16 @@ def apply_rapidwright_enrichment_to_snapshot(
         for group in enrichment_groups
         if isinstance(group, Mapping)
     }
+    worst_path_structure_by_group_id = {
+        group["candidate_group_id"]: group["worst_path_structure"]
+        for group in enrichment_groups
+        if isinstance(group, Mapping)
+    }
+    critical_net_reuse_by_group_id = {
+        group["candidate_group_id"]: group["critical_net_reuse"]
+        for group in enrichment_groups
+        if isinstance(group, Mapping)
+    }
     route_branches_by_group_id = {
         group["candidate_group_id"]: group.get("route_branches", [])
         for group in enrichment_groups
@@ -1166,6 +1208,14 @@ def apply_rapidwright_enrichment_to_snapshot(
             raise RapidWrightMappingError(
                 f"Missing RapidWright worst_path_routing for {candidate_group_id}"
             )
+        if candidate_group_id not in worst_path_structure_by_group_id:
+            raise RapidWrightMappingError(
+                f"Missing RapidWright worst_path_structure for {candidate_group_id}"
+            )
+        if candidate_group_id not in critical_net_reuse_by_group_id:
+            raise RapidWrightMappingError(
+                f"Missing RapidWright critical_net_reuse for {candidate_group_id}"
+            )
         if candidate_group_id not in fanout_by_group_id:
             raise RapidWrightMappingError(
                 f"Missing RapidWright fanout evidence for {candidate_group_id}"
@@ -1213,6 +1263,12 @@ def apply_rapidwright_enrichment_to_snapshot(
         )
         group_payload["worst_path_routing"] = _copy_json_like(
             worst_path_routing_by_group_id[candidate_group_id]
+        )
+        group_payload["worst_path_structure"] = _copy_json_like(
+            worst_path_structure_by_group_id[candidate_group_id]
+        )
+        group_payload["critical_net_reuse"] = _copy_json_like(
+            critical_net_reuse_by_group_id[candidate_group_id]
         )
         group_payload["route_branches"] = _copy_json_like(
             route_branches_by_group_id[candidate_group_id]
@@ -1766,6 +1822,150 @@ def _validate_worst_path_routing_block(
             raise RapidWrightMappingError(
                 f"{field} must not include congestion-overlap field {forbidden_key!r}"
             )
+
+
+def _validate_worst_path_structure_block(
+    structure: Mapping[str, Any],
+    field: str,
+) -> None:
+    counts = structure.get("cell_type_counts")
+    if not isinstance(counts, Mapping):
+        raise RapidWrightMappingError(f"{field}.cell_type_counts must be an object")
+    _require_exact_keys(
+        counts,
+        RW_STRUCTURE_CELL_CATEGORIES,
+        f"{field}.cell_type_counts",
+    )
+    count_values = {
+        category: _strict_non_negative_int(
+            counts.get(category),
+            f"{field}.cell_type_counts.{category}",
+        )
+        for category in RW_STRUCTURE_CELL_CATEGORIES
+    }
+    longest_lut_chain = _strict_non_negative_int(
+        structure.get("longest_lut_chain"),
+        f"{field}.longest_lut_chain",
+    )
+    longest_carry_chain = _strict_non_negative_int(
+        structure.get("longest_carry_chain"),
+        f"{field}.longest_carry_chain",
+    )
+    hard_counts = structure.get("hard_block_counts_on_path")
+    if not isinstance(hard_counts, Mapping):
+        raise RapidWrightMappingError(
+            f"{field}.hard_block_counts_on_path must be an object"
+        )
+    _require_exact_keys(
+        hard_counts,
+        RW_STRUCTURE_HARD_BLOCK_CATEGORIES,
+        f"{field}.hard_block_counts_on_path",
+    )
+    for category in RW_STRUCTURE_HARD_BLOCK_CATEGORIES:
+        hard_count = _strict_non_negative_int(
+            hard_counts.get(category),
+            f"{field}.hard_block_counts_on_path.{category}",
+        )
+        if hard_count != count_values[category]:
+            raise RapidWrightMappingError(
+                f"{field}.hard_block_counts_on_path.{category} must match "
+                f"cell_type_counts.{category}"
+            )
+    if longest_lut_chain > count_values["lut"]:
+        raise RapidWrightMappingError(
+            f"{field}.longest_lut_chain must be <= cell_type_counts.lut"
+        )
+    if longest_carry_chain > count_values["carry"]:
+        raise RapidWrightMappingError(
+            f"{field}.longest_carry_chain must be <= cell_type_counts.carry"
+        )
+    for endpoint_key in ("startpoint_cell_type", "endpoint_cell_type"):
+        value = _non_empty_string(structure.get(endpoint_key), f"{field}.{endpoint_key}")
+        if value not in RW_STRUCTURE_CELL_CATEGORIES:
+            raise RapidWrightMappingError(
+                f"{field}.{endpoint_key} must be one of "
+                + ", ".join(RW_STRUCTURE_CELL_CATEGORIES)
+            )
+
+
+def _validate_critical_net_reuse_block(
+    reuse: Mapping[str, Any],
+    field: str,
+) -> None:
+    fraction = _finite_number(
+        reuse.get("top_net_path_fraction"),
+        f"{field}.top_net_path_fraction",
+    )
+    if fraction < 0.0 or fraction > 1.0:
+        raise RapidWrightMappingError(
+            f"{field}.top_net_path_fraction must be in [0, 1]"
+        )
+    fanout = _strict_non_negative_int(
+        reuse.get("top_net_fanout"),
+        f"{field}.top_net_fanout",
+    )
+    bbox = _critical_reuse_bbox(
+        reuse.get("top_net_load_bbox_tiles"),
+        f"{field}.top_net_load_bbox_tiles",
+    )
+    spread = _strict_non_negative_int(
+        reuse.get("top_net_load_spread_tiles"),
+        f"{field}.top_net_load_spread_tiles",
+    )
+    expected_spread = (bbox["xmax"] - bbox["xmin"]) + (bbox["ymax"] - bbox["ymin"])
+    if spread != expected_spread:
+        raise RapidWrightMappingError(
+            f"{field}.top_net_load_spread_tiles does not match bbox span"
+        )
+    zero_bbox = all(bbox[key] == 0 for key in ("xmin", "xmax", "ymin", "ymax"))
+    if fraction == 0.0:
+        if fanout != 0 or spread != 0 or not zero_bbox:
+            raise RapidWrightMappingError(
+                f"{field} zero-reuse case must have zero fanout, zero bbox, and zero spread"
+            )
+    elif fanout <= 0:
+        raise RapidWrightMappingError(
+            f"{field}.top_net_fanout must be positive when top_net_path_fraction is positive"
+        )
+
+
+def _critical_reuse_bbox(value: Any, field: str) -> dict[str, int]:
+    if not isinstance(value, Mapping):
+        raise RapidWrightMappingError(f"{field} must be an object")
+    has_internal = all(key in value for key in ("xmin", "xmax", "ymin", "ymax"))
+    has_final = all(key in value for key in ("min_x", "max_x", "min_y", "max_y"))
+    if has_internal:
+        xmin_key, xmax_key, ymin_key, ymax_key = "xmin", "xmax", "ymin", "ymax"
+    elif has_final:
+        xmin_key, xmax_key, ymin_key, ymax_key = "min_x", "max_x", "min_y", "max_y"
+    else:
+        raise RapidWrightMappingError(
+            f"{field} must use xmin/xmax/ymin/ymax or min_x/max_x/min_y/max_y"
+        )
+    bbox = {
+        "xmin": _strict_non_negative_int(value.get(xmin_key), f"{field}.{xmin_key}"),
+        "xmax": _strict_non_negative_int(value.get(xmax_key), f"{field}.{xmax_key}"),
+        "ymin": _strict_non_negative_int(value.get(ymin_key), f"{field}.{ymin_key}"),
+        "ymax": _strict_non_negative_int(value.get(ymax_key), f"{field}.{ymax_key}"),
+    }
+    if bbox["xmax"] < bbox["xmin"] or bbox["ymax"] < bbox["ymin"]:
+        raise RapidWrightMappingError(f"{field} bounds are inverted")
+    return bbox
+
+
+def _require_exact_keys(
+    payload: Mapping[str, Any],
+    expected_keys: Sequence[str],
+    field: str,
+) -> None:
+    actual = set(payload.keys())
+    expected = set(expected_keys)
+    if actual != expected:
+        missing = sorted(expected - actual)
+        extra = sorted(actual - expected)
+        raise RapidWrightMappingError(
+            f"{field} keys mismatch; missing={missing!r} extra={extra!r}"
+        )
 
 
 def _validate_route_branch(
@@ -3967,6 +4167,12 @@ def _non_negative_int(value: Any, field: str) -> int:
     if result < 0 or float(result) != float(value):
         raise RapidWrightMappingError(f"{field} must be a non-negative integer")
     return result
+
+
+def _strict_non_negative_int(value: Any, field: str) -> int:
+    if not isinstance(value, int) or isinstance(value, bool) or value < 0:
+        raise RapidWrightMappingError(f"{field} must be a non-negative integer")
+    return value
 
 
 def _validate_finite_json(value: Any) -> None:

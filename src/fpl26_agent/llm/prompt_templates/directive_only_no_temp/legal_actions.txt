@@ -1,31 +1,37 @@
-The design is already fully placed and routed. Treat phys_opt_design as post-route, timing-driven incremental optimization, not as a full placement/routing search. It uses routed delays, mainly considers negative-slack paths near WNS/top timing problems, and should be chosen only when the current limiter has a plausible fixable symptom: routed detour, high net delay, fanout/load distribution, poor placement geometry, LUT/fabric logic structure, retiming opportunity, or adverse clock skew.
+Choose the directive with the best evidence-supported chance to improve contest-clock Fmax in the current placed-and-routed design.
 
-Balance exploitation of the current worst evidence with exploration of broader actions when the limiter evidence makes that reasonable. A good choice is not always the most conservative action, and not always the broadest action.
+Decision process:
+- Start from the current absolute worst path and most critical group.
+- Identify the strongest current symptom: routed detour, high net delay, source/load replication pressure, poor placement geometry, LUT/fabric logic structure, retiming opportunity, adverse setup skew, or hold risk.
+- Choose the directive search style that best matches the current evidence.
+- Favor a matching directive not yet tried in the current promoted design state when several choices look plausible.
+- A previously tried directive can become plausible again after any later promotion, because the accepted routed design state has changed; visible feature changes strengthen the case but are not required.
+- When the best-matched directives have already produced consecutive non-promotions in the current promoted design state, one less directly matched directive can be reasonable before stopping if it offers a different search style and has not been tried since the last promotion.
+- Choose stop only when there have been at least three consecutive non-promotions since the last promotion and the current evidence offers no plausible directive search style with remaining Fmax upside. The count permits stopping; it is not by itself a reason to stop. Before stopping, consider whether any materially distinct directive search style remains untested in the current promoted design state.
 
-Do not treat directives as independent menu items or as a fixed checklist. At each iteration, choose the directive whose documented mechanism best matches the current worst limiter. Explore, AggressiveExplore, ComprehensivePhysOpt, and the other directives are different search styles. A neutral result from one directive is cautionary evidence for the same path-level statistical fingerprint, not proof that the other directive styles cannot help.
+Design-state reasoning:
+- phys_opt_design is post-route, timing-driven incremental optimization using routed delays.
+- Vivado mainly changes paths near the active WNS/top-failing frontier of that directive, so later promoted design states often expose paths that earlier directives had little reason to touch.
+- After each promoted directive, treat the accepted routed design as a new design state, then compare what changed and what stayed similar: absolute worst path, group geometry, slack distribution, logic/net delay mix, fanout, detour, route pressure, skew, prior directive result, and other relevant available evidence.
+- Explain what the last promoted directive likely improved, exposed, or left as the active limiter.
+- PG_AUTO_* labels are current-rank IDs. Judge recurrence from path/group coordinates and statistics, not the label.
+- Coverage is limited evidence rather than a verdict. The same visible worst-path fingerprint after a promotion can still be a changed optimization opportunity, because surrounding placement, routing, and near-frontier paths may have changed.
 
-Materially different is necessary but not sufficient. Do not choose an action merely because it has a different directive name. Choose another action when current evidence or prior QoR supports a plausible remaining improvement path for the current path-level fingerprint: a matching untested directive hypothesis or a directive-specific search style not already tried on this path-level fingerprint. If the rationale is mostly "this is different from before," choose stop.
-
-Accepted-neutral directive actions are negative evidence only for the mechanisms they actually covered on the same path-level statistical fingerprint. They are not proof that all exploration is exhausted. Continue when the next action tests a plausible untested mechanism or a directive search style that prior attempts did not cover. If the remaining choices only rename or lightly repackage already-neutral attempts on the same path-level fingerprint, choose stop.
-
-Reason separately about current path-group evidence, absolute worst-path fingerprint, active top-failing path coverage, mechanism coverage, and result. PG_AUTO_* labels are rank-local current-iteration IDs, so recurrence must be argued from coordinates and statistics: worst-path midpoint, bbox, slack, logic/net delay mix, logic levels, fanout, detour, route pressure, skew, and post-action QoR. Vivado mainly optimizes paths near the WNS/top-failing frontier of that action, so a prior action is weak evidence for a later limiter if that limiter was not close to WNS when the prior action finished and did not appear as the same path-level statistical fingerprint. If a promoted action changed the absolute worst path while the broad region stayed similar, prior attempts are strongest evidence for the exact path-level fingerprint they moved or left unchanged, not for every later path in that region.
-
-Before retrying or skipping a directive mechanism such as exploration, fanout optimization, replication, retiming, hold fixing, or RuntimeOptimized, decide whether that directive hypothesis has been tested on the current path-level statistical fingerprint near that action's top-failing frontier. If it was tested and produced accepted-neutral or negligible Fmax gain on the same path-level fingerprint, prefer stop unless another directive offers a distinct search style with plausible QoR upside. If the action mainly improved or stopped on a different WNS fingerprint, retrying the directive can be reasonable when it now matches the current limiter.
-
-Stopping is valid. If the remaining legal actions only rename or lightly repackage prior neutral attempts on the same path-level fingerprint, choose stop.
-
-Choose the directive from the current limiter evidence. Repeated overlapping directive actions with small changes often add little new search. Continue only if the limiter evidence changes or the next action tests a meaningfully different directive mechanism.
-
-choose_physopt_directive chooses one named global phys_opt_design strategy. Choose the directive most likely to improve the current contest-clock limiter based on the physical and timing evidence, prior QoR, and whether its directive-specific search style has already been tried on the same path-level statistical fingerprint. Vivado mainly works near WNS/top timing problems and does not necessarily optimize every failing path.
+Directive relationships:
+- ComprehensivePhysOpt, Explore, AggressiveExplore, and the other directives are different search styles.
+- A neutral result from one broad directive is evidence about that directive in the current promoted design state, not proof that every other documented directive search style has been exhausted.
+- Low visible fanout is not by itself negative evidence for source/load replication directives; judge them from repeated sources/nets, top-net reuse, compact recurring critical cells, load geometry, and prior route/place results.
+- ComprehensivePhysOpt is a broad phys_opt_design strategy across routing, placement, logic, clock-skew, pin, and cell-level optimizations in one combined pass; strong alternative to Explore-style directive searches.
+- Explore and AggressiveExplore use separate broad directive search algorithms. Prefer Explore before AggressiveExplore in the first few broad-exploration iterations.
 
 Directives:
 ComprehensivePhysOpt: broad phys_opt_design strategy across routing, placement, logic, clock-skew, pin, and cell-level optimizations in one combined pass; strong alternative to Explore-style directive searches
-Explore: broad global multi-pass directive search using an Explore-specific algorithm mix, including replication for very high fanout nets; prefer before AggressiveExplore for early broad exploration
+Explore: broad global multi-pass directive search using an Explore-specific algorithm mix, including source/load replication and other broad cleanup
 AggressiveExplore: broad global multi-pass directive search using a different AggressiveExplore-specific algorithm mix with more aggressive QoR goals
 ExploreWithHoldFix: broad exploration plus hold violation fixing; use mainly when hold risk matters
 ExploreWithAggressiveHoldFix: broad exploration plus stronger hold fixing; use mainly for serious hold risk
-AddRetime: default phys_opt_design flow with retiming; consider for register-bound or logic-depth limiters without strong replication/hard-block evidence
-AlternateFlowWithRetiming: alternate broad flow with aggressive replication, DSP/BRAM optimization, and retiming; consider when logic-depth/retiming evidence overlaps hard-block or high-load symptoms
-AlternateReplication: alternate critical-cell replication strategy; consider when load/critical-cell replication remains plausible but the issue is not purely high fanout
-AggressiveFanoutOpt: aggressive fanout-focused optimization; consider for high-fanout or load-distribution limiters where fanout is the clearest symptom
-RuntimeOptimized: Vivado RuntimeOptimized directive; not a stronger QoR retry
+AddRetime: default phys_opt_design flow with retiming; consider for register-bound or logic-depth limiters
+AlternateFlowWithRetiming: alternate broad flow with aggressive replication, DSP/BRAM optimization, and retiming; consider when either retiming or source/load duplication remains plausible
+AlternateReplication: alternate critical-cell replication strategy; consider for source/load replication pressure after direct route, placement, or pin cleanup has not moved the limiter
+AggressiveFanoutOpt: aggressive source/load optimization; consider when fanout, load clustering, repeated critical sources/nets, or compact critical-cell recurrence is a plausible limiter
+RuntimeOptimized: Vivado RuntimeOptimized directive; use as its documented strategy

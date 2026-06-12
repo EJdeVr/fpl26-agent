@@ -57,6 +57,7 @@ ACTION_VALIDATION_FAILED = "action_validation_failed"
 UNSUPPORTED_RUNTIME_ACTION = "unsupported_runtime_action"
 WALL_TIME_BUDGET_EXHAUSTED = "wall_time_budget_exhausted"
 NO_PROMOTION_ATTEMPT_LIMIT = "no_promotion_attempt_limit"
+TRANSIENT_PLANNER_FAILURE_PREFIXES = ("codex_cli_timeout_after_",)
 
 MeasureCurrentBestFn = Callable[..., CurrentMeasurement]
 PromotionGateFn = Callable[..., PromotionGateResult]
@@ -204,10 +205,13 @@ def run_optimizer_loop(
                     )
                     break
                 if decision.kind == "invalid" or decision.action is None:
-                    stop_reason = (
-                        f"{ACTION_VALIDATION_FAILED}: "
-                        f"{decision.reason or 'invalid_planner_decision'}"
+                    reason = decision.reason or "invalid_planner_decision"
+                    stop_kind = (
+                        PLANNER_NO_ACTION
+                        if _is_transient_planner_failure(reason)
+                        else ACTION_VALIDATION_FAILED
                     )
+                    stop_reason = f"{stop_kind}: {reason}"
                     iterations.append(
                         RuntimeIteration(
                             iteration_index=iteration,
@@ -761,6 +765,15 @@ def _runtime_stop_policy(
             and attempts_since_last_promotion == no_promotion_attempt_limit - 1
         ),
     }
+
+
+def _is_transient_planner_failure(reason: str | None) -> bool:
+    if not reason:
+        return False
+    return any(
+        reason.startswith(prefix)
+        for prefix in TRANSIENT_PLANNER_FAILURE_PREFIXES
+    )
 
 
 def _append_prompt_history_record(

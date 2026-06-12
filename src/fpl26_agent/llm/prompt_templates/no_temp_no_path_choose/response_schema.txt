@@ -41,4 +41,11 @@ Stop:
   "reason": "No promising action remains."
 }
 
-In the rationale, briefly describe what the current worst path or critical region looks like using available evidence: xy coordinates, compact region shape, logic/routing balance, fanout, route pressure, and whether it appears statistically similar to a prior limiter. Explain the chosen approach: which prior hypothesis you are keeping or rejecting, what mechanism you are testing now, and what result would make you stop or change direction next. When choosing after prior attempts, compare the current absolute worst path against all prior fingerprints using both coordinates and statistics: midpoint, bbox, slack, logic/net delay mix, logic levels, fanout, detour, route pressure, skew, and mechanism. Treat PG_AUTO_* labels as current-rank labels, not stable identities across iterations. Explain whether relevant prior actions covered the same path-level statistical fingerprint, the same current/top-failing paths, and the same specific mechanism. Explain what changes in evidence or mechanism make the next action more than a repeat. Use prior coordinates, previous rationale, and previous QoR, and not only directive/action names. Treat previous rationales as hypotheses, not facts: keep reasoning that is still supported by current features and outcomes, but revise or discard prior assumptions when later results, coordinates, or QoR show they were wrong.
+In the rationale:
+- Summarize the current absolute worst path and critical region: coordinates, shape, slack, logic/routing balance, fanout, detour, route pressure, skew, and group slack distribution when available.
+- Compare the current design state with the last promoted design state.
+- State what changed, what stayed similar, and what the last promoted action likely improved, exposed, or left as the active limiter.
+- Explain how close the current limiter likely was to the active WNS/frontier of relevant prior actions.
+- Explain why the chosen action best matches the current evidence.
+- Explain whether the action is a selected option-switch mechanism test, ComprehensivePhysOpt, or a named directive search style.
+- State what outcome would guide the next iteration: new limiter exposed, same fingerprint remaining, meaningful WNS/Fmax gain, or neutral result.

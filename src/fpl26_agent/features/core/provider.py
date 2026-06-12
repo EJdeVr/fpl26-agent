@@ -74,7 +74,7 @@ if TYPE_CHECKING:
 ExtractionFunction = Callable[..., "FeatureEvidenceExtractionResult"]
 
 FULL_PRODUCTION_RESULT_STAGE = "full_production_result"
-FULL_PRODUCTION_RESULT_SCHEMA_VERSION = "feature_evidence_extraction_result_v1"
+FULL_PRODUCTION_RESULT_SCHEMA_VERSION = "feature_evidence_extraction_result_v2"
 GROUP_HOLD_RISK_STAGE = "group_hold_risk"
 
 
@@ -334,7 +334,10 @@ class FeatureProvider:
 
         return self._cached_view(
             stage="most_critical_group_features",
-            schema_version=MOST_CRITICAL_PATH_GROUP_VIEW_SCHEMA_VERSION,
+            schema_version=(
+                f"{MOST_CRITICAL_PATH_GROUP_VIEW_SCHEMA_VERSION}"
+                f"+{GROUP_FEATURE_VIEW_SCHEMA_VERSION}"
+            ),
             config={},
             dependency_values=(result.feature_snapshot.candidate_path_group_snapshot,),
             compute=compute,

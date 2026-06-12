@@ -41,7 +41,12 @@ from fpl26_agent.planning import (
 )
 from fpl26_agent.runtime.context import RunContext, RunIdentity
 from fpl26_agent.runtime.results import RuntimeRunResult as RunSummary
-from fpl26_agent.runtime.loop import MEASURE_ONLY, PLANNER_NO_ACTION, run_optimizer_loop
+from fpl26_agent.runtime.loop import (
+    ACTION_VALIDATION_FAILED,
+    MEASURE_ONLY,
+    PLANNER_NO_ACTION,
+    run_optimizer_loop,
+)
 from fpl26_agent.resources import ResourcePlan, resolve_resource_plan
 from fpl26_agent.sessions.rw_worker_client import RwWorkerClient
 from fpl26_agent.sessions.vivado_session import VivadoSession
@@ -1670,7 +1675,13 @@ def write_feature_extraction_artifacts(
         filename = str(name)
         if not filename or "/" in filename or "\\" in filename or filename in {".", ".."}:
             raise ValueError(f"Invalid feature artifact filename: {filename!r}")
-        written.append(write_json_atomic(paths.artifact_root / filename, payload))
+        written.append(
+            write_json_atomic(
+                paths.artifact_root / filename,
+                payload,
+                sort_keys=filename != "final_feature_matrix.json",
+            )
+        )
     return tuple(written)
 
 
@@ -1797,6 +1808,18 @@ def _augment_event_counts_with_timeline(
         _seed_pool_fallback_restart_count(events)
     )
     return augmented
+
+
+def _is_planner_no_action_stop(stop_reason: str | None) -> bool:
+    if not isinstance(stop_reason, str):
+        return False
+    return (
+        stop_reason == PLANNER_NO_ACTION
+        or stop_reason.startswith(f"{PLANNER_NO_ACTION}:")
+        or stop_reason.startswith(
+            f"{ACTION_VALIDATION_FAILED}: codex_cli_timeout_after_"
+        )
+    )
 
 
 def classify_control_loop_safety(
@@ -1984,7 +2007,7 @@ def classify_control_loop_safety(
             failures.append(f"detour_move_mutation_failed:{reason}")
         elif event_counts.get("rw_detour_move_apply_call_count", 0) > 0:
             failures.append("detour_move_apply_failed:unknown")
-        if result.stop_reason == PLANNER_NO_ACTION:
+        if _is_planner_no_action_stop(result.stop_reason):
             warnings.append("no_candidate_attempted_no_executable_action")
         elif not failed_movement_mutations and event_counts.get("rw_detour_move_plan_call_count", 0) == 0:
             failures.append("no_candidate_attempted")

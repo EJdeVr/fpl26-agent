@@ -47,9 +47,11 @@ final class CandidateGroupJsonWriter {
         List<GroupMapping> groups = result.groups;
         List<GeometryResult> geometries = enrichment.geometries;
         List<GeometryResult> worstPathGeometries = enrichment.worstPathGeometries;
+        List<WorstPathStructureResult> worstPathStructures = enrichment.worstPathStructures;
         List<RouteBranchResult> routeBranchResults = enrichment.routeBranchResults;
         List<WorstPathRouteResult> worstPathRouteResults = enrichment.worstPathRouteResults;
         List<FanoutResult> fanoutResults = enrichment.fanoutResults;
+        List<CriticalNetReuseResult> criticalNetReuseResults = enrichment.criticalNetReuseResults;
         List<OverlapResult> overlapResults = enrichment.overlapResults;
         int groupsWithCompleteEndpointGeometry = 0;
         int groupsWithGeometryDiagnostics = 0;
@@ -167,9 +169,11 @@ final class CandidateGroupJsonWriter {
                 groups.get(index),
                 geometries.get(index),
                 worstPathGeometries.get(index),
+                worstPathStructures.get(index),
                 routeBranchResults.get(index),
                 worstPathRouteResults.get(index),
                 fanoutResults.get(index),
+                criticalNetReuseResults.get(index),
                 overlapResults.get(index)
             );
         }
@@ -419,9 +423,11 @@ final class CandidateGroupJsonWriter {
         GroupMapping group,
         GeometryResult geometry,
         GeometryResult worstPathGeometry,
+        WorstPathStructureResult worstPathStructure,
         RouteBranchResult routeBranches,
         WorstPathRouteResult worstPathRoute,
         FanoutResult fanout,
+        CriticalNetReuseResult criticalNetReuse,
         OverlapResult overlap
     ) {
         builder.append("{");
@@ -441,6 +447,10 @@ final class CandidateGroupJsonWriter {
         appendWorstPathGeometry(builder, worstPathGeometry);
         appendFieldName(builder, "worst_path_routing");
         appendWorstPathRouting(builder, worstPathRoute);
+        appendFieldName(builder, "worst_path_structure");
+        appendWorstPathStructure(builder, worstPathStructure);
+        appendFieldName(builder, "worst_path_structure_details");
+        appendWorstPathStructureDetails(builder, worstPathStructure);
         appendFieldName(builder, "route_branches");
         appendRouteBranches(builder, routeBranches.branches, false);
         appendFieldName(builder, "route_branch_details");
@@ -551,6 +561,10 @@ final class CandidateGroupJsonWriter {
         builder.append("}");
         appendFieldName(builder, "fanout");
         appendFanout(builder, fanout);
+        appendFieldName(builder, "critical_net_reuse");
+        appendCriticalNetReuse(builder, criticalNetReuse);
+        appendFieldName(builder, "critical_net_reuse_details");
+        appendCriticalNetReuseDetails(builder, criticalNetReuse);
         appendFieldName(builder, "fanout_details");
         appendFanoutDetails(builder, fanout);
         appendFieldName(builder, "fanout_diagnostics");
@@ -799,6 +813,99 @@ final class CandidateGroupJsonWriter {
         appendIntField(builder, "max_branch_fanout", route.maxBranchFanout);
         appendFieldName(builder, "diagnostics");
         appendRouteBranchDiagnostics(builder, route.diagnostics);
+        builder.append("}");
+    }
+
+    private static void appendWorstPathStructure(
+        StringBuilder builder,
+        WorstPathStructureResult structure
+    ) {
+        if (structure == null) {
+            throw new IllegalArgumentException("worst_path_structure is required");
+        }
+        builder.append("{");
+        appendFieldName(builder, "cell_type_counts");
+        appendCellTypeCounts(builder, structure.cellTypeCounts);
+        appendIntField(builder, "longest_lut_chain", structure.longestLutChain);
+        appendIntField(builder, "longest_carry_chain", structure.longestCarryChain);
+        appendFieldName(builder, "hard_block_counts_on_path");
+        builder.append("{");
+        appendIntField(builder, "dsp", structure.cellTypeCounts.dsp);
+        appendIntField(builder, "bram", structure.cellTypeCounts.bram);
+        appendIntField(builder, "uram", structure.cellTypeCounts.uram);
+        builder.append("}");
+        appendStringField(builder, "startpoint_cell_type", structure.startpointCellType);
+        appendStringField(builder, "endpoint_cell_type", structure.endpointCellType);
+        builder.append("}");
+    }
+
+    private static void appendCellTypeCounts(StringBuilder builder, CellTypeCounts counts) {
+        if (counts == null) {
+            throw new IllegalArgumentException("cell_type_counts is required");
+        }
+        builder.append("{");
+        appendIntField(builder, "lut", counts.lut);
+        appendIntField(builder, "ff", counts.ff);
+        appendIntField(builder, "carry", counts.carry);
+        appendIntField(builder, "dsp", counts.dsp);
+        appendIntField(builder, "bram", counts.bram);
+        appendIntField(builder, "uram", counts.uram);
+        appendIntField(builder, "srl", counts.srl);
+        appendIntField(builder, "muxf", counts.muxf);
+        appendIntField(builder, "other", counts.other);
+        builder.append("}");
+    }
+
+    private static void appendCriticalNetReuse(
+        StringBuilder builder,
+        CriticalNetReuseResult reuse
+    ) {
+        if (reuse == null) {
+            throw new IllegalArgumentException("critical_net_reuse is required");
+        }
+        builder.append("{");
+        appendDoubleField(builder, "top_net_path_fraction", reuse.topNetPathFraction);
+        appendIntField(builder, "top_net_fanout", reuse.topNetFanout);
+        appendFieldName(builder, "top_net_load_bbox_tiles");
+        appendBboxCoordinates(builder, reuse.topNetLoadBboxTiles);
+        appendIntField(builder, "top_net_load_spread_tiles", reuse.topNetLoadSpreadTiles);
+        builder.append("}");
+    }
+
+    private static void appendWorstPathStructureDetails(
+        StringBuilder builder,
+        WorstPathStructureResult structure
+    ) {
+        if (structure == null) {
+            throw new IllegalArgumentException("worst_path_structure_details is required");
+        }
+        builder.append("{");
+        appendStringField(builder, "source", "covered_seed_paths[].ordered_pins");
+        appendIntField(
+            builder,
+            "ordered_adjacent_deduped_cell_count",
+            structure.orderedAdjacentDedupedCellCount
+        );
+        builder.append("}");
+    }
+
+    private static void appendCriticalNetReuseDetails(
+        StringBuilder builder,
+        CriticalNetReuseResult reuse
+    ) {
+        if (reuse == null) {
+            throw new IllegalArgumentException("critical_net_reuse_details is required");
+        }
+        builder.append("{");
+        appendStringField(builder, "source", "covered_seed_paths[].ordered_nets");
+        appendStringField(builder, "top_net", reuse.topNetName);
+        appendIntField(builder, "top_net_path_count", reuse.topNetPathCount);
+        appendIntField(builder, "covered_seed_path_count", reuse.coveredSeedPathCount);
+        appendStringField(builder, "load_geometry_status", reuse.loadGeometryStatus);
+        appendIntField(builder, "sink_scan_limit", reuse.sinkScanLimit);
+        appendIntField(builder, "sink_scan_source_count", reuse.sinkScanSourceCount);
+        appendIntField(builder, "sink_scan_inspected_count", reuse.sinkScanInspectedCount);
+        appendIntField(builder, "sink_scan_omitted_count", reuse.sinkScanOmittedCount);
         builder.append("}");
     }
 

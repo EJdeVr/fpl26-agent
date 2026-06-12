@@ -5,6 +5,7 @@ import static com.fpl26.rw.CandidateGroupConstants.*;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Net;
 import com.xilinx.rapidwright.design.SitePinInst;
+import com.xilinx.rapidwright.device.BEL;
 import com.xilinx.rapidwright.device.Node;
 import com.xilinx.rapidwright.device.PIP;
 import com.xilinx.rapidwright.device.Tile;
@@ -22,7 +23,7 @@ import java.util.Set;
 
 final class CandidateGroupConstants {
     static final String MAPPING_SCHEMA_VERSION = "rapidwright_mapping_report_v1";
-    static final String ENRICHMENT_SCHEMA_VERSION = "rapidwright_enrichment_v1";
+    static final String ENRICHMENT_SCHEMA_VERSION = "rapidwright_enrichment_v2";
     static final String GROUP_KIND_CRITICAL_PATH_BRANCH_CLUSTER =
         "critical_path_branch_cluster";
     static final String GROUP_KIND_EXACT_SEED_BOUNDARY = "exact_seed_boundary";
@@ -104,26 +105,32 @@ final class CandidateGroupResult {
 final class CandidateGroupEnrichmentResult {
     final java.util.List<GeometryResult> geometries;
     final java.util.List<GeometryResult> worstPathGeometries;
+    final java.util.List<WorstPathStructureResult> worstPathStructures;
     final java.util.List<RouteBranchResult> routeBranchResults;
     final java.util.List<WorstPathRouteResult> worstPathRouteResults;
     final java.util.List<FanoutResult> fanoutResults;
+    final java.util.List<CriticalNetReuseResult> criticalNetReuseResults;
     final java.util.List<OverlapResult> overlapResults;
     final DcpAnalysisCache.CacheMetrics analysisCacheMetrics;
 
     CandidateGroupEnrichmentResult(
         java.util.List<GeometryResult> geometries,
         java.util.List<GeometryResult> worstPathGeometries,
+        java.util.List<WorstPathStructureResult> worstPathStructures,
         java.util.List<RouteBranchResult> routeBranchResults,
         java.util.List<WorstPathRouteResult> worstPathRouteResults,
         java.util.List<FanoutResult> fanoutResults,
+        java.util.List<CriticalNetReuseResult> criticalNetReuseResults,
         java.util.List<OverlapResult> overlapResults,
         DcpAnalysisCache.CacheMetrics analysisCacheMetrics
     ) {
         this.geometries = geometries;
         this.worstPathGeometries = worstPathGeometries;
+        this.worstPathStructures = worstPathStructures;
         this.routeBranchResults = routeBranchResults;
         this.worstPathRouteResults = worstPathRouteResults;
         this.fanoutResults = fanoutResults;
+        this.criticalNetReuseResults = criticalNetReuseResults;
         this.overlapResults = overlapResults;
         this.analysisCacheMetrics = analysisCacheMetrics;
     }
@@ -259,6 +266,9 @@ final class SeedPathInput {
     final String pathId;
     final int pathRank;
     final List<String> orderedPins;
+    final List<String> orderedNets;
+    final List<String> netSourcePins;
+    final List<String> netSinkPins;
     final String timingStartpointPin;
     final String timingEndpointPin;
     final String firstDataSourcePin;
@@ -268,6 +278,9 @@ final class SeedPathInput {
         String pathId,
         int pathRank,
         List<String> orderedPins,
+        List<String> orderedNets,
+        List<String> netSourcePins,
+        List<String> netSinkPins,
         String timingStartpointPin,
         String timingEndpointPin,
         String firstDataSourcePin,
@@ -282,6 +295,17 @@ final class SeedPathInput {
         if (orderedPins == null || orderedPins.isEmpty()) {
             throw new IllegalArgumentException("seed ordered_pins must be non-empty");
         }
+        if (orderedNets == null || orderedNets.isEmpty()) {
+            throw new IllegalArgumentException("seed ordered_nets must be non-empty");
+        }
+        if (netSourcePins == null || netSinkPins == null) {
+            throw new IllegalArgumentException("seed net source/sink pin lists must be present");
+        }
+        if (orderedNets.size() != netSourcePins.size() || orderedNets.size() != netSinkPins.size()) {
+            throw new IllegalArgumentException(
+                "seed ordered_nets, net_source_pins, and net_sink_pins must align"
+            );
+        }
         if (timingStartpointPin == null || timingStartpointPin.isBlank()) {
             throw new IllegalArgumentException("seed timing_startpoint_pin must be non-empty");
         }
@@ -291,6 +315,9 @@ final class SeedPathInput {
         this.pathId = pathId;
         this.pathRank = pathRank;
         this.orderedPins = orderedPins;
+        this.orderedNets = orderedNets;
+        this.netSourcePins = netSourcePins;
+        this.netSinkPins = netSinkPins;
         this.timingStartpointPin = timingStartpointPin;
         this.timingEndpointPin = timingEndpointPin;
         this.firstDataSourcePin =
@@ -301,6 +328,180 @@ final class SeedPathInput {
             captureDataPin == null || captureDataPin.isBlank()
                 ? timingEndpointPin
                 : captureDataPin;
+    }
+}
+
+final class CellTypeCounts {
+    int lut;
+    int ff;
+    int carry;
+    int dsp;
+    int bram;
+    int uram;
+    int srl;
+    int muxf;
+    int other;
+
+    void increment(String category) {
+        switch (category) {
+            case "lut":
+                lut++;
+                break;
+            case "ff":
+                ff++;
+                break;
+            case "carry":
+                carry++;
+                break;
+            case "dsp":
+                dsp++;
+                break;
+            case "bram":
+                bram++;
+                break;
+            case "uram":
+                uram++;
+                break;
+            case "srl":
+                srl++;
+                break;
+            case "muxf":
+                muxf++;
+                break;
+            default:
+                other++;
+                break;
+        }
+    }
+}
+
+final class WorstPathStructureResult {
+    final CellTypeCounts cellTypeCounts;
+    final int longestLutChain;
+    final int longestCarryChain;
+    final String startpointCellType;
+    final String endpointCellType;
+    final int orderedAdjacentDedupedCellCount;
+
+    WorstPathStructureResult(
+        CellTypeCounts cellTypeCounts,
+        int longestLutChain,
+        int longestCarryChain,
+        String startpointCellType,
+        String endpointCellType,
+        int orderedAdjacentDedupedCellCount
+    ) {
+        this.cellTypeCounts = cellTypeCounts;
+        this.longestLutChain = longestLutChain;
+        this.longestCarryChain = longestCarryChain;
+        this.startpointCellType = startpointCellType;
+        this.endpointCellType = endpointCellType;
+        this.orderedAdjacentDedupedCellCount = orderedAdjacentDedupedCellCount;
+    }
+}
+
+final class LoadGeometryResult {
+    final BBox loadBbox;
+    final List<SinkPoint> sinkPoints;
+    final int unresolvedLoadPinCount;
+    final int sinkScanLimit;
+    final int sinkScanSourceCount;
+    final int sinkScanInspectedCount;
+    final int sinkScanOmittedCount;
+    final String loadGeometryStatus;
+    final String samplingPolicy;
+    final String loadGeometryUnavailableReason;
+    final boolean sampledMetricsAreExact;
+    final boolean sinkScanApiMaterializedFullList;
+
+    LoadGeometryResult(
+        BBox loadBbox,
+        List<SinkPoint> sinkPoints,
+        int unresolvedLoadPinCount,
+        int sinkScanLimit,
+        int sinkScanSourceCount,
+        int sinkScanInspectedCount,
+        int sinkScanOmittedCount,
+        String loadGeometryStatus,
+        String samplingPolicy,
+        String loadGeometryUnavailableReason,
+        boolean sampledMetricsAreExact,
+        boolean sinkScanApiMaterializedFullList
+    ) {
+        this.loadBbox = loadBbox;
+        this.sinkPoints = sinkPoints;
+        this.unresolvedLoadPinCount = unresolvedLoadPinCount;
+        this.sinkScanLimit = sinkScanLimit;
+        this.sinkScanSourceCount = sinkScanSourceCount;
+        this.sinkScanInspectedCount = sinkScanInspectedCount;
+        this.sinkScanOmittedCount = sinkScanOmittedCount;
+        this.loadGeometryStatus = loadGeometryStatus;
+        this.samplingPolicy = samplingPolicy;
+        this.loadGeometryUnavailableReason = loadGeometryUnavailableReason;
+        this.sampledMetricsAreExact = sampledMetricsAreExact;
+        this.sinkScanApiMaterializedFullList = sinkScanApiMaterializedFullList;
+    }
+}
+
+final class CriticalNetReuseResult {
+    final String topNetName;
+    final int topNetPathCount;
+    final int coveredSeedPathCount;
+    final double topNetPathFraction;
+    final int topNetFanout;
+    final BBox topNetLoadBboxTiles;
+    final int topNetLoadSpreadTiles;
+    final String loadGeometryStatus;
+    final int sinkScanLimit;
+    final int sinkScanSourceCount;
+    final int sinkScanInspectedCount;
+    final int sinkScanOmittedCount;
+
+    CriticalNetReuseResult(
+        String topNetName,
+        int topNetPathCount,
+        int coveredSeedPathCount,
+        double topNetPathFraction,
+        int topNetFanout,
+        BBox topNetLoadBboxTiles,
+        int topNetLoadSpreadTiles,
+        String loadGeometryStatus,
+        int sinkScanLimit,
+        int sinkScanSourceCount,
+        int sinkScanInspectedCount,
+        int sinkScanOmittedCount
+    ) {
+        this.topNetName = topNetName;
+        this.topNetPathCount = topNetPathCount;
+        this.coveredSeedPathCount = coveredSeedPathCount;
+        this.topNetPathFraction = topNetPathFraction;
+        this.topNetFanout = topNetFanout;
+        this.topNetLoadBboxTiles = topNetLoadBboxTiles;
+        this.topNetLoadSpreadTiles = topNetLoadSpreadTiles;
+        this.loadGeometryStatus = loadGeometryStatus;
+        this.sinkScanLimit = sinkScanLimit;
+        this.sinkScanSourceCount = sinkScanSourceCount;
+        this.sinkScanInspectedCount = sinkScanInspectedCount;
+        this.sinkScanOmittedCount = sinkScanOmittedCount;
+    }
+
+    static CriticalNetReuseResult zero(int coveredSeedPathCount) {
+        BBox bbox = new BBox();
+        bbox.include(0, 0);
+        return new CriticalNetReuseResult(
+            "",
+            0,
+            coveredSeedPathCount,
+            0.0,
+            0,
+            bbox,
+            0,
+            "no_repeated_resolved_net",
+            0,
+            0,
+            0,
+            0
+        );
     }
 }
 

@@ -95,7 +95,7 @@ logging:
 
 runtime:
   run_wall_time_limit_sec: 5400
-  no_promotion_attempt_limit: 5
+  no_promotion_attempt_limit: 6
 
 llm:
   enabled: false

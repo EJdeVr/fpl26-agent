@@ -1,25 +1,35 @@
-temporary_setup_wns_target_ns is optional and per-action only. It temporarily changes the contest-clock setup target around phys_opt_design, then restores the original clock constraint before after-timing is recorded.
+temporary_setup_wns_target_ns applies only to the chosen action. The original contest clock is restored before after-timing is recorded.
 
-Let W be the current contest-clock setup WNS before the action, and let T be temporary_setup_wns_target_ns. The temporary clock shifts setup slack by approximately T - W for paths on that clock. A path with contest-clock slack S appears during phys_opt_design as approximately:
+Definitions:
+- W = current contest-clock setup WNS before the action.
+- T = temporary_setup_wns_target_ns, the absolute temporary-clock WNS assigned to the current most critical path when the temporary clock is applied.
+- T is not a delta and not the desired final contest-clock slack.
+- S = original contest-clock slack of a path.
+- During phys_opt_design, temporary_slack is approximately S + (T - W).
+- C = W - T is the approximate contest-clock stopping point reached by the current worst path if the action reaches the temporary target.
+- Paths with S < C are likely to appear negative under the temporary clock.
+- Choose the intended contest-clock stopping point C first, then compute the schema value T = W - C.
+- Vivado mainly works near the active WNS/top-failing frontier, so eligible paths are broader than paths actually changed.
 
-temporary_slack = S + (T - W)
+Scoped targets:
+- Scoped path-group choose_physopt actions must include temporary_setup_wns_target_ns.
+- Use temporary targets with scoped path-group actions for limiter isolation: let the selected current limiter move slightly past the next relevant limiter, then stop this method so the next iteration can choose from the newly exposed limiter evidence.
+- For scoped path-group isolation, choose C slightly better than the next relevant limiter slack.
+- Then compute T = W - C for the response.
+- Use scoped temporary targets when limiter-specific control is more important than giving Vivado broad freedom.
 
-The temporary clock estimate only predicts which same-clock setup paths appear negative. Vivado still mainly chooses among negative paths near WNS/top timing problems. Therefore paths are eligible, not guaranteed active, roughly when:
+Broad actions:
+- Global choose_physopt and directive actions usually benefit from freedom across the near-WNS frontier.
+- For broad or exploratory actions, omit the temporary target unless a bounded stopping point is useful for the current design state.
+- A temporary target on a broad action is an early-stop control, not a way to make the action stronger.
 
-S < W - T
+Previous temporary results:
+- temporary_clock_worst_slack_after_ns near or above 0 means the action may have reached its temporary stopping point.
+- temporary_clock_worst_slack_after_ns clearly below 0 means the chosen method still left near-WNS paths under that temporary target.
+- Interpret previous temporary fields mainly when scope and mechanism are comparable.
+- A met target is a capped observation. Choose the next action from current limiter evidence, observed gain, changed fingerprint, and remaining symptoms.
 
-Previous attempts may include temporary_setup_wns_target_effective_ns, delta_worst_slack_ns, and temporary_clock_worst_slack_after_ns. Use these fields only when comparing actions with similar scope and similar mechanism. temporary_clock_worst_slack_after_ns shows whether that prior action still had setup-violating paths under its own temporary target. Values near or above 0 mean the action may have stopped because the temporary clock looked timing-clean; this does not prove the mechanism is exhausted under a tighter, more negative target. Clearly negative values mean setup pressure remained and Vivado did not close the active paths with that action; for the same paths, scope, and mechanism, treat this as evidence the mechanism struggled, not as evidence of unused headroom.
-
-If an action improves WNS enough to meet or nearly meet its temporary target, Vivado may have stopped because the temporary clock looked timing-clean. Treat this as a capped observation: it does not prove the mechanism is exhausted, and it does not prove that a repeat can achieve a larger next improvement. Choose the next target from the current limiter, observed gain, whether the worst-path fingerprint moved, and remaining fixable symptoms. Do not prefer a looser, tighter, broader, or narrower follow-up merely because the prior temporary target was met.
-
-Before choosing a temporary target T, compute the original-slack eligibility cutoff C = W - T, where W is current contest WNS. Paths with original slack worse than C are the paths most likely to remain negative under the temporary clock. A target is selective only if C is still close to the current WNS tail. If C is close to 0 on a design with many failing endpoints, the action is broad even if T looks only slightly more negative than the current WNS. Targets closer to 0 make C more negative and filter toward the WNS tail; more negative targets make C closer to 0 and expose a wider failing tail. Omitting the temporary target keeps the original contest clock for the action.
-
-Temporary targets are absolute temporary WNS goals, not relative deltas from current global WNS. For scoped path-group actions, choose them as isolation pressure and optimistic stopping points: enough pressure to move the selected limiter slightly past the next relevant limiter, while keeping the action focused on the selected issue. The slack distance to the next limiter is a guide for useful movement, not a prediction that the current action can achieve that movement.
-
-For global choose_physopt and directive actions, temporary targets should not be used like scoped isolation targets. Global and directive actions usually need freedom to optimize the near-WNS frontier as Vivado chooses. Use a temporary target for a broad action only when the target is meant to limit excessive pressure from the current optimization direction and preserve a less over-specialized design state for later actions.
-
-For designs that already have positive setup WNS, a negative temporary target tightens the clock to create setup paths for phys_opt_design to optimize. If all current setup WNS is positive and you omit temporary_setup_wns_target_ns, it defaults to an effective temporary target of -0.2 ns.
-
-For scoped path-group actions, first identify the selected group WNS W and the next relevant excluded limiter WNS E when one is visible. Choose a desired movement band that would place the selected group slightly past E, then choose T and C = W - T to keep pressure on that selected group without exposing an unnecessarily broad failing tail. If no clear next limiter is visible, choose C from the selected group slack distribution and mechanism strength. The target should help expose the next limiter after a successful scoped action, not push one path group far beyond the rest of the design. If the rationale claims a target is focused or bounded, it should compare C = W - T with the selected group slack distribution, the next relevant excluded limiter when available, and expected useful improvement.
-
-Good temporary target values are design-state dependent. A temporary target controls both pressure on the selected limiter and breadth of the eligible tail through C = W - T. Avoid both extremes: targets near 0 can leave the selected limiter effectively unchanged, while very negative targets can turn a scoped experiment into broad pressure on many failing paths. After a promoted scoped action, choose the next action from the newly exposed limiter evidence. If the same limiter remains, switch mechanism, adjust scope, or stop rather than only changing target. If the evidence suggests the issue is broader than one group, a global choose_physopt or directive action can be better than a chain of scoped isolation steps.
+Positive-WNS designs:
+- A negative temporary target tightens the contest clock to create setup paths for phys_opt_design.
+- If setup WNS is positive and temporary_setup_wns_target_ns is omitted, the effective temporary target defaults to -0.2 ns.
+- For scoped path-group actions, set an explicit temporary target.

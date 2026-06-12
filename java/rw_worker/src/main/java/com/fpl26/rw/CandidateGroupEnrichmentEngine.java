@@ -9,7 +9,9 @@ final class CandidateGroupEnrichmentEngine {
     private final CandidateGroupMapper mapper = new CandidateGroupMapper();
     private final PlacementGeometryService geometryService = new PlacementGeometryService();
     private final RouteBranchFeatureService routeBranchService = new RouteBranchFeatureService();
+    private final WorstPathStructureService worstPathStructureService = new WorstPathStructureService();
     private final FanoutFeatureService fanoutService = new FanoutFeatureService();
+    private final CriticalNetReuseService criticalNetReuseService = new CriticalNetReuseService();
     private final CongestionOverlapService overlapService = new CongestionOverlapService();
 
     CandidateGroupResult enrich(
@@ -38,9 +40,11 @@ final class CandidateGroupEnrichmentEngine {
         EnrichmentOptions options = request.options;
         List<GeometryResult> geometries = new ArrayList<>();
         List<GeometryResult> worstPathGeometries = new ArrayList<>();
+        List<WorstPathStructureResult> worstPathStructures = new ArrayList<>();
         List<RouteBranchResult> routeBranchResults = new ArrayList<>();
         List<WorstPathRouteResult> worstPathRouteResults = new ArrayList<>();
         List<FanoutResult> fanoutResults = new ArrayList<>();
+        List<CriticalNetReuseResult> criticalNetReuseResults = new ArrayList<>();
         List<OverlapResult> overlapResults = new ArrayList<>();
         for (GroupMapping group : groups) {
             SeedPathInput worstSeedPath = selectWorstSeedPath(group);
@@ -58,6 +62,14 @@ final class CandidateGroupEnrichmentEngine {
                     group,
                     worstSeedPath,
                     options
+                )
+            );
+            worstPathStructures.add(
+                worstPathStructureService.compute(
+                    design,
+                    analysisCache,
+                    group,
+                    worstSeedPath
                 )
             );
             RouteBranchResult routeBranches = routeBranchService.compute(
@@ -82,6 +94,14 @@ final class CandidateGroupEnrichmentEngine {
                 request.highFanoutMin,
                 options
             ));
+            criticalNetReuseResults.add(
+                criticalNetReuseService.compute(
+                    design,
+                    analysisCache,
+                    group,
+                    options
+                )
+            );
         }
         for (int index = 0; index < groups.size(); index++) {
             overlapResults.add(overlapService.compute(
@@ -93,9 +113,11 @@ final class CandidateGroupEnrichmentEngine {
         return new CandidateGroupEnrichmentResult(
             geometries,
             worstPathGeometries,
+            worstPathStructures,
             routeBranchResults,
             worstPathRouteResults,
             fanoutResults,
+            criticalNetReuseResults,
             overlapResults,
             analysisCache.snapshotMetrics()
         );

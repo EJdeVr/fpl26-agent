@@ -89,6 +89,10 @@ from fpl26_agent.features.vivado_path_groups import (
     GENERATED_PATH_GROUP_COMMANDS_SCHEMA,
     GeneratedPathGroupTclExport,
 )
+from fpl26_agent.features.vivado_hold_risk import (
+    GroupHoldRiskPredicate,
+    query_group_hold_risk,
+)
 from fpl26_agent.features.vivado_timing import (
     PATH_GROUP_SEED_POOL_EXPORT_SCHEMA,
     PATH_GROUP_SEED_POOL_FALLBACK_NWORST_DEFAULT,
@@ -114,6 +118,18 @@ from fpl26_agent.types import CheckpointIdentity
 FEATURE_EVIDENCE_SNAPSHOT_SCHEMA_VERSION = "llm_physopt_feature_snapshot_v2"
 FEATURE_EVIDENCE_PRODUCER = "fpl26_agent.features.extraction"
 GLOBAL_FANOUT_TOP_NET_LIMIT_DEFAULT = 64
+RW_STRUCTURE_CELL_CATEGORIES = (
+    "lut",
+    "ff",
+    "carry",
+    "dsp",
+    "bram",
+    "uram",
+    "srl",
+    "muxf",
+    "other",
+)
+RW_STRUCTURE_HARD_BLOCK_CATEGORIES = ("dsp", "bram", "uram")
 
 
 class FeatureEvidenceExtractionError(RuntimeError):
@@ -1013,9 +1029,16 @@ def extract_feature_evidence(
         global_context=global_context_payload,
         candidate_path_group_snapshot=candidate_snapshot,
     )
+    matrix_feature_snapshot = _feature_snapshot_with_all_group_hold_slack(
+        feature_snapshot,
+        vivado_session=vivado_session,
+        target_clock=target_clock,
+        iteration=iteration,
+        generated_tcl=generated_tcl,
+    )
     with timed_operation("build_artifact_payloads"):
         artifacts = build_production_feature_artifacts(
-            feature_snapshot=feature_snapshot,
+            feature_snapshot=matrix_feature_snapshot,
             timing_truth_snapshot=timing_truth_snapshot,
             seed_pool_export=seed_pool_export,
             branch_extraction_report=branch_extraction_report,
@@ -1024,20 +1047,19 @@ def extract_feature_evidence(
             generated_tcl=generated_tcl,
             emit_through_resolution=emit_through_resolution,
             seed_clustering_checkpoint=seed_clustering_checkpoint,
-            candidate_snapshot=candidate_snapshot,
+            candidate_snapshot=matrix_feature_snapshot.candidate_path_group_snapshot,
             global_context_payload=global_context_payload,
             rapidwright_mapping_report=rapidwright_mapping_report,
             rapidwright_enrichment_report=rapidwright_enrichment_report,
             cross_group_context_diagnostics=cross_group_context_diagnostics,
             derived_evidence_flags_diagnostics=derived_evidence_flags_diagnostics,
             final_feature_matrix_builder=lambda snapshot: build_llm_feature_matrix(
-                snapshot,
-                require_hold_slack=False,
+                snapshot
             ),
             diagnostics_policy=diagnostics_policy,
         )
     return FeatureEvidenceExtractionResult(
-        feature_snapshot=feature_snapshot,
+        feature_snapshot=matrix_feature_snapshot,
         artifacts=artifacts,
         timing_truth_snapshot=timing_truth_snapshot,
         path_group_seed_pool_export=seed_pool_export,
@@ -1165,6 +1187,16 @@ def _build_production_candidate_snapshot(
                 f"predicate mapping payload missing group {group_id}"
             )
         enrichment_group = enrichment_groups.get(group_id, {})
+        worst_path_structure = enrichment_group.get("worst_path_structure")
+        if not isinstance(worst_path_structure, Mapping):
+            raise FeatureEvidenceExtractionError(
+                f"rapidwright enrichment missing worst_path_structure for {group_id}"
+            )
+        critical_net_reuse = enrichment_group.get("critical_net_reuse")
+        if not isinstance(critical_net_reuse, Mapping):
+            raise FeatureEvidenceExtractionError(
+                f"rapidwright enrichment missing critical_net_reuse for {group_id}"
+            )
         generated_group = tcl_by_name.get(group_id, {})
         group_path_command = generated_group.get(
             "group_path_command",
@@ -1261,6 +1293,8 @@ def _build_production_candidate_snapshot(
             "worst_path_routing": _copy_json_like(
                 enrichment_group.get("worst_path_routing", {})
             ),
+            "worst_path_structure": _copy_json_like(worst_path_structure),
+            "critical_net_reuse": _copy_json_like(critical_net_reuse),
             "route_branches": _copy_json_like(
                 enrichment_group.get("route_branches", [])
             ),
@@ -1332,6 +1366,178 @@ def _build_production_candidate_snapshot(
     }
     _validate_finite_json(snapshot)
     return snapshot
+
+
+def _feature_snapshot_with_all_group_hold_slack(
+    feature_snapshot: EvidenceFeatureSnapshot,
+    *,
+    vivado_session: Any,
+    target_clock: str,
+    iteration: int,
+    generated_tcl: GeneratedPathGroupTclExport,
+) -> EvidenceFeatureSnapshot:
+    candidate_snapshot = _copy_json_like(feature_snapshot.candidate_path_group_snapshot)
+    groups = candidate_snapshot.get("candidate_path_groups")
+    if not isinstance(groups, Sequence) or isinstance(groups, (str, bytes, bytearray)):
+        raise FeatureEvidenceExtractionError(
+            "candidate_path_group_snapshot.candidate_path_groups missing"
+        )
+    generated_payload = generated_tcl.to_dict()
+    updated_groups: list[Any] = []
+    for index, group_value in enumerate(groups):
+        if not isinstance(group_value, Mapping):
+            raise FeatureEvidenceExtractionError(
+                f"candidate_path_groups[{index}] must be an object"
+            )
+        group = _copy_json_like(group_value)
+        group_id = _non_empty_string(
+            group.get("candidate_group_id"),
+            f"candidate_path_groups[{index}].candidate_group_id",
+        )
+        predicate = _group_hold_risk_predicate_from_payload(
+            group,
+            generated_payload=generated_payload,
+            group_id=group_id,
+            target_clock=target_clock,
+        )
+        hold_risk = query_group_hold_risk(
+            vivado_session,
+            predicate,
+            queried_at_iteration=iteration,
+        )
+        timing = group.get("timing")
+        timing_payload = _copy_json_like(timing) if isinstance(timing, Mapping) else {}
+        timing_payload["hold_slack_min_ns"] = hold_risk.hold_slack_min_ns
+        group["timing"] = timing_payload
+        updated_groups.append(group)
+    candidate_snapshot["candidate_path_groups"] = updated_groups
+    _validate_finite_json(candidate_snapshot)
+    return EvidenceFeatureSnapshot(
+        benchmark_id=feature_snapshot.benchmark_id,
+        global_context=feature_snapshot.global_context,
+        candidate_path_group_snapshot=candidate_snapshot,
+        schema_version=feature_snapshot.schema_version,
+    )
+
+
+def _group_hold_risk_predicate_from_payload(
+    group: Mapping[str, Any],
+    *,
+    generated_payload: Mapping[str, Any],
+    group_id: str,
+    target_clock: str,
+) -> GroupHoldRiskPredicate:
+    group_name = _first_non_empty_group_string(
+        group,
+        ("generated_vivado_path_group_name", "group_name", "candidate_group_id"),
+        field="generated_vivado_path_group_name",
+    )
+    generated = _generated_group_by_name(generated_payload, group_name)
+    from_set = _generated_or_group_string_tuple(generated, group, "from_set")
+    to_set = _generated_or_group_string_tuple(generated, group, "to_set")
+    emit_through = _generated_or_group_emit_through(generated, group)
+    no_through_fallback = _generated_or_group_bool(
+        generated,
+        group,
+        "no_through_fallback",
+    )
+    group_width = _generated_or_group_int(generated, group, "group_width")
+    return GroupHoldRiskPredicate(
+        candidate_group_id=group_id,
+        generated_vivado_path_group_name=group_name,
+        target_clock=target_clock,
+        from_set=from_set,
+        to_set=to_set,
+        emit_through=emit_through,
+        no_through_fallback=no_through_fallback,
+        group_width=group_width,
+    )
+
+
+def _generated_group_by_name(
+    generated_payload: Mapping[str, Any],
+    group_name: str,
+) -> Mapping[str, Any]:
+    groups = generated_payload.get("groups")
+    if not isinstance(groups, Sequence) or isinstance(groups, (str, bytes, bytearray)):
+        return {}
+    for item in groups:
+        if isinstance(item, Mapping) and item.get("group_name") == group_name:
+            return item
+    return {}
+
+
+def _first_non_empty_group_string(
+    group: Mapping[str, Any],
+    keys: Sequence[str],
+    *,
+    field: str,
+) -> str:
+    for key in keys:
+        value = group.get(key)
+        if isinstance(value, str) and value.strip():
+            return value.strip()
+    raise FeatureEvidenceExtractionError(f"{field} must be a non-empty string")
+
+
+def _generated_or_group_string_tuple(
+    generated: Mapping[str, Any],
+    group: Mapping[str, Any],
+    field: str,
+) -> tuple[str, ...]:
+    value = generated.get(field) if field in generated else group.get(field)
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        raise FeatureEvidenceExtractionError(f"{field} must be a list of strings")
+    result: list[str] = []
+    for index, item in enumerate(value):
+        if not isinstance(item, str) or not item.strip():
+            raise FeatureEvidenceExtractionError(
+                f"{field}[{index}] must be a non-empty string"
+            )
+        result.append(item.strip())
+    return tuple(result)
+
+
+def _generated_or_group_emit_through(
+    generated: Mapping[str, Any],
+    group: Mapping[str, Any],
+) -> dict[str, str] | None:
+    value = generated.get("emit_through") if "emit_through" in generated else group.get("emit_through")
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise FeatureEvidenceExtractionError("emit_through must be an object or null")
+    object_kind = _non_empty_string(value.get("object_kind"), "emit_through.object_kind")
+    object_name = _non_empty_string(value.get("object_name"), "emit_through.object_name")
+    return {"object_kind": object_kind, "object_name": object_name}
+
+
+def _generated_or_group_bool(
+    generated: Mapping[str, Any],
+    group: Mapping[str, Any],
+    field: str,
+) -> bool:
+    value = generated.get(field) if field in generated else group.get(field)
+    if not isinstance(value, bool):
+        raise FeatureEvidenceExtractionError(f"{field} must be boolean")
+    return value
+
+
+def _generated_or_group_int(
+    generated: Mapping[str, Any],
+    group: Mapping[str, Any],
+    field: str,
+) -> int:
+    value = generated.get(field) if field in generated else group.get(field)
+    if isinstance(value, bool) or value is None:
+        raise FeatureEvidenceExtractionError(f"{field} must be an integer")
+    try:
+        result = int(value)
+    except (TypeError, ValueError) as exc:
+        raise FeatureEvidenceExtractionError(f"{field} must be an integer") from exc
+    if float(result) != float(value):
+        raise FeatureEvidenceExtractionError(f"{field} must be an integer")
+    return result
 
 
 def _build_seed_clustering_checkpoint(
@@ -2923,6 +3129,8 @@ def _validate_final_candidate_group_shape(
         "geometry",
         "worst_path_geometry",
         "worst_path_routing",
+        "worst_path_structure",
+        "critical_net_reuse",
         "fanout",
         "congestion_and_pressure_overlap",
     ):
@@ -2949,6 +3157,18 @@ def _validate_final_candidate_group_shape(
         raise FeatureEvidenceExtractionError(
             f"{prefix}.worst_path_routing.path_rank must be positive"
         )
+    worst_path_structure = group.get("worst_path_structure")
+    assert isinstance(worst_path_structure, Mapping)
+    _validate_worst_path_structure_shape(
+        worst_path_structure,
+        f"{prefix}.worst_path_structure",
+    )
+    critical_net_reuse = group.get("critical_net_reuse")
+    assert isinstance(critical_net_reuse, Mapping)
+    _validate_critical_net_reuse_shape(
+        critical_net_reuse,
+        f"{prefix}.critical_net_reuse",
+    )
     route_branches = group.get("route_branches")
     if not isinstance(route_branches, Sequence) or isinstance(
         route_branches,
@@ -3321,6 +3541,139 @@ def _validate_report_group_ids(
     ]
     if sorted(actual_ids) != sorted(expected_group_ids):
         raise FeatureEvidenceExtractionError(f"{report_name} group ids mismatch")
+
+
+def _validate_worst_path_structure_shape(
+    structure: Mapping[str, Any],
+    prefix: str,
+) -> None:
+    counts = structure.get("cell_type_counts")
+    if not isinstance(counts, Mapping):
+        raise FeatureEvidenceExtractionError(f"{prefix}.cell_type_counts missing")
+    _validate_exact_keys(counts, RW_STRUCTURE_CELL_CATEGORIES, f"{prefix}.cell_type_counts")
+    count_values = {
+        category: _non_negative_int(
+            counts.get(category),
+            f"{prefix}.cell_type_counts.{category}",
+        )
+        for category in RW_STRUCTURE_CELL_CATEGORIES
+    }
+    longest_lut_chain = _non_negative_int(
+        structure.get("longest_lut_chain"),
+        f"{prefix}.longest_lut_chain",
+    )
+    longest_carry_chain = _non_negative_int(
+        structure.get("longest_carry_chain"),
+        f"{prefix}.longest_carry_chain",
+    )
+    hard_counts = structure.get("hard_block_counts_on_path")
+    if not isinstance(hard_counts, Mapping):
+        raise FeatureEvidenceExtractionError(
+            f"{prefix}.hard_block_counts_on_path missing"
+        )
+    _validate_exact_keys(
+        hard_counts,
+        RW_STRUCTURE_HARD_BLOCK_CATEGORIES,
+        f"{prefix}.hard_block_counts_on_path",
+    )
+    for category in RW_STRUCTURE_HARD_BLOCK_CATEGORIES:
+        hard_count = _non_negative_int(
+            hard_counts.get(category),
+            f"{prefix}.hard_block_counts_on_path.{category}",
+        )
+        if hard_count != count_values[category]:
+            raise FeatureEvidenceExtractionError(
+                f"{prefix}.hard_block_counts_on_path.{category} mismatch"
+            )
+    if longest_lut_chain > count_values["lut"]:
+        raise FeatureEvidenceExtractionError(f"{prefix}.longest_lut_chain invalid")
+    if longest_carry_chain > count_values["carry"]:
+        raise FeatureEvidenceExtractionError(f"{prefix}.longest_carry_chain invalid")
+    for field_name in ("startpoint_cell_type", "endpoint_cell_type"):
+        category = _non_empty_string(structure.get(field_name), f"{prefix}.{field_name}")
+        if category not in RW_STRUCTURE_CELL_CATEGORIES:
+            raise FeatureEvidenceExtractionError(f"{prefix}.{field_name} invalid")
+
+
+def _validate_critical_net_reuse_shape(
+    reuse: Mapping[str, Any],
+    prefix: str,
+) -> None:
+    fraction = _finite_number(
+        reuse.get("top_net_path_fraction"),
+        f"{prefix}.top_net_path_fraction",
+    )
+    if fraction < 0.0 or fraction > 1.0:
+        raise FeatureEvidenceExtractionError(
+            f"{prefix}.top_net_path_fraction must be in [0, 1]"
+        )
+    fanout = _non_negative_int(reuse.get("top_net_fanout"), f"{prefix}.top_net_fanout")
+    bbox = _critical_reuse_bbox(
+        reuse.get("top_net_load_bbox_tiles"),
+        f"{prefix}.top_net_load_bbox_tiles",
+    )
+    spread = _non_negative_int(
+        reuse.get("top_net_load_spread_tiles"),
+        f"{prefix}.top_net_load_spread_tiles",
+    )
+    expected_spread = (bbox["xmax"] - bbox["xmin"]) + (bbox["ymax"] - bbox["ymin"])
+    if spread != expected_spread:
+        raise FeatureEvidenceExtractionError(
+            f"{prefix}.top_net_load_spread_tiles mismatch"
+        )
+    zero_bbox = all(bbox[key] == 0 for key in ("xmin", "xmax", "ymin", "ymax"))
+    if fraction == 0.0:
+        if fanout != 0 or spread != 0 or not zero_bbox:
+            raise FeatureEvidenceExtractionError(f"{prefix} zero case is inconsistent")
+    elif fanout <= 0:
+        raise FeatureEvidenceExtractionError(
+            f"{prefix}.top_net_fanout must be positive for nonzero reuse"
+        )
+
+
+def _critical_reuse_bbox(value: Any, prefix: str) -> dict[str, int]:
+    if not isinstance(value, Mapping):
+        raise FeatureEvidenceExtractionError(f"{prefix} missing")
+    has_internal = all(key in value for key in ("xmin", "xmax", "ymin", "ymax"))
+    has_final = all(key in value for key in ("min_x", "max_x", "min_y", "max_y"))
+    if has_internal:
+        xmin_key, xmax_key, ymin_key, ymax_key = "xmin", "xmax", "ymin", "ymax"
+    elif has_final:
+        xmin_key, xmax_key, ymin_key, ymax_key = "min_x", "max_x", "min_y", "max_y"
+    else:
+        raise FeatureEvidenceExtractionError(f"{prefix} has invalid key shape")
+    bbox = {
+        "xmin": _non_negative_int(value.get(xmin_key), f"{prefix}.{xmin_key}"),
+        "xmax": _non_negative_int(value.get(xmax_key), f"{prefix}.{xmax_key}"),
+        "ymin": _non_negative_int(value.get(ymin_key), f"{prefix}.{ymin_key}"),
+        "ymax": _non_negative_int(value.get(ymax_key), f"{prefix}.{ymax_key}"),
+    }
+    if bbox["xmax"] < bbox["xmin"] or bbox["ymax"] < bbox["ymin"]:
+        raise FeatureEvidenceExtractionError(f"{prefix} bounds are inverted")
+    return bbox
+
+
+def _validate_exact_keys(
+    payload: Mapping[str, Any],
+    expected_keys: Sequence[str],
+    prefix: str,
+) -> None:
+    actual = set(payload.keys())
+    expected = set(expected_keys)
+    if actual != expected:
+        raise FeatureEvidenceExtractionError(
+            f"{prefix} keys mismatch; missing={sorted(expected - actual)!r} "
+            f"extra={sorted(actual - expected)!r}"
+        )
+
+
+def _finite_number(value: Any, field_name: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        raise FeatureEvidenceExtractionError(f"{field_name} must be a finite number")
+    result = float(value)
+    if not math.isfinite(result):
+        raise FeatureEvidenceExtractionError(f"{field_name} must be finite")
+    return result
 
 
 def _validate_non_negative_int_fields(

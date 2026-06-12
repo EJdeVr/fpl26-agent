@@ -51,6 +51,9 @@ from fpl26_agent.planning.base import ActionPlanner, PlannerDecision, PlanningRe
 TraceSink = Callable[[Mapping[str, Any]], None]
 ArtifactSink = Callable[[Mapping[str, Any]], Mapping[str, Any] | None]
 
+_TRANSIENT_BACKEND_FAILURE_PREFIXES = ("codex_cli_timeout_after_",)
+_TRANSIENT_BACKEND_RETRY_LIMIT = 1
+
 
 @dataclass
 class LlmPlanner(ActionPlanner):
@@ -347,6 +350,7 @@ class LlmPlanner(ActionPlanner):
         feature_request_round_index: int,
     ) -> "_DecodedIntentResult":
         correction_attempt = 0
+        transient_backend_retries = 0
         while True:
             backend_call = self._call_backend(
                 conversation,
@@ -363,6 +367,12 @@ class LlmPlanner(ActionPlanner):
                     feature_request_round_index=feature_request_round_index,
                     error=response.failure_reason,
                 )
+                if (
+                    _is_transient_backend_failure(response.failure_reason)
+                    and transient_backend_retries < _TRANSIENT_BACKEND_RETRY_LIMIT
+                ):
+                    transient_backend_retries += 1
+                    continue
                 return _DecodedIntentResult(failure_reason=response.failure_reason)
             conversation.add_assistant_message(response.raw_text)
             try:
@@ -1596,6 +1606,15 @@ def _prompt_timeout_sec(config: Any) -> float:
     if isinstance(value, bool) or not isinstance(value, (int, float)) or value <= 0:
         return 120.0
     return float(value)
+
+
+def _is_transient_backend_failure(reason: str | None) -> bool:
+    if not reason:
+        return False
+    return any(
+        reason.startswith(prefix)
+        for prefix in _TRANSIENT_BACKEND_FAILURE_PREFIXES
+    )
 
 
 def _reasoning_effort(config: Any) -> str | None:

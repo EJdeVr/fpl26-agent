@@ -4,7 +4,7 @@ from typing import Any
 
 GLOBAL_CONTEXT_SCHEMA_VERSION = "llm_physopt_global_context_v2"
 CANDIDATE_PATH_GROUP_SNAPSHOT_SCHEMA_VERSION = (
-    "llm_physopt_candidate_path_group_snapshot_v3"
+    "llm_physopt_candidate_path_group_snapshot_v4"
 )
 PREVIOUS_ATTEMPT_RECORD_SCHEMA_VERSION = "previous_attempt_record_v1"
 

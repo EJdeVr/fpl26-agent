@@ -21,7 +21,8 @@ target.mode is one of global, most_critical_group, groups.
 For groups, group_ids must be a non-empty list from the available group line.
 For global and most_critical_group, group_ids must be omitted or empty.
 options may be empty.
-temporary_setup_wns_target_ns is optional and must be in [-20, -0.01].
+temporary_setup_wns_target_ns is optional for global choose_physopt and directive actions and must be in [-20, -0.01] when present.
+For target.mode most_critical_group or groups, temporary_setup_wns_target_ns must be included.
 
 Directive physopt:
 {
@@ -53,4 +54,13 @@ Stop:
   "reason": "No promising action remains."
 }
 
-In the rationale, briefly describe what the current worst path or critical region looks like using available evidence: xy coordinates, compact region shape, logic/routing balance, fanout, route pressure, and whether it appears statistically similar to a prior limiter. Explain the chosen approach: which prior hypothesis you are keeping or rejecting, what mechanism you are testing now, why the selected scope or group set isolates the current limiter or why global scope gives Vivado useful freedom, why the temporary target is appropriate for either scoped isolation or broad-action pressure control, and what result would make you stop or change direction next. When choosing after prior attempts, compare the current absolute worst path against all prior fingerprints using both coordinates and statistics: midpoint, bbox, slack, logic/net delay mix, logic levels, fanout, detour, route pressure, skew, scope, active slack band, and mechanism. Treat PG_AUTO_* labels as current-rank labels, not stable identities across iterations. Explain whether relevant prior actions covered the same path-level statistical fingerprint, the same scope, the same eligible paths, the same active slack band, and the same specific mechanism. When evaluating prior attempts, if an action improved Fmax/WNS and met or nearly met its temporary target, treat that as a capped observation and justify the follow-up from gain, limiter movement, and remaining symptoms. If a prior action left temporary_clock_worst_slack_after_ns clearly negative, say whether the same paths, scope, and mechanism struggled under that pressure and why any repeat is still justified. Do not argue for a more negative target merely because the prior target was met. When selecting temporary_setup_wns_target_ns, justify both temporary pressure and eligible-tail breadth. T is the temporary violation left on the current worst paths; C = W - T is the original-slack cutoff for the eligible tail. For scoped actions, explain how C relates to the selected group slack distribution and the next relevant excluded limiter when available. For global or directive actions, explain why limiting pressure is useful even though Vivado is being given broader freedom. If T is close to 0, the action is a tiny-pressure probe and should be chosen only when a small focused improvement is useful. Do not claim a prior mechanism was "not exhausted" merely because temporary_clock_worst_slack_after_ns remained negative; explain what changes in scope, mechanism, and temporary target make the next action more than a repeat. Use prior scope, prior coordinates, previous rationale, previous QoR, and temporary WNS target, and not only directive/action names. Treat previous rationales as hypotheses, not facts: keep reasoning that is still supported by current features and outcomes, but revise or discard prior assumptions when later results, coordinates, slack bands, or QoR show they were wrong.
+In the rationale:
+- Summarize the current absolute worst path and critical region: coordinates, shape, slack, logic/routing balance, fanout, detour, route pressure, skew, and group slack distribution when available.
+- Compare the current design state with the last promoted design state.
+- State what changed, what stayed similar, and what the last promoted action likely improved, exposed, or left as the active limiter.
+- Explain how close the current limiter likely was to the active WNS/frontier of relevant prior actions.
+- Explain why the chosen action best matches the current evidence.
+- For scoped actions, explain why the selected group or group set is the right isolation target.
+- For global or directive actions, explain why broader Vivado freedom fits the current evidence.
+- For temporary targets, state W, the intended contest-clock stopping point C, and the resulting T = W - C. For scoped actions, explain which next limiter C slightly surpasses. For broad actions, explain why a capped run fits better than giving Vivado more freedom.
+- State what outcome would guide the next iteration: new limiter exposed, same fingerprint remaining, meaningful WNS/Fmax gain, neutral result, or target met.

@@ -22,6 +22,8 @@ import java.util.Locale;
 import java.util.Map;
 import java.util.Set;
 final class FanoutFeatureService {
+    private final LoadGeometryService loadGeometryService = new LoadGeometryService();
+
     FanoutResult compute(
             GroupMapping group,
             RouteBranchResult routeBranches,
@@ -216,57 +218,21 @@ final class FanoutFeatureService {
             }
             return netsByName;
         }
-    private static HotNetEvidence computeHotNetEvidence(
+    private HotNetEvidence computeHotNetEvidence(
             GroupMapping group,
             FanoutAccumulator accumulator,
             Net net,
             int fanout,
             int maxHotNetSinkPins
         ) {
-            List<SinkPoint> sinkPoints = new ArrayList<>();
-            BBox loadBbox = new BBox();
-            int unresolvedLoadCount = 0;
-            List<SitePinInst> sinkPins = net.getSinkPins();
-            int sinkScanSourceCount = sinkPins == null ? 0 : sinkPins.size();
-            int sinkScanInspectedCount = 0;
-            if (sinkPins != null) {
-                int scanCount = Math.min(maxHotNetSinkPins, sinkPins.size());
-                for (int index = 0; index < scanCount; index++) {
-                    SitePinInst sinkPin = sinkPins.get(index);
-                    sinkScanInspectedCount++;
-                    Tile tile = sinkPin == null ? null : sinkPin.getTile();
-                    if (tile == null) {
-                        unresolvedLoadCount++;
-                        continue;
-                    }
-                    sinkPoints.add(new SinkPoint(tile.getColumn(), tile.getRow()));
-                    loadBbox.include(tile);
-                }
-            }
-            int sinkScanOmittedCount = Math.max(0, sinkScanSourceCount - sinkScanInspectedCount);
-            boolean sampledMetricsAreExact = sinkPins != null && sinkScanOmittedCount == 0;
-            String loadGeometryStatus;
-            String samplingPolicy;
-            if (sinkPins == null) {
-                loadGeometryStatus = "unavailable";
-                samplingPolicy = "sink_pins_unavailable";
-            } else if (sinkScanOmittedCount > 0) {
-                loadGeometryStatus = "sampled";
-                samplingPolicy = "rapidwright_sink_order_prefix";
-            } else if (sinkPoints.isEmpty() || !loadBbox.hasAny()) {
-                loadGeometryStatus = "unavailable";
-                samplingPolicy = "all_sinks";
-            } else {
-                loadGeometryStatus = "exact";
-                samplingPolicy = "all_sinks";
-            }
+            LoadGeometryResult loadGeometry = loadGeometryService.compute(net, maxHotNetSinkPins);
+            List<SinkPoint> sinkPoints = loadGeometry.sinkPoints;
+            BBox loadBbox = loadGeometry.loadBbox;
             Integer loadBboxArea = null;
             Coordinate loadCentroid = null;
-            String loadGeometryReason = null;
+            String loadGeometryReason = loadGeometry.loadGeometryUnavailableReason;
             if (sinkPoints.isEmpty() || !loadBbox.hasAny()) {
-                loadGeometryReason = sinkScanOmittedCount > 0
-                    ? "no_resolved_sampled_load_tiles"
-                    : "no_resolved_load_tiles";
+                loadGeometryReason = loadGeometry.loadGeometryUnavailableReason;
             } else {
                 loadBboxArea = loadBbox.areaTiles2();
                 loadCentroid = centroidFromSinkPoints(sinkPoints);
@@ -301,17 +267,17 @@ final class FanoutFeatureService {
                 driverDistanceReason,
                 sinkClusterScore(sinkPoints, bboxSpan),
                 sinkPoints.size(),
-                unresolvedLoadCount,
+                loadGeometry.unresolvedLoadPinCount,
                 accumulator.fromResolvedRouteBranch,
                 accumulator.sourcePinName == null ? "" : accumulator.sourcePinName,
-                loadGeometryStatus,
+                loadGeometry.loadGeometryStatus,
                 maxHotNetSinkPins,
-                sinkScanSourceCount,
-                sinkScanInspectedCount,
-                sinkScanOmittedCount,
-                samplingPolicy,
-                sampledMetricsAreExact,
-                sinkPins != null && sinkScanOmittedCount > 0
+                loadGeometry.sinkScanSourceCount,
+                loadGeometry.sinkScanInspectedCount,
+                loadGeometry.sinkScanOmittedCount,
+                loadGeometry.samplingPolicy,
+                loadGeometry.sampledMetricsAreExact,
+                loadGeometry.sinkScanApiMaterializedFullList
             );
         }
     private static Tile fanoutDriverTile(
