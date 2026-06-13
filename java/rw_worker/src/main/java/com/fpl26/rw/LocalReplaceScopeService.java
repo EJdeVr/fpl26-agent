@@ -19,6 +19,8 @@ import java.util.Map;
 import java.util.Set;
 
 final class LocalReplaceScopeService {
+    private static final String CELL_SCOPE_COMB_ONLY = "comb_only";
+    private static final String CELL_SCOPE_COMB_PLUS_LOCAL_FFS = "comb_plus_local_ffs";
     private static final int DEFAULT_MAX_MOVE_CELLS = 24;
     private static final int DEFAULT_MAX_RIPUP_NETS = 96;
     private static final int DEFAULT_MAX_NET_LOADS = 64;
@@ -40,6 +42,13 @@ final class LocalReplaceScopeService {
         int maxNetLoads = JsonSupport.optionalIntField(paramsJson, "max_net_loads", DEFAULT_MAX_NET_LOADS);
         int routeHaloTiles = JsonSupport.optionalIntField(paramsJson, "route_halo_tiles", DEFAULT_ROUTE_HALO_TILES);
         int maxAcceptedSites = JsonSupport.optionalIntField(paramsJson, "max_accepted_sites", DEFAULT_MAX_ACCEPTED_SITES);
+        String cellScope = JsonSupport.optionalStringField(paramsJson, "cell_scope");
+        if (cellScope.isEmpty()) {
+            cellScope = CELL_SCOPE_COMB_ONLY;
+        }
+        if (!CELL_SCOPE_COMB_ONLY.equals(cellScope) && !CELL_SCOPE_COMB_PLUS_LOCAL_FFS.equals(cellScope)) {
+            throw new IllegalArgumentException("unsupported local replace cell_scope: " + cellScope);
+        }
         if (maxMoveCells < 1 || maxRipupNets < 1 || maxNetLoads < 1 || routeHaloTiles < 0 || maxAcceptedSites < 1) {
             throw new IllegalArgumentException("local replace scope limits must be positive");
         }
@@ -47,7 +56,7 @@ final class LocalReplaceScopeService {
         Scope scope = new Scope();
         LinkedHashMap<String, SiteInst> candidateSites = seedCandidateSites(design, seedCellNames, seedNetNames, maxNetLoads, scope);
         for (SiteInst siteInst : candidateSites.values()) {
-            SiteIsland island = analyzeSiteIsland(siteInst, maxNetLoads);
+            SiteIsland island = analyzeSiteIsland(siteInst, maxNetLoads, cellScope);
             scope.candidateSiteCount++;
             if (!island.rejectionReasons.isEmpty()) {
                 scope.rejectedSites.add(island);
@@ -93,6 +102,7 @@ final class LocalReplaceScopeService {
         return "\"status\":\"ok\""
             + ",\"schema_version\":3"
             + ",\"scope_source\":\"feature_extraction_plus_cached_rapidwright_clb_site_islands_v2\""
+            + ",\"cell_scope\":\"" + JsonSupport.escape(cellScope) + "\""
             + ",\"move_cells\":" + jsonArray(moveCells)
             + ",\"ripup_nets\":" + jsonArray(ripupNets)
             + ",\"accepted_sites\":" + jsonSiteArray(scope.acceptedSites)
@@ -106,12 +116,15 @@ final class LocalReplaceScopeService {
             + ",\"accepted_sites\":" + scope.acceptedSites.size()
             + ",\"rejected_sites\":" + scope.rejectedSites.size()
             + ",\"move_cells\":" + moveCells.size()
+            + ",\"move_lut_cells\":" + scope.movedLutCount()
+            + ",\"move_ff_cells\":" + scope.movedFfCount()
             + ",\"incident_nets\":" + scope.incidentNets.size()
             + ",\"route_halo_nets\":" + scope.routeHaloNets.size()
             + ",\"ripup_nets\":" + ripupNets.size()
             + "}"
             + ",\"limits\":{"
             + "\"max_move_cells\":" + maxMoveCells
+            + ",\"cell_scope\":\"" + JsonSupport.escape(cellScope) + "\""
             + ",\"max_ripup_nets\":" + maxRipupNets
             + ",\"max_net_loads\":" + maxNetLoads
             + ",\"route_halo_tiles\":" + routeHaloTiles
@@ -119,6 +132,8 @@ final class LocalReplaceScopeService {
             + "}"
             + ",\"counts\":{"
             + "\"move_cells\":" + moveCells.size()
+            + ",\"move_lut_cells\":" + scope.movedLutCount()
+            + ",\"move_ff_cells\":" + scope.movedFfCount()
             + ",\"ripup_nets\":" + ripupNets.size()
             + ",\"accepted_sites\":" + scope.acceptedSites.size()
             + ",\"rejected_sites\":" + scope.rejectedSites.size()
@@ -166,7 +181,7 @@ final class LocalReplaceScopeService {
         return candidateSites;
     }
 
-    private static SiteIsland analyzeSiteIsland(SiteInst siteInst, int maxNetLoads) {
+    private static SiteIsland analyzeSiteIsland(SiteInst siteInst, int maxNetLoads, String cellScope) {
         SiteIsland island = new SiteIsland(siteName(siteInst), siteType(siteInst));
         if (!isClbSite(siteInst)) {
             island.rejectionReasons.add("non_clb_site");
@@ -179,14 +194,19 @@ final class LocalReplaceScopeService {
                 island.rejectionReasons.add(reason);
                 continue;
             }
-            if (movableCombinationalCell(cell)) {
+            if (movableCellForScope(cell, cellScope)) {
                 island.moveCells.add(cell.getName());
+                if (isFfCell(cell)) {
+                    island.moveFfCells.add(cell.getName());
+                } else if (isLutCell(cell)) {
+                    island.moveLutCells.add(cell.getName());
+                }
             } else {
                 island.fixedPartnerCells.add(cell.getName());
             }
         }
         if (island.moveCells.isEmpty()) {
-            island.rejectionReasons.add("no_movable_lut_cells_in_site");
+            island.rejectionReasons.add("no_movable_cells_in_site");
         }
         for (Net net : incidentNets(siteInst, maxNetLoads)) {
             island.incidentNets.add(net.getName());
@@ -284,6 +304,16 @@ final class LocalReplaceScopeService {
         return "";
     }
 
+    private static boolean movableCellForScope(Cell cell, String cellScope) {
+        if (!blockingSiteReason(cell).isEmpty()) {
+            return false;
+        }
+        if (CELL_SCOPE_COMB_PLUS_LOCAL_FFS.equals(cellScope) && isFfCell(cell)) {
+            return true;
+        }
+        return movableCombinationalCell(cell);
+    }
+
     private static boolean movableCombinationalCell(Cell cell) {
         String type = safeUpper(cell.getType());
         BEL bel = safeBel(cell);
@@ -292,6 +322,20 @@ final class LocalReplaceScopeService {
             return false;
         }
         return blockingSiteReason(cell).isEmpty();
+    }
+
+    private static boolean isFfCell(Cell cell) {
+        String type = safeUpper(cell.getType());
+        BEL bel = safeBel(cell);
+        String belName = bel == null ? "" : safeUpper(bel.getName());
+        return type.startsWith("FD") || belName.matches("[A-H](FF|FF2|Q|Q2).*");
+    }
+
+    private static boolean isLutCell(Cell cell) {
+        String type = safeUpper(cell.getType());
+        BEL bel = safeBel(cell);
+        String belName = bel == null ? "" : safeUpper(bel.getName());
+        return type.contains("LUT") || belName.matches("[A-H][56]?LUT");
     }
 
     private static boolean safeRipupNet(Net net, int maxNetLoads) {
@@ -495,6 +539,8 @@ final class LocalReplaceScopeService {
                 .append("\"site\":\"").append(JsonSupport.escape(site.siteName)).append('"')
                 .append(",\"site_type\":\"").append(JsonSupport.escape(site.siteType)).append('"')
                 .append(",\"move_cells\":").append(jsonArray(site.moveCells))
+                .append(",\"move_lut_cells\":").append(jsonArray(site.moveLutCells))
+                .append(",\"move_ff_cells\":").append(jsonArray(site.moveFfCells))
                 .append(",\"fixed_partner_cells\":").append(jsonArray(site.fixedPartnerCells))
                 .append(",\"all_cells\":").append(jsonArray(site.allCells))
                 .append(",\"incident_nets\":").append(jsonArray(site.incidentNets))
@@ -542,12 +588,30 @@ final class LocalReplaceScopeService {
         final List<SiteIsland> acceptedSites = new ArrayList<>();
         final List<SiteIsland> rejectedSites = new ArrayList<>();
         int candidateSiteCount = 0;
+
+        int movedLutCount() {
+            int count = 0;
+            for (SiteIsland site : acceptedSites) {
+                count += site.moveLutCells.size();
+            }
+            return count;
+        }
+
+        int movedFfCount() {
+            int count = 0;
+            for (SiteIsland site : acceptedSites) {
+                count += site.moveFfCells.size();
+            }
+            return count;
+        }
     }
 
     private static final class SiteIsland {
         final String siteName;
         final String siteType;
         final LinkedHashSet<String> moveCells = new LinkedHashSet<>();
+        final LinkedHashSet<String> moveLutCells = new LinkedHashSet<>();
+        final LinkedHashSet<String> moveFfCells = new LinkedHashSet<>();
         final LinkedHashSet<String> fixedPartnerCells = new LinkedHashSet<>();
         final LinkedHashSet<String> allCells = new LinkedHashSet<>();
         final LinkedHashSet<String> incidentNets = new LinkedHashSet<>();

@@ -1,0 +1,21 @@
++====================+===================+=========================================================================================================+
+| Launch Setup Clock | Launch Hold Clock | Pin                                                                                                     |
++====================+===================+=========================================================================================================+
+| clk_fpl26contest   | clk_fpl26contest  | finn_design_i/MatrixVectorActivation_1/inst/regslice_both_in0_V_U/B_V_data_1_payload_A_reg[374]/D       |
+| clk_fpl26contest   | clk_fpl26contest  | finn_design_i/MatrixVectorActivation_1/inst/regslice_both_in0_V_U/B_V_data_1_payload_B_reg[374]/D       |
+| clk_fpl26contest   | clk_fpl26contest  | finn_design_i/StreamingDataWidthConverter_Batch_4/inst/ei_V_reg_210_reg[117]/D                          |
+| clk_fpl26contest   | clk_fpl26contest  | finn_design_i/MatrixVectorActivation_1/inst/regslice_both_in0_V_U/B_V_data_1_payload_B_reg[369]/D       |
+| clk_fpl26contest   | clk_fpl26contest  | finn_design_i/StreamingDataWidthConverter_Batch_4/inst/ei_V_reg_210_reg[116]/D                          |
+| clk_fpl26contest   | clk_fpl26contest  | finn_design_i/MatrixVectorActivation_1/inst/regslice_both_in0_V_U/B_V_data_1_payload_A_reg[244]/D       |
+| clk_fpl26contest   | clk_fpl26contest  | finn_design_i/StreamingDataWidthConverter_Batch_13/inst/regslice_both_in0_V_U/B_V_data_1_state_reg[1]/D |
+| clk_fpl26contest   | clk_fpl26contest  | finn_design_i/ConvolutionInputGenerator1D_5/inst/regslice_both_in0_V_U/B_V_data_1_payload_A_reg[70]/D   |
+| clk_fpl26contest   | clk_fpl26contest  | finn_design_i/ConvolutionInputGenerator1D_1/inst/buffer_V_U/ram_reg_0_1_42_55/RAMA/I                    |
+| clk_fpl26contest   | clk_fpl26contest  | finn_design_i/MatrixVectorActivation_8/inst/grp_Matrix_Vector_Activate_Batch_fu_60/i_fu_302_reg[8]/D    |
+| clk_fpl26contest   | clk_fpl26contest  | finn_design_i/ConvolutionInputGenerator1D_1/inst/buffer_V_U/ram_reg_0_1_42_55/RAMB/I                    |
+| clk_fpl26contest   | clk_fpl26contest  | finn_design_i/ConvolutionInputGenerator1D_1/inst/buffer_V_U/ram_reg_0_1_42_55/RAMA_D1/I                 |
+| clk_fpl26contest   | clk_fpl26contest  | finn_design_i/ConvolutionInputGenerator1D_1/inst/buffer_V_U/ram_reg_0_1_42_55/RAMC/I                    |
+| clk_fpl26contest   | clk_fpl26contest  | finn_design_i/ConvolutionInputGenerator1D_1/inst/buffer_V_U/ram_reg_0_1_42_55/RAMF/I                    |
+| clk_fpl26contest   | clk_fpl26contest  | finn_design_i/StreamingFIFO_28/inst/StreamingFIFO_28_StreamingFIFO_28/addr_reg[2]/D                     |
+| clk_fpl26contest   | clk_fpl26contest  | finn_design_i/ConvolutionInputGenerator1D_1/inst/buffer_V_U/ram_reg_0_1_42_55/RAMD/I                    |
+| clk_fpl26contest   | clk_fpl26contest  | finn_design_i/ConvolutionInputGenerator1D_0/inst/buffer_V_U/ram_reg_0_1_0_13/RAMB/I                     |
++--------------------+-------------------+---------------------------------------------------------------------------------------------------------+

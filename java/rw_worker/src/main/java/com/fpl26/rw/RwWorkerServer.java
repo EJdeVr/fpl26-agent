@@ -42,6 +42,10 @@ public final class RwWorkerServer {
             new SimpleDetourMoveService(dcpStore);
         FanoutSplitService fanoutSplitService =
             new FanoutSplitService(dcpStore);
+        LutCloneService lutCloneService =
+            new LutCloneService(dcpStore);
+        HardblockInterfaceCloneService hardblockInterfaceCloneService =
+            new HardblockInterfaceCloneService(dcpStore);
         EditService editService = new EditService(dcpStore);
 
         String line;
@@ -59,6 +63,8 @@ public final class RwWorkerServer {
                     localReplaceScopeService,
                     simpleDetourMoveService,
                     fanoutSplitService,
+                    lutCloneService,
+                    hardblockInterfaceCloneService,
                     editService,
                     writer
                 );
@@ -82,6 +88,8 @@ public final class RwWorkerServer {
         LocalReplaceScopeService localReplaceScopeService,
         SimpleDetourMoveService simpleDetourMoveService,
         FanoutSplitService fanoutSplitService,
+        LutCloneService lutCloneService,
+        HardblockInterfaceCloneService hardblockInterfaceCloneService,
         EditService editService,
         BufferedWriter writer
     ) throws IOException {
@@ -162,18 +170,18 @@ public final class RwWorkerServer {
                         localReplaceScopeService.planLocalReplaceScope(request.paramsJson)
                     );
                     return false;
-                case "simple_detour_move_apply":
+                case "detour_move_opportunities":
                     writeOk(
                         writer,
                         request.id,
-                        simpleDetourMoveService.applySimpleDetourMove(request.paramsJson)
+                        simpleDetourMoveService.detourMoveOpportunities(request.paramsJson)
                     );
                     return false;
-                case "simple_detour_move_v2_apply":
+                case "detour_move_apply_selection":
                     writeOk(
                         writer,
                         request.id,
-                        simpleDetourMoveService.applySimpleDetourMoveV2(request.paramsJson)
+                        simpleDetourMoveService.applyDetourMoveSelection(request.paramsJson)
                     );
                     return false;
                 case "fanout_split_apply":
@@ -188,6 +196,41 @@ public final class RwWorkerServer {
                         writer,
                         request.id,
                         fanoutSplitService.applyFfFanoutSplit(request.paramsJson)
+                    );
+                    return false;
+                case "load_split_opportunities":
+                    writeOk(
+                        writer,
+                        request.id,
+                        fanoutSplitService.loadSplitOpportunities(request.paramsJson)
+                    );
+                    return false;
+                case "load_split_apply_selection":
+                    writeOk(
+                        writer,
+                        request.id,
+                        fanoutSplitService.applyLoadSplitSelection(request.paramsJson)
+                    );
+                    return false;
+                case "lut_clone_apply":
+                    writeOk(
+                        writer,
+                        request.id,
+                        lutCloneService.applyLutClone(request.paramsJson)
+                    );
+                    return false;
+                case "hardblock_lut_ff_clone_opportunities":
+                    writeOk(
+                        writer,
+                        request.id,
+                        hardblockInterfaceCloneService.hardblockLutFfCloneOpportunities(request.paramsJson)
+                    );
+                    return false;
+                case "hardblock_lut_ff_clone_apply":
+                    writeOk(
+                        writer,
+                        request.id,
+                        hardblockInterfaceCloneService.applyHardblockLutFfClone(request.paramsJson)
                     );
                     return false;
                 case "selective_reroute_localize_unroute":

@@ -580,12 +580,14 @@ class RwWorkerClient:
         max_net_loads: int,
         route_halo_tiles: int,
         max_accepted_sites: int,
+        cell_scope: str = "comb_only",
     ) -> RwWorkerResponse:
         response = self._request(
             "local_replace_scope_plan",
             params={
                 "seed_cell_names": [str(value) for value in seed_cell_names if str(value)],
                 "seed_net_names": [str(value) for value in seed_net_names if str(value)],
+                "cell_scope": str(cell_scope),
                 "max_move_cells": int(max_move_cells),
                 "max_ripup_nets": int(max_ripup_nets),
                 "max_net_loads": int(max_net_loads),
@@ -607,108 +609,81 @@ class RwWorkerClient:
             raise RwWorkerClientError("local replace scope planner returned an empty scope")
         return response
 
-    def simple_detour_move_apply(
+    def detour_move_opportunities(
         self,
         *,
         feature_snapshot: Mapping[str, Any],
-        candidate_dcp_path: str | Path,
-        target_group_id: str,
-        max_paths_considered: int,
-        max_cells_to_move: int,
+        group_ids: Sequence[str],
+        max_paths_per_group: int,
+        min_detour_ratio: float,
+        max_candidates: int,
         max_impacted_nets_per_cell: int,
         max_total_impacted_nets: int,
         max_net_loads: int,
-        slack_window_ns: float,
-        min_detour_ratio: float,
     ) -> RwWorkerResponse:
         response = self._request(
-            "simple_detour_move_apply",
+            "detour_move_opportunities",
             params={
                 "feature_snapshot": feature_snapshot,
-                "candidate_dcp_path": normalize_worker_path(candidate_dcp_path),
-                "target_group_id": str(target_group_id),
-                "max_paths_considered": int(max_paths_considered),
-                "max_cells_to_move": int(max_cells_to_move),
+                "group_ids": [str(value) for value in group_ids if str(value)],
+                "max_paths_per_group": int(max_paths_per_group),
+                "min_detour_ratio": float(min_detour_ratio),
+                "max_candidates": int(max_candidates),
                 "max_impacted_nets_per_cell": int(max_impacted_nets_per_cell),
                 "max_total_impacted_nets": int(max_total_impacted_nets),
                 "max_net_loads": int(max_net_loads),
-                "slack_window_ns": float(slack_window_ns),
-                "min_detour_ratio": float(min_detour_ratio),
             },
-            timeout_sec=self.checkpoint_timeout_sec,
+            timeout_sec=self.feature_timeout_sec,
         )
         result = response.result
-        if result.get("status") != "ok":
-            raise RwWorkerClientError("simple detour move did not return ok")
-        for field in ("moved_cells", "impacted_nets", "ripup_nets"):
-            value = result.get(field)
-            if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
-                raise RwWorkerClientError(f"simple detour move missing array field {field}")
-        if not result["moved_cells"] or not result["ripup_nets"]:
-            raise RwWorkerClientError("simple detour move returned an empty mutation")
-        if not isinstance(result.get("candidate_dcp_path"), str) or not result["candidate_dcp_path"]:
-            raise RwWorkerClientError("simple detour move missing candidate_dcp_path")
+        candidates = result.get("candidates")
+        if not isinstance(candidates, Sequence) or isinstance(candidates, (str, bytes, bytearray)):
+            raise RwWorkerClientError("detour move opportunities missing candidates array")
         return response
 
-    def simple_detour_move_v2_apply(
+    def detour_move_apply_selection(
         self,
         *,
         feature_snapshot: Mapping[str, Any],
         candidate_dcp_path: str | Path,
-        target_group_id: str,
-        max_paths_considered: int,
-        max_cells_to_move: int,
+        group_ids: Sequence[str],
+        selected_moves: Sequence[Mapping[str, Any]],
+        max_paths_per_group: int,
+        min_detour_ratio: float,
+        max_candidates: int,
+        max_moves_to_apply: int,
         max_impacted_nets_per_cell: int,
         max_total_impacted_nets: int,
         max_net_loads: int,
-        slack_window_ns: float,
-        min_detour_ratio: float,
-        v2_radius_tiles: int,
-        v2_critical_weight: float,
-        v2_incident_weight: float,
-        v2_stretch_weight: float,
-        v2_move_weight: float,
-        v2_max_single_net_growth_tiles: float,
-        v2_max_total_incident_growth_ratio: float,
-        v2_allowed_growth_tiles: float,
     ) -> RwWorkerResponse:
         response = self._request(
-            "simple_detour_move_v2_apply",
+            "detour_move_apply_selection",
             params={
                 "feature_snapshot": feature_snapshot,
                 "candidate_dcp_path": normalize_worker_path(candidate_dcp_path),
-                "target_group_id": str(target_group_id),
-                "max_paths_considered": int(max_paths_considered),
-                "max_cells_to_move": int(max_cells_to_move),
+                "group_ids": [str(value) for value in group_ids if str(value)],
+                "selected_moves": [dict(value) for value in selected_moves],
+                "max_paths_per_group": int(max_paths_per_group),
+                "min_detour_ratio": float(min_detour_ratio),
+                "max_candidates": int(max_candidates),
+                "max_moves_to_apply": int(max_moves_to_apply),
                 "max_impacted_nets_per_cell": int(max_impacted_nets_per_cell),
                 "max_total_impacted_nets": int(max_total_impacted_nets),
                 "max_net_loads": int(max_net_loads),
-                "slack_window_ns": float(slack_window_ns),
-                "min_detour_ratio": float(min_detour_ratio),
-                "v2_radius_tiles": int(v2_radius_tiles),
-                "v2_critical_weight": float(v2_critical_weight),
-                "v2_incident_weight": float(v2_incident_weight),
-                "v2_stretch_weight": float(v2_stretch_weight),
-                "v2_move_weight": float(v2_move_weight),
-                "v2_max_single_net_growth_tiles": float(v2_max_single_net_growth_tiles),
-                "v2_max_total_incident_growth_ratio": float(
-                    v2_max_total_incident_growth_ratio
-                ),
-                "v2_allowed_growth_tiles": float(v2_allowed_growth_tiles),
             },
             timeout_sec=self.checkpoint_timeout_sec,
         )
         result = response.result
         if result.get("status") != "ok":
-            raise RwWorkerClientError("simple detour move v2 did not return ok")
+            raise RwWorkerClientError("detour move apply selection did not return ok")
         for field in ("moved_cells", "impacted_nets", "ripup_nets"):
             value = result.get(field)
             if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
-                raise RwWorkerClientError(f"simple detour move v2 missing array field {field}")
+                raise RwWorkerClientError(f"detour move apply selection missing array field {field}")
         if not result["moved_cells"] or not result["ripup_nets"]:
-            raise RwWorkerClientError("simple detour move v2 returned an empty mutation")
+            raise RwWorkerClientError("detour move apply selection returned an empty mutation")
         if not isinstance(result.get("candidate_dcp_path"), str) or not result["candidate_dcp_path"]:
-            raise RwWorkerClientError("simple detour move v2 missing candidate_dcp_path")
+            raise RwWorkerClientError("detour move apply selection missing candidate_dcp_path")
         return response
 
     def fanout_split_apply(
@@ -795,6 +770,251 @@ class RwWorkerClient:
             raise RwWorkerClientError("ff fanout split missing changed_objects")
         if not isinstance(result.get("candidate_dcp_path"), str) or not result["candidate_dcp_path"]:
             raise RwWorkerClientError("ff fanout split missing candidate_dcp_path")
+        return response
+
+    def load_split_opportunities(
+        self,
+        *,
+        feature_snapshot: Mapping[str, Any],
+        group_ids: Sequence[str],
+        families: Sequence[str],
+        max_candidates_per_group: int,
+        max_paths_per_group: int = 500,
+        slack_window_ns: float = 0.25,
+        high_fanout_min: int = 100,
+        lut_spread_min_fanout: int = 16,
+        lut_spread_max_fanout: int = 80,
+        lut_spread_min_tiles: int = 24,
+        critical_ff_min_fanout: int = 3,
+        max_split_factor: int = 8,
+        lut_max_split_factor: int = 4,
+        critical_ff_max_split_factor: int = 4,
+        allow_control_nets: bool = False,
+    ) -> RwWorkerResponse:
+        response = self._request(
+            "load_split_opportunities",
+            params={
+                "feature_snapshot": feature_snapshot,
+                "group_ids": [str(value) for value in group_ids],
+                "families": [str(value) for value in families],
+                "max_candidates_per_group": int(max_candidates_per_group),
+                "max_paths_per_group": int(max_paths_per_group),
+                "slack_window_ns": float(slack_window_ns),
+                "high_fanout_min": int(high_fanout_min),
+                "lut_spread_min_fanout": int(lut_spread_min_fanout),
+                "lut_spread_max_fanout": int(lut_spread_max_fanout),
+                "lut_spread_min_tiles": int(lut_spread_min_tiles),
+                "critical_ff_min_fanout": int(critical_ff_min_fanout),
+                "max_split_factor": int(max_split_factor),
+                "lut_max_split_factor": int(lut_max_split_factor),
+                "critical_ff_max_split_factor": int(critical_ff_max_split_factor),
+                "allow_control_nets": bool(allow_control_nets),
+            },
+            timeout_sec=self.checkpoint_timeout_sec,
+        )
+        candidates = response.result.get("candidates")
+        if not isinstance(candidates, Sequence) or isinstance(
+            candidates, (str, bytes, bytearray)
+        ):
+            raise RwWorkerClientError("load split opportunities missing candidates array")
+        return response
+
+    def load_split_apply_selection(
+        self,
+        *,
+        feature_snapshot: Mapping[str, Any],
+        candidate_dcp_path: str | Path,
+        group_ids: Sequence[str],
+        families: Sequence[str],
+        selected_splits: Sequence[Mapping[str, Any]],
+        max_candidates_per_group: int,
+        max_paths_per_group: int = 500,
+        slack_window_ns: float = 0.25,
+        high_fanout_min: int = 100,
+        lut_spread_min_fanout: int = 16,
+        lut_spread_max_fanout: int = 80,
+        lut_spread_min_tiles: int = 24,
+        critical_ff_min_fanout: int = 3,
+        max_split_factor: int = 8,
+        lut_max_split_factor: int = 4,
+        critical_ff_max_split_factor: int = 4,
+        only_use_empty_sites: bool = True,
+        allow_control_nets: bool = False,
+    ) -> RwWorkerResponse:
+        response = self._request(
+            "load_split_apply_selection",
+            params={
+                "feature_snapshot": feature_snapshot,
+                "candidate_dcp_path": normalize_worker_path(candidate_dcp_path),
+                "group_ids": [str(value) for value in group_ids],
+                "families": [str(value) for value in families],
+                "selected_splits": [dict(value) for value in selected_splits],
+                "max_candidates_per_group": int(max_candidates_per_group),
+                "max_paths_per_group": int(max_paths_per_group),
+                "slack_window_ns": float(slack_window_ns),
+                "high_fanout_min": int(high_fanout_min),
+                "lut_spread_min_fanout": int(lut_spread_min_fanout),
+                "lut_spread_max_fanout": int(lut_spread_max_fanout),
+                "lut_spread_min_tiles": int(lut_spread_min_tiles),
+                "critical_ff_min_fanout": int(critical_ff_min_fanout),
+                "max_split_factor": int(max_split_factor),
+                "lut_max_split_factor": int(lut_max_split_factor),
+                "critical_ff_max_split_factor": int(critical_ff_max_split_factor),
+                "only_use_empty_sites": bool(only_use_empty_sites),
+                "allow_control_nets": bool(allow_control_nets),
+            },
+            timeout_sec=self.checkpoint_timeout_sec,
+        )
+        result = response.result
+        if result.get("status") != "ok":
+            raise RwWorkerClientError("load split apply did not return ok")
+        selected = result.get("selected_splits")
+        if not isinstance(selected, Sequence) or isinstance(
+            selected, (str, bytes, bytearray)
+        ):
+            raise RwWorkerClientError("load split apply missing selected_splits array")
+        if not selected:
+            raise RwWorkerClientError("load split apply returned no selected splits")
+        if not isinstance(result.get("changed_objects"), Mapping):
+            raise RwWorkerClientError("load split apply missing changed_objects")
+        if not isinstance(result.get("candidate_dcp_path"), str) or not result["candidate_dcp_path"]:
+            raise RwWorkerClientError("load split apply missing candidate_dcp_path")
+        return response
+
+    def lut_clone_apply(
+        self,
+        *,
+        feature_snapshot: Mapping[str, Any],
+        candidate_dcp_path: str | Path,
+        target_group_id: str,
+        min_fanout: int,
+        max_fanout: int,
+        min_sink_spread_tiles: int,
+        slack_window_ns: float,
+        only_use_empty_sites: bool,
+        allow_control_nets: bool = False,
+    ) -> RwWorkerResponse:
+        response = self._request(
+            "lut_clone_apply",
+            params={
+                "feature_snapshot": feature_snapshot,
+                "candidate_dcp_path": normalize_worker_path(candidate_dcp_path),
+                "target_group_id": str(target_group_id),
+                "min_fanout": int(min_fanout),
+                "max_fanout": int(max_fanout),
+                "min_sink_spread_tiles": int(min_sink_spread_tiles),
+                "slack_window_ns": float(slack_window_ns),
+                "only_use_empty_sites": bool(only_use_empty_sites),
+                "allow_control_nets": bool(allow_control_nets),
+            },
+            timeout_sec=self.checkpoint_timeout_sec,
+        )
+        result = response.result
+        if result.get("status") != "ok":
+            raise RwWorkerClientError("lut clone did not return ok")
+        selected = result.get("selected_nets")
+        if not isinstance(selected, Sequence) or isinstance(selected, (str, bytes, bytearray)):
+            raise RwWorkerClientError("lut clone missing selected_nets array")
+        if not selected:
+            raise RwWorkerClientError("lut clone returned no selected nets")
+        changed = result.get("changed_objects")
+        if not isinstance(changed, Mapping):
+            raise RwWorkerClientError("lut clone missing changed_objects")
+        if not isinstance(result.get("candidate_dcp_path"), str) or not result["candidate_dcp_path"]:
+            raise RwWorkerClientError("lut clone missing candidate_dcp_path")
+        return response
+
+    def hardblock_lut_ff_clone_opportunities(
+        self,
+        *,
+        feature_snapshot: Mapping[str, Any],
+        group_ids: Sequence[str],
+        families: Sequence[str],
+        max_paths_per_group: int,
+        max_candidates_per_group: int,
+        min_fanout: int,
+        max_fanout: int,
+        slack_window_ns: float,
+        allow_control_nets: bool = False,
+    ) -> RwWorkerResponse:
+        response = self._request(
+            "hardblock_lut_ff_clone_opportunities",
+            params={
+                "feature_snapshot": feature_snapshot,
+                "group_ids": [str(value) for value in group_ids if str(value)],
+                "families": [str(value) for value in families if str(value)],
+                "max_paths_per_group": int(max_paths_per_group),
+                "max_candidates_per_group": int(max_candidates_per_group),
+                "min_fanout": int(min_fanout),
+                "max_fanout": int(max_fanout),
+                "slack_window_ns": float(slack_window_ns),
+                "allow_control_nets": bool(allow_control_nets),
+            },
+            timeout_sec=self.feature_timeout_sec,
+        )
+        result = response.result
+        candidates = result.get("candidates")
+        if not isinstance(candidates, Sequence) or isinstance(candidates, (str, bytes, bytearray)):
+            raise RwWorkerClientError("hardblock LUT/FF clone opportunities missing candidates array")
+        seen: set[str] = set()
+        for candidate in candidates:
+            if not isinstance(candidate, Mapping):
+                raise RwWorkerClientError("hardblock LUT/FF clone candidate must be an object")
+            candidate_id = candidate.get("candidate_id")
+            if not isinstance(candidate_id, str) or not candidate_id:
+                raise RwWorkerClientError("hardblock LUT/FF clone candidate missing candidate_id")
+            if candidate_id in seen:
+                raise RwWorkerClientError("hardblock LUT/FF clone candidate IDs are not unique")
+            seen.add(candidate_id)
+        return response
+
+    def hardblock_lut_ff_clone_apply(
+        self,
+        *,
+        feature_snapshot: Mapping[str, Any],
+        candidate_dcp_path: str | Path,
+        selected_clones: Sequence[Mapping[str, Any]],
+        group_ids: Sequence[str],
+        families: Sequence[str],
+        max_paths_per_group: int,
+        max_candidates_per_group: int,
+        min_fanout: int,
+        max_fanout: int,
+        slack_window_ns: float,
+        only_use_empty_sites: bool,
+        allow_control_nets: bool = False,
+    ) -> RwWorkerResponse:
+        response = self._request(
+            "hardblock_lut_ff_clone_apply",
+            params={
+                "feature_snapshot": feature_snapshot,
+                "candidate_dcp_path": normalize_worker_path(candidate_dcp_path),
+                "selected_clones": [dict(value) for value in selected_clones],
+                "group_ids": [str(value) for value in group_ids if str(value)],
+                "families": [str(value) for value in families if str(value)],
+                "max_paths_per_group": int(max_paths_per_group),
+                "max_candidates_per_group": int(max_candidates_per_group),
+                "min_fanout": int(min_fanout),
+                "max_fanout": int(max_fanout),
+                "slack_window_ns": float(slack_window_ns),
+                "only_use_empty_sites": bool(only_use_empty_sites),
+                "allow_control_nets": bool(allow_control_nets),
+            },
+            timeout_sec=self.checkpoint_timeout_sec,
+        )
+        result = response.result
+        if result.get("status") != "ok":
+            raise RwWorkerClientError("hardblock LUT/FF clone apply did not return ok")
+        selected = result.get("selected_clones")
+        if not isinstance(selected, Sequence) or isinstance(selected, (str, bytes, bytearray)):
+            raise RwWorkerClientError("hardblock LUT/FF clone apply missing selected_clones array")
+        if not selected:
+            raise RwWorkerClientError("hardblock LUT/FF clone apply returned no selected clones")
+        changed = result.get("changed_objects")
+        if not isinstance(changed, Mapping):
+            raise RwWorkerClientError("hardblock LUT/FF clone apply missing changed_objects")
+        if not isinstance(result.get("candidate_dcp_path"), str) or not result["candidate_dcp_path"]:
+            raise RwWorkerClientError("hardblock LUT/FF clone apply missing candidate_dcp_path")
         return response
 
     def extract_path_group_seed_branches(
