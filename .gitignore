@@ -38,6 +38,7 @@ target/
 # Vivado/RapidWright generated state
 .Xil/
 dfx_runtime.txt
+clockInfo.txt
 *.dcp
 !tests/unit/fixtures/*.dcp
 *.jou

@@ -1,0 +1,334 @@
+from __future__ import annotations
+
+import hashlib
+import json
+from collections.abc import Mapping
+from dataclasses import replace
+from typing import Any
+
+from jsonschema import Draft202012Validator
+from jsonschema.exceptions import ValidationError
+
+from fpl26_agent.actions.base import (
+    ActionExecutionRequest,
+    ActionExecutionResult,
+    ActionSpec,
+    ActionToolContract,
+    PreparedAction,
+)
+from fpl26_agent.actions.presets import ActionPreset
+from fpl26_agent.recipes.base import RecipeExecutionRequest, RecipeExecutionResult
+from fpl26_agent.recipes.local_physical_common import (
+    LOCAL_PLACEMENT_DIRECTIVES,
+    LOCAL_REPLACE_CELL_SCOPES,
+    LOCAL_REPLACE_SCOPE_PROFILES,
+    LOCAL_ROUTE_MODES,
+)
+from fpl26_agent.recipes.local_replace import LocalReplaceRecipe
+from fpl26_agent.recipes.physopt_directive import PHYSOPT_ACCEPTED_DIRECTIVE_NAMES
+from fpl26_agent.types import ActionId, EquivalenceMode
+
+
+_LOCAL_PHYSICAL_CONTRACT = ActionToolContract(
+    requires_vivado=True,
+    requires_rapidwright=True,
+    mutates_vivado=True,
+    mutates_rapidwright=False,
+    candidate_source="vivado",
+)
+
+
+def build_local_physical_action_specs(
+    presets: Mapping[str, Any] | None = None,
+) -> tuple[ActionSpec, ...]:
+    presets = presets or {}
+    return (
+        _local_replace_spec(presets=presets),
+    )
+
+
+def build_local_physical_actions(
+    specs: tuple[ActionSpec, ...],
+    presets: Mapping[str, ActionPreset],
+) -> tuple["LocalPhysicalAction", ...]:
+    actions: list[LocalPhysicalAction] = []
+    for spec in specs:
+        preset = presets.get(spec.action_id)
+        if preset is None:
+            continue
+        actions.append(
+            LocalPhysicalAction(
+                spec=spec,
+                action_preset=preset,
+                recipe=LocalReplaceRecipe(),
+            )
+        )
+    return tuple(actions)
+
+
+class LocalPhysicalAction:
+    def __init__(
+        self,
+        *,
+        spec: ActionSpec,
+        action_preset: ActionPreset,
+        recipe: LocalReplaceRecipe,
+    ) -> None:
+        if spec.action_id != action_preset.action_id:
+            raise ValueError("LocalPhysicalAction spec and action preset must match")
+        self._spec = spec
+        self._action_preset = action_preset
+        self._recipe = recipe
+
+    @property
+    def spec(self) -> ActionSpec:
+        return self._spec
+
+    @property
+    def tool_contract(self) -> ActionToolContract:
+        return self._spec.tool_contract
+
+    def prepare(
+        self,
+        *,
+        params: Mapping[str, Any] | None = None,
+        rationale: str | None = None,
+        source: str | None = None,
+    ) -> PreparedAction:
+        planner_params = dict(params or {})
+        _validate_params(self._spec, planner_params)
+        effective_params = {
+            **dict(self._action_preset.params),
+            **planner_params,
+        }
+        _validate_params(self._spec, effective_params)
+        return PreparedAction(
+            spec=self._spec,
+            action_id=self._spec.action_id,
+            params=effective_params,
+            attempt_key=_attempt_key(
+                action_id=self._spec.action_id,
+                params=effective_params,
+            ),
+            rationale=rationale,
+            metadata={
+                "source": source,
+                "planner_params": planner_params,
+                "preset_ref": self._action_preset.preset_ref,
+                "estimated_runtime_sec": self._action_preset.estimated_runtime_sec,
+            },
+        )
+
+    def execute(self, request: ActionExecutionRequest) -> ActionExecutionResult:
+        entry = replace(
+            self._action_preset,
+            params=dict(request.prepared.params),
+        )
+        recipe_result = self._recipe.execute(
+            RecipeExecutionRequest(
+                candidate_id=_candidate_id(request),
+                iteration=request.iteration_index,
+                catalog_entry=entry,
+                snapshot=request.measurement_before,
+                scratch_checkpoint_path=request.candidate_path,
+                contest_clock=request.context.contest_clock,
+                vivado_session=request.vivado_session,
+                rw_worker=request.rw_worker,
+                critical_paths=request.critical_paths,
+                open_checkpoint_before_execution=False,
+                policy_thresholds=request.policy_thresholds,
+                source_checkpoint_identity=request.source_checkpoint_identity,
+                artifact_dir=request.artifact_dir,
+            )
+        )
+        return _execution_result(
+            prepared=request.prepared,
+            spec=self._spec,
+            recipe_result=recipe_result,
+        )
+
+
+def _local_replace_spec(*, presets: Mapping[str, Any]) -> ActionSpec:
+    preset = presets.get(ActionId.LOCAL_REPLACE.value)
+    return ActionSpec(
+        action_id=ActionId.LOCAL_REPLACE.value,
+        name="Local Replace",
+        description="Locally unplace/re-place and reroute a RapidWright-planned CLB island scope.",
+        params_schema=_local_replace_params_schema(),
+        tool_contract=_LOCAL_PHYSICAL_CONTRACT,
+        equivalence_mode=EquivalenceMode.RECIPE_CERTIFICATE,
+        estimated_runtime_sec=_preset_runtime_sec(preset),
+        tags=("vivado", "rapidwright", "local_physical", "placement", "routing"),
+        preset_ref=ActionId.LOCAL_REPLACE.value,
+        executable=True,
+    )
+
+
+def _local_replace_params_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": [
+            "target",
+            "scope_profile",
+            "cell_scope",
+            "placement_directive",
+            "route_mode",
+        ],
+        "properties": {
+            "target": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["mode"],
+                "properties": {
+                    "mode": {"type": "string", "enum": ["most_critical_group", "groups"]},
+                    "group_ids": {
+                        "type": "array",
+                        "minItems": 1,
+                        "uniqueItems": True,
+                        "items": {
+                            "type": "string",
+                            "pattern": "^(pg_[0-9a-f]{10}([0-9a-f]{2})?|PG_AUTO_[0-9]+)$",
+                        },
+                    },
+                },
+                "allOf": [
+                    {
+                        "if": {"properties": {"mode": {"const": "groups"}}},
+                        "then": {"required": ["group_ids"]},
+                    },
+                    {
+                        "if": {"properties": {"mode": {"const": "most_critical_group"}}},
+                        "then": {"not": {"required": ["group_ids"]}},
+                    },
+                ],
+            },
+            "scope_profile": {
+                "type": "string",
+                "enum": list(LOCAL_REPLACE_SCOPE_PROFILES),
+            },
+            "cell_scope": {
+                "type": "string",
+                "enum": list(LOCAL_REPLACE_CELL_SCOPES),
+            },
+            "placement_directive": {
+                "type": "string",
+                "enum": list(LOCAL_PLACEMENT_DIRECTIVES),
+            },
+            "route_mode": {
+                "type": "string",
+                "enum": list(LOCAL_ROUTE_MODES),
+            },
+            "followup": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["directive", "run_if_local_fmax_delta_mhz_at_least"],
+                "properties": {
+                    "directive": {
+                        "type": "string",
+                        "enum": list(PHYSOPT_ACCEPTED_DIRECTIVE_NAMES),
+                    },
+                    "run_if_local_fmax_delta_mhz_at_least": {
+                        "type": "number",
+                        "minimum": -1000.0,
+                        "maximum": 1000.0,
+                    },
+                },
+            },
+            "evidence_used": {
+                "type": "array",
+                "maxItems": 24,
+                "items": {"type": "string", "minLength": 1},
+            },
+            "expected_risks": {
+                "type": "array",
+                "maxItems": 12,
+                "items": {"type": "string", "minLength": 1},
+            },
+            "post_run_checks": {
+                "type": "array",
+                "maxItems": 12,
+                "items": {"type": "string", "minLength": 1},
+            },
+        },
+    }
+
+
+def _validate_params(spec: ActionSpec, params: Mapping[str, Any]) -> None:
+    try:
+        Draft202012Validator(dict(spec.params_schema)).validate(dict(params))
+    except ValidationError as exc:
+        path = ".".join(str(part) for part in exc.absolute_path)
+        suffix = f" at {path}" if path else ""
+        raise ValueError(
+            f"Invalid params for {spec.action_id}{suffix}: {exc.message}"
+        ) from exc
+
+
+def _attempt_key(*, action_id: str, params: Mapping[str, Any]) -> str:
+    encoded = json.dumps(
+        {"action_id": action_id, "params": dict(params)},
+        sort_keys=True,
+        separators=(",", ":"),
+    ).encode("utf-8")
+    return f"{action_id}:sha256:{hashlib.sha256(encoded).hexdigest()[:16]}"
+
+
+def _candidate_id(request: ActionExecutionRequest) -> str:
+    candidate_id = request.prepared.metadata.get("candidate_id")
+    if candidate_id is not None:
+        return str(candidate_id)
+    return f"{request.iteration_index:04d}_{request.prepared.action_id.replace('.', '-')}"
+
+
+def _execution_result(
+    *,
+    prepared: PreparedAction,
+    spec: ActionSpec,
+    recipe_result: RecipeExecutionResult,
+) -> ActionExecutionResult:
+    evidence: dict[str, Any] = {
+        "recipe_name": recipe_result.provenance.recipe_name,
+        "recipe_version": recipe_result.provenance.recipe_version,
+        "mutation_status": recipe_result.provenance.mutation_status.value,
+        "equivalence_mode": recipe_result.equivalence_mode.value,
+        "failure_reason_code": recipe_result.failure_reason_code,
+    }
+    if recipe_result.fast_gate_evidence is not None:
+        evidence["fast_gate_evidence"] = recipe_result.fast_gate_evidence
+    scope_data = recipe_result.provenance.scope_data
+    if isinstance(scope_data, Mapping):
+        for key in (
+            "target_candidate_group_ids",
+            "scope_profile",
+            "cell_scope",
+            "placement_directive",
+            "route_mode",
+            "limits",
+            "scope",
+            "local_metrics",
+            "followup_metrics",
+            "followup",
+            "failure_detail",
+        ):
+            if key in scope_data:
+                evidence[key] = scope_data[key]
+    return ActionExecutionResult(
+        action_id=prepared.action_id,
+        attempt_key=prepared.attempt_key,
+        mutated=recipe_result.mutated,
+        candidate_path=recipe_result.scratch_checkpoint_path,
+        candidate_source=spec.tool_contract.candidate_source,
+        provenance=recipe_result.provenance,
+        evidence=evidence,
+        action_params=dict(recipe_result.action_params),
+        failure_reason=recipe_result.failure_reason_code,
+        raw_result=recipe_result,
+    )
+
+
+def _preset_runtime_sec(preset: Any) -> int | None:
+    value = getattr(preset, "estimated_runtime_sec", None)
+    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
+        return value
+    return None

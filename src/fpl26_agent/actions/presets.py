@@ -121,6 +121,7 @@ def _metadata_for(action: ActionId) -> dict[str, Any]:
     if action in {
         ActionId.PHYSOPT_DESIGN,
         ActionId.PHYSOPT_DIRECTIVE,
+        ActionId.LOCAL_REPLACE,
         ActionId.REROUTE_HOT_BRANCH,
         ActionId.REROUTE_SHARED_SUBPATH,
         ActionId.REPLICATE_CLUSTERED_SMALL,

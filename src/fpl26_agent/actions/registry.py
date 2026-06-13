@@ -8,6 +8,10 @@ from jsonschema import Draft202012Validator
 from jsonschema.exceptions import ValidationError
 
 from fpl26_agent.actions.base import Action, ActionSpec, ActionToolContract
+from fpl26_agent.actions.local_physical_recipes import (
+    build_local_physical_action_specs,
+    build_local_physical_actions,
+)
 from fpl26_agent.actions.physopt import (
     build_physopt_action_specs,
     build_physopt_actions,
@@ -95,8 +99,12 @@ def build_default_action_registry(
     presets = build_action_presets(action_presets_path)
     presets_by_id = {entry.action_id: entry for entry in presets}
     physopt_specs = build_physopt_action_specs(presets_by_id)
-    specs = list(physopt_specs)
-    actions = list(build_physopt_actions(physopt_specs, presets_by_id))
+    local_physical_specs = build_local_physical_action_specs(presets_by_id)
+    specs = [*physopt_specs, *local_physical_specs]
+    actions = [
+        *build_physopt_actions(physopt_specs, presets_by_id),
+        *build_local_physical_actions(local_physical_specs, presets_by_id),
+    ]
     first_class_ids = {spec.action_id for spec in specs}
     if include_metadata_only:
         specs.extend(

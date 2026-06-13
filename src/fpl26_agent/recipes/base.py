@@ -29,6 +29,7 @@ class RecipeScopeKind(str, Enum):
     NONE = "none"
     PHYSOPT_DESIGN = "physopt_design"
     SELECTIVE_REROUTE = "selective_reroute"
+    LOCAL_REPLACE = "local_replace"
 
 
 @dataclass(frozen=True)

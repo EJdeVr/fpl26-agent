@@ -15,6 +15,7 @@ SCHEMA_VERSION = 1
 class ActionId(str, Enum):
     PHYSOPT_DESIGN = "physopt.design"
     PHYSOPT_DIRECTIVE = "physopt.directive"
+    LOCAL_REPLACE = "local.replace"
     REROUTE_HOT_BRANCH = "reroute.hot_branch"
     REROUTE_SHARED_SUBPATH = "reroute.shared_subpath"
     REPLICATE_CLUSTERED_SMALL = "replicate.clustered.small"
