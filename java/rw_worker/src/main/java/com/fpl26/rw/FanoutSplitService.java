@@ -34,6 +34,14 @@ final class FanoutSplitService {
     }
 
     String applyFanoutSplit(String paramsJson) throws IOException {
+        return applyFanoutSplit(paramsJson, false);
+    }
+
+    String applyFfFanoutSplit(String paramsJson) throws IOException {
+        return applyFanoutSplit(paramsJson, true);
+    }
+
+    private String applyFanoutSplit(String paramsJson, boolean ffDriverOnly) throws IOException {
         Design design = dcpStore.requireCurrentDesign();
         Map<String, Object> params = parseObject(paramsJson, "fanout split params");
         Map<String, Object> featureSnapshot = objectField(params, "feature_snapshot");
@@ -44,7 +52,13 @@ final class FanoutSplitService {
         int maxNetsToSplit = intField(params, "max_nets_to_split", DEFAULT_MAX_NETS_TO_SPLIT);
         int maxSplitFactor = intField(params, "max_split_factor", DEFAULT_MAX_SPLIT_FACTOR);
         boolean onlyUseEmptySites = booleanField(params, "only_use_empty_sites", true);
-        if (minFanout < 1 || maxNetsToSplit < 1 || maxSplitFactor < 2 || slackWindowNs < 0.0) {
+        boolean allowControlNets = booleanField(params, "allow_control_nets", false);
+        if (
+            minFanout < 1
+                || maxNetsToSplit < 1
+                || maxSplitFactor < 2
+                || slackWindowNs < 0.0
+        ) {
             throw new IllegalArgumentException("fanout split parameters are invalid");
         }
 
@@ -76,17 +90,29 @@ final class FanoutSplitService {
                     continue;
                 }
                 Net net = design.getNet(netName);
-                if (!selectableNet(net, minFanout)) {
+                Cell driver = selectableDriver(net, minFanout, ffDriverOnly, allowControlNets);
+                if (driver == null) {
                     continue;
                 }
                 int fanout = Math.max(0, net.getFanOut());
-                int splitFactor = Math.max(2, Math.min(maxSplitFactor, fanout / 100));
-                selected.put(netName, new SelectedNet(netName, fanout, splitFactor));
+                int splitFactor = splitFactorFor(fanout, maxSplitFactor, ffDriverOnly);
+                selected.put(
+                    netName,
+                    new SelectedNet(
+                        netName,
+                        fanout,
+                        splitFactor,
+                        driver.getName(),
+                        driver.getType()
+                    )
+                );
             }
         }
         if (selected.isEmpty()) {
             throw new IllegalArgumentException(
-                "fanout split found no selected nets at min_fanout=" + minFanout
+                (ffDriverOnly ? "ff fanout split" : "fanout split")
+                    + " found no selected nets at min_fanout="
+                    + minFanout
             );
         }
 
@@ -127,13 +153,15 @@ final class FanoutSplitService {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("status", "ok");
         response.put("schema_version", 1);
-        response.put("recipe", "fanout_split_v1");
+        response.put("recipe", ffDriverOnly ? "ff_fanout_split_v1" : "fanout_split_v1");
+        response.put("driver_filter", ffDriverOnly ? "ff_only" : "lut_or_ff");
         response.put("target_group_id", groupId);
         response.put("min_fanout", minFanout);
         response.put("slack_window_ns", slackWindowNs);
         response.put("max_nets_to_split", maxNetsToSplit);
         response.put("max_split_factor", maxSplitFactor);
         response.put("only_use_empty_sites", onlyUseEmptySites);
+        response.put("allow_control_nets", allowControlNets);
         response.put("selected_nets", selectedJson(selected.values()));
         response.put("changed_objects", Map.of(
             "net_names", new ArrayList<>(repairNets),
@@ -157,37 +185,67 @@ final class FanoutSplitService {
         return json.substring(1, json.length() - 1);
     }
 
-    private static boolean selectableNet(Net net, int minFanout) {
+    private static Cell selectableDriver(
+        Net net,
+        int minFanout,
+        boolean ffDriverOnly,
+        boolean allowControlNets
+    ) {
         if (net == null || net.isStaticNet() || net.isClockNet()) {
-            return false;
+            return null;
         }
         String name = upper(net.getName());
         if (name.contains("CLK") || name.contains("CLOCK") || name.contains("RESET")
             || name.contains("RST") || name.contains("GND") || name.contains("VCC")
-            || name.contains("CONST") || name.contains("DEBUG") || name.contains("ILA")
-            || name.contains("CE") || name.contains("EN") || name.contains("WE")
-            || name.contains("VALID") || name.contains("READY")) {
-            return false;
+            || name.contains("CONST") || name.contains("DEBUG") || name.contains("ILA")) {
+            return null;
+        }
+        if (!allowControlNets && (
+            name.contains("CE") || name.contains("EN") || name.contains("WE")
+                || name.contains("VALID") || name.contains("READY")
+        )) {
+            return null;
         }
         if (net.getPIPs() == null || net.getPIPs().isEmpty()) {
-            return false;
+            return null;
         }
         if (net.getLogicalNet() == null && net.getLogicalHierNet() == null) {
-            return false;
+            return null;
         }
-        return Math.max(0, net.getFanOut()) >= minFanout && fanoutOptimizationPrecheck(net);
+        int fanout = Math.max(0, net.getFanOut());
+        if (fanout < minFanout || (ffDriverOnly && fanout < 3)) {
+            return null;
+        }
+        Cell driver = fanoutOptimizationDriver(net);
+        if (driver == null || driver.getBEL() == null) {
+            return null;
+        }
+        if (ffDriverOnly) {
+            return driver.getBEL().isFF() ? driver : null;
+        }
+        if (driver.getBEL().isFF()) {
+            return driver;
+        }
+        if (driver.getBEL().isLUT() && lutInputNetsHaveLogicalHierarchy(driver)) {
+            return driver;
+        }
+        return null;
     }
 
-    private static boolean fanoutOptimizationPrecheck(Net net) {
+    private static int splitFactorFor(int fanout, int maxSplitFactor, boolean ffDriverOnly) {
+        return Math.max(2, Math.min(maxSplitFactor, Math.max(2, fanout / 100)));
+    }
+
+    private static Cell fanoutOptimizationDriver(Net net) {
         EDIFHierNet hierNet = net.getLogicalHierNet();
         if (hierNet == null || hierNet.getNet() == null) {
-            return false;
+            return null;
         }
         List<EDIFHierPortInst> ports;
         try {
             ports = hierNet.getLeafHierPortInsts();
         } catch (RuntimeException exc) {
-            return false;
+            return null;
         }
         EDIFHierPortInst output = null;
         for (EDIFHierPortInst port : ports) {
@@ -197,21 +255,18 @@ final class FanoutSplitService {
             }
         }
         if (output == null) {
-            return false;
+            return null;
         }
         Cell driver;
         try {
             driver = output.getPhysicalCell(net.getDesign());
         } catch (RuntimeException exc) {
-            return false;
+            return null;
         }
         if (driver == null || driver.getBEL() == null || driver.getSiteInst() == null || driver.getEDIFCellInst() == null) {
-            return false;
+            return null;
         }
-        if (driver.getBEL().isLUT()) {
-            return lutInputNetsHaveLogicalHierarchy(driver);
-        }
-        return driver.getBEL().isFF();
+        return driver;
     }
 
     private static boolean lutInputNetsHaveLogicalHierarchy(Cell driver) {
@@ -249,7 +304,9 @@ final class FanoutSplitService {
             values.add(Map.of(
                 "net", item.name,
                 "original_fanout", item.originalFanout,
-                "split_factor", item.splitFactor
+                "split_factor", item.splitFactor,
+                "driver_cell", item.driverCell,
+                "driver_type", item.driverType
             ));
         }
         return values;
@@ -413,11 +470,21 @@ final class FanoutSplitService {
         private final String name;
         private final int originalFanout;
         private final int splitFactor;
+        private final String driverCell;
+        private final String driverType;
 
-        private SelectedNet(String name, int originalFanout, int splitFactor) {
+        private SelectedNet(
+            String name,
+            int originalFanout,
+            int splitFactor,
+            String driverCell,
+            String driverType
+        ) {
             this.name = name;
             this.originalFanout = originalFanout;
             this.splitFactor = splitFactor;
+            this.driverCell = driverCell;
+            this.driverType = driverType;
         }
     }
 }

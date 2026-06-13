@@ -650,6 +650,67 @@ class RwWorkerClient:
             raise RwWorkerClientError("simple detour move missing candidate_dcp_path")
         return response
 
+    def simple_detour_move_v2_apply(
+        self,
+        *,
+        feature_snapshot: Mapping[str, Any],
+        candidate_dcp_path: str | Path,
+        target_group_id: str,
+        max_paths_considered: int,
+        max_cells_to_move: int,
+        max_impacted_nets_per_cell: int,
+        max_total_impacted_nets: int,
+        max_net_loads: int,
+        slack_window_ns: float,
+        min_detour_ratio: float,
+        v2_radius_tiles: int,
+        v2_critical_weight: float,
+        v2_incident_weight: float,
+        v2_stretch_weight: float,
+        v2_move_weight: float,
+        v2_max_single_net_growth_tiles: float,
+        v2_max_total_incident_growth_ratio: float,
+        v2_allowed_growth_tiles: float,
+    ) -> RwWorkerResponse:
+        response = self._request(
+            "simple_detour_move_v2_apply",
+            params={
+                "feature_snapshot": feature_snapshot,
+                "candidate_dcp_path": normalize_worker_path(candidate_dcp_path),
+                "target_group_id": str(target_group_id),
+                "max_paths_considered": int(max_paths_considered),
+                "max_cells_to_move": int(max_cells_to_move),
+                "max_impacted_nets_per_cell": int(max_impacted_nets_per_cell),
+                "max_total_impacted_nets": int(max_total_impacted_nets),
+                "max_net_loads": int(max_net_loads),
+                "slack_window_ns": float(slack_window_ns),
+                "min_detour_ratio": float(min_detour_ratio),
+                "v2_radius_tiles": int(v2_radius_tiles),
+                "v2_critical_weight": float(v2_critical_weight),
+                "v2_incident_weight": float(v2_incident_weight),
+                "v2_stretch_weight": float(v2_stretch_weight),
+                "v2_move_weight": float(v2_move_weight),
+                "v2_max_single_net_growth_tiles": float(v2_max_single_net_growth_tiles),
+                "v2_max_total_incident_growth_ratio": float(
+                    v2_max_total_incident_growth_ratio
+                ),
+                "v2_allowed_growth_tiles": float(v2_allowed_growth_tiles),
+            },
+            timeout_sec=self.checkpoint_timeout_sec,
+        )
+        result = response.result
+        if result.get("status") != "ok":
+            raise RwWorkerClientError("simple detour move v2 did not return ok")
+        for field in ("moved_cells", "impacted_nets", "ripup_nets"):
+            value = result.get(field)
+            if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+                raise RwWorkerClientError(f"simple detour move v2 missing array field {field}")
+        if not result["moved_cells"] or not result["ripup_nets"]:
+            raise RwWorkerClientError("simple detour move v2 returned an empty mutation")
+        if not isinstance(result.get("candidate_dcp_path"), str) or not result["candidate_dcp_path"]:
+            raise RwWorkerClientError("simple detour move v2 missing candidate_dcp_path")
+        return response
+
     def fanout_split_apply(
         self,
         *,
@@ -661,6 +722,7 @@ class RwWorkerClient:
         max_nets_to_split: int,
         max_split_factor: int,
         only_use_empty_sites: bool,
+        allow_control_nets: bool = False,
     ) -> RwWorkerResponse:
         response = self._request(
             "fanout_split_apply",
@@ -673,6 +735,7 @@ class RwWorkerClient:
                 "max_nets_to_split": int(max_nets_to_split),
                 "max_split_factor": int(max_split_factor),
                 "only_use_empty_sites": bool(only_use_empty_sites),
+                "allow_control_nets": bool(allow_control_nets),
             },
             timeout_sec=self.checkpoint_timeout_sec,
         )
@@ -689,6 +752,49 @@ class RwWorkerClient:
             raise RwWorkerClientError("fanout split missing changed_objects")
         if not isinstance(result.get("candidate_dcp_path"), str) or not result["candidate_dcp_path"]:
             raise RwWorkerClientError("fanout split missing candidate_dcp_path")
+        return response
+
+    def ff_fanout_split_apply(
+        self,
+        *,
+        feature_snapshot: Mapping[str, Any],
+        candidate_dcp_path: str | Path,
+        target_group_id: str,
+        min_fanout: int,
+        slack_window_ns: float,
+        max_nets_to_split: int,
+        max_split_factor: int,
+        only_use_empty_sites: bool,
+        allow_control_nets: bool = False,
+    ) -> RwWorkerResponse:
+        response = self._request(
+            "ff_fanout_split_apply",
+            params={
+                "feature_snapshot": feature_snapshot,
+                "candidate_dcp_path": normalize_worker_path(candidate_dcp_path),
+                "target_group_id": str(target_group_id),
+                "min_fanout": int(min_fanout),
+                "slack_window_ns": float(slack_window_ns),
+                "max_nets_to_split": int(max_nets_to_split),
+                "max_split_factor": int(max_split_factor),
+                "only_use_empty_sites": bool(only_use_empty_sites),
+                "allow_control_nets": bool(allow_control_nets),
+            },
+            timeout_sec=self.checkpoint_timeout_sec,
+        )
+        result = response.result
+        if result.get("status") != "ok":
+            raise RwWorkerClientError("ff fanout split did not return ok")
+        selected = result.get("selected_nets")
+        if not isinstance(selected, Sequence) or isinstance(selected, (str, bytes, bytearray)):
+            raise RwWorkerClientError("ff fanout split missing selected_nets array")
+        if not selected:
+            raise RwWorkerClientError("ff fanout split returned no selected nets")
+        changed = result.get("changed_objects")
+        if not isinstance(changed, Mapping):
+            raise RwWorkerClientError("ff fanout split missing changed_objects")
+        if not isinstance(result.get("candidate_dcp_path"), str) or not result["candidate_dcp_path"]:
+            raise RwWorkerClientError("ff fanout split missing candidate_dcp_path")
         return response
 
     def extract_path_group_seed_branches(

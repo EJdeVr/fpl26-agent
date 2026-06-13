@@ -3,7 +3,6 @@ package com.fpl26.rw;
 import com.fpl26.rw.edit.EditJson;
 import com.xilinx.rapidwright.design.Cell;
 import com.xilinx.rapidwright.design.Design;
-import com.xilinx.rapidwright.design.DesignTools;
 import com.xilinx.rapidwright.design.Net;
 import com.xilinx.rapidwright.design.SiteInst;
 import com.xilinx.rapidwright.design.SitePinInst;
@@ -35,6 +34,13 @@ final class SimpleDetourMoveService {
     private static final int DEFAULT_MAX_NET_LOADS = 128;
     private static final double DEFAULT_SLACK_WINDOW_NS = 0.25;
     private static final double DEFAULT_MIN_DETOUR_RATIO = 2.0;
+    private static final int DEFAULT_V2_RADIUS_TILES = 10;
+    private static final double DEFAULT_V2_CRITICAL_WEIGHT = 4.0;
+    private static final double DEFAULT_V2_INCIDENT_WEIGHT = 1.0;
+    private static final double DEFAULT_V2_STRETCH_WEIGHT = 3.0;
+    private static final double DEFAULT_V2_MOVE_WEIGHT = 4.5;
+    private static final double DEFAULT_V2_MAX_SINGLE_NET_GROWTH_TILES = 8.0;
+    private static final double DEFAULT_V2_MAX_TOTAL_INCIDENT_GROWTH_RATIO = 0.75;
 
     private final DcpStore dcpStore;
 
@@ -43,6 +49,14 @@ final class SimpleDetourMoveService {
     }
 
     String applySimpleDetourMove(String paramsJson) throws IOException {
+        return applyDetourMove(paramsJson, false);
+    }
+
+    String applySimpleDetourMoveV2(String paramsJson) throws IOException {
+        return applyDetourMove(paramsJson, true);
+    }
+
+    private String applyDetourMove(String paramsJson, boolean useV2Targeting) throws IOException {
         Design design = dcpStore.requireCurrentDesign();
         Map<String, Object> params = parseObject(paramsJson, "detour move params");
         Map<String, Object> featureSnapshot = objectField(params, "feature_snapshot");
@@ -63,6 +77,7 @@ final class SimpleDetourMoveService {
         int maxNetLoads = intField(params, "max_net_loads", DEFAULT_MAX_NET_LOADS);
         double slackWindowNs = doubleField(params, "slack_window_ns", DEFAULT_SLACK_WINDOW_NS);
         double minDetourRatio = doubleField(params, "min_detour_ratio", DEFAULT_MIN_DETOUR_RATIO);
+        V2Params v2Params = V2Params.from(params);
         if (maxPaths < 1 || maxCells < 1 || maxImpactedPerCell < 1 || maxTotalImpacted < 1) {
             throw new IllegalArgumentException("detour move caps must be positive");
         }
@@ -123,7 +138,9 @@ final class SimpleDetourMoveService {
                         cellName,
                         branch,
                         maxImpactedPerCell,
-                        maxNetLoads
+                        maxNetLoads,
+                        useV2Targeting,
+                        v2Params
                     );
                     if (plan == null) {
                         continue;
@@ -164,7 +181,17 @@ final class SimpleDetourMoveService {
             }
             plan.cell.unplace();
             if (sourceSiteInst != null) {
-                sourceSiteInst.routeSite();
+                try {
+                    sourceSiteInst.routeSite();
+                } catch (RuntimeException exc) {
+                    throw new IllegalArgumentException(
+                        "simple detour move rejected target "
+                            + plan.targetSite.getName()
+                            + ": source site could not be restored after unplace: "
+                            + exc.getMessage(),
+                        exc
+                    );
+                }
             }
             if (!design.placeCell(plan.cell, plan.targetSite, plan.targetBel)) {
                 throw new IllegalStateException(
@@ -178,7 +205,17 @@ final class SimpleDetourMoveService {
             }
             SiteInst siteInst = plan.cell.getSiteInst();
             if (siteInst != null) {
-                siteInst.routeSite();
+                try {
+                    siteInst.routeSite();
+                } catch (RuntimeException exc) {
+                    throw new IllegalArgumentException(
+                        "simple detour move rejected target "
+                            + plan.targetSite.getName()
+                            + ": target site local routing failed: "
+                            + exc.getMessage(),
+                        exc
+                    );
+                }
             }
         }
 
@@ -190,11 +227,14 @@ final class SimpleDetourMoveService {
         Map<String, Object> response = new LinkedHashMap<>();
         response.put("status", "ok");
         response.put("schema_version", 1);
-        response.put("recipe", "simple_detour_move_v1");
+        response.put("recipe", useV2Targeting ? "simple_detour_move_v2" : "simple_detour_move_v1");
         response.put("target_group_id", groupId);
         response.put("min_detour_ratio", minDetourRatio);
         response.put("slack_window_ns", slackWindowNs);
         response.put("max_paths_considered", maxPaths);
+        if (useV2Targeting) {
+            response.put("v2_params", v2Params.toJsonMap());
+        }
         response.put("moved_cells", moved);
         response.put("impacted_nets", new ArrayList<>(impactedNetNames));
         response.put("ripup_nets", new ArrayList<>(impactedNetNames));
@@ -205,7 +245,8 @@ final class SimpleDetourMoveService {
         ));
         response.put("candidate_checkpoint", parseObject("{" + candidate.toJsonFields() + "}", "candidate"));
         response.put("candidate_dcp_path", candidate.path());
-        return EditJson.jsonValue(response, false).substring(1, EditJson.jsonValue(response, false).length() - 1);
+        String json = EditJson.jsonValue(response, false);
+        return json.substring(1, json.length() - 1);
     }
 
     private static Collection<Net> allImpactedNets(Collection<MovePlan> plans) {
@@ -223,7 +264,9 @@ final class SimpleDetourMoveService {
         String cellName,
         Map<String, Object> branch,
         int maxImpactedPerCell,
-        int maxNetLoads
+        int maxNetLoads,
+        boolean useV2Targeting,
+        V2Params v2Params
     ) {
         Cell cell = design.getCell(cellName);
         if (!movableCell(cell)) {
@@ -248,6 +291,17 @@ final class SimpleDetourMoveService {
         BEL sourceBel = cell.getBEL();
         if (sourceSite == null || sourceBel == null) {
             return null;
+        }
+        if (useV2Targeting) {
+            return buildMovePlanV2(
+                design,
+                cell,
+                sourceSite,
+                sourceBel,
+                impacted,
+                branch,
+                v2Params
+            );
         }
         Site centroid = ECOPlacementHelper.getCentroidOfPoints(
             design.getDevice(),
@@ -282,6 +336,156 @@ final class SimpleDetourMoveService {
             return null;
         }
         return new MovePlan(cell, sourceSite, sourceBel, targetSite, targetBel, impacted, branch);
+    }
+
+    private static MovePlan buildMovePlanV2(
+        Design design,
+        Cell cell,
+        Site sourceSite,
+        BEL sourceBel,
+        List<Net> impacted,
+        Map<String, Object> branch,
+        V2Params params
+    ) {
+        Site counterpartSite = criticalCounterpartSite(design, cell.getName(), branch);
+        if (counterpartSite == null || counterpartSite.getTile() == null || sourceSite.getTile() == null) {
+            return null;
+        }
+        List<IncidentProfile> incidentProfiles = incidentProfiles(impacted, sourceSite);
+        double oldCriticalDistance = tileDistance(sourceSite, counterpartSite);
+        double oldIncidentTotal = 0.0;
+        for (IncidentProfile profile : incidentProfiles) {
+            oldIncidentTotal += profile.oldDistance;
+        }
+
+        MovePlan best = null;
+        double bestScore = Double.NEGATIVE_INFINITY;
+        for (Site candidate : ECOPlacementHelper.spiralOutFrom(sourceSite)) {
+            if (candidate == null || candidate.equals(sourceSite) || candidate.getTile() == null) {
+                continue;
+            }
+            double moveDistance = tileDistance(sourceSite, candidate);
+            if (moveDistance > params.radiusTiles) {
+                continue;
+            }
+            SiteTypeEnum type = candidate.getSiteTypeEnum();
+            if (type != SiteTypeEnum.SLICEL && type != SiteTypeEnum.SLICEM) {
+                continue;
+            }
+            if (design.getSiteInstFromSite(candidate) != null) {
+                continue;
+            }
+            BEL candidateBel = candidate.getBEL(sourceBel.getName());
+            if (candidateBel == null) {
+                continue;
+            }
+            double newCriticalDistance = tileDistance(candidate, counterpartSite);
+            double criticalGain = oldCriticalDistance - newCriticalDistance;
+            if (criticalGain <= 0.0) {
+                continue;
+            }
+            double newIncidentTotal = 0.0;
+            double stretchPenalty = 0.0;
+            boolean rejected = false;
+            for (IncidentProfile profile : incidentProfiles) {
+                double newDistance = profile.distanceTo(candidate);
+                newIncidentTotal += newDistance;
+                double growth = newDistance - profile.oldDistance;
+                if (growth > params.maxSingleNetGrowthTiles) {
+                    rejected = true;
+                    break;
+                }
+                double excess = Math.max(0.0, growth - params.allowedGrowthTiles);
+                stretchPenalty += excess * excess;
+            }
+            if (rejected) {
+                continue;
+            }
+            double incidentGrowth = newIncidentTotal - oldIncidentTotal;
+            if (incidentGrowth > criticalGain * params.maxTotalIncidentGrowthRatio) {
+                continue;
+            }
+            double score =
+                params.criticalWeight * criticalGain
+                    - params.incidentWeight * Math.max(0.0, incidentGrowth)
+                    - params.stretchWeight * stretchPenalty
+                    - params.moveWeight * moveDistance;
+            if (best == null || score > bestScore) {
+                bestScore = score;
+                best = new MovePlan(
+                    cell,
+                    sourceSite,
+                    sourceBel,
+                    candidate,
+                    candidateBel,
+                    impacted,
+                    branch,
+                    score,
+                    criticalGain,
+                    incidentGrowth,
+                    moveDistance,
+                    stretchPenalty,
+                    oldCriticalDistance,
+                    newCriticalDistance
+                );
+            }
+        }
+        return best;
+    }
+
+    private static Site criticalCounterpartSite(Design design, String movedCellName, Map<String, Object> branch) {
+        String sourceCell = cellNameFromPin(optionalString(branch, "source_pin"));
+        String sinkCell = cellNameFromPin(optionalString(branch, "sink_pin"));
+        String counterpartCell = movedCellName.equals(sourceCell) ? sinkCell : sourceCell;
+        if (counterpartCell == null || counterpartCell.isEmpty() || counterpartCell.equals(movedCellName)) {
+            return null;
+        }
+        Cell cell = design.getCell(counterpartCell);
+        return cell == null ? null : cell.getSite();
+    }
+
+    private static List<IncidentProfile> incidentProfiles(List<Net> nets, Site movedSite) {
+        List<IncidentProfile> profiles = new ArrayList<>();
+        for (Net net : nets) {
+            List<SitePinInst> pins = safePins(net);
+            double x = 0.0;
+            double y = 0.0;
+            int count = 0;
+            for (SitePinInst pin : pins) {
+                if (pin == null || pin.getTile() == null || pin.getSiteInst() == null) {
+                    continue;
+                }
+                Site site = pin.getSiteInst().getSite();
+                if (site != null && site.equals(movedSite)) {
+                    continue;
+                }
+                x += pin.getTile().getColumn();
+                y += pin.getTile().getRow();
+                count++;
+            }
+            if (count == 0) {
+                continue;
+            }
+            double cx = x / count;
+            double cy = y / count;
+            profiles.add(new IncidentProfile(net.getName(), cx, cy, pointDistance(movedSite, cx, cy)));
+        }
+        return profiles;
+    }
+
+    private static double tileDistance(Site a, Site b) {
+        if (a == null || b == null || a.getTile() == null || b.getTile() == null) {
+            return Double.POSITIVE_INFINITY;
+        }
+        return Math.abs(a.getTile().getColumn() - b.getTile().getColumn())
+            + Math.abs(a.getTile().getRow() - b.getTile().getRow());
+    }
+
+    private static double pointDistance(Site site, double x, double y) {
+        if (site == null || site.getTile() == null) {
+            return Double.POSITIVE_INFINITY;
+        }
+        return Math.abs(site.getTile().getColumn() - x) + Math.abs(site.getTile().getRow() - y);
     }
 
     private static boolean movableCell(Cell cell) {
@@ -559,6 +763,13 @@ final class SimpleDetourMoveService {
         private final BEL targetBel;
         private final List<Net> impactedNets;
         private final Map<String, Object> branch;
+        private final double score;
+        private final double criticalGain;
+        private final double incidentGrowth;
+        private final double moveDistance;
+        private final double stretchPenalty;
+        private final double oldCriticalDistance;
+        private final double newCriticalDistance;
 
         private MovePlan(
             Cell cell,
@@ -569,6 +780,40 @@ final class SimpleDetourMoveService {
             List<Net> impactedNets,
             Map<String, Object> branch
         ) {
+            this(
+                cell,
+                sourceSite,
+                sourceBel,
+                targetSite,
+                targetBel,
+                impactedNets,
+                branch,
+                Double.NaN,
+                Double.NaN,
+                Double.NaN,
+                Double.NaN,
+                Double.NaN,
+                Double.NaN,
+                Double.NaN
+            );
+        }
+
+        private MovePlan(
+            Cell cell,
+            Site sourceSite,
+            BEL sourceBel,
+            Site targetSite,
+            BEL targetBel,
+            List<Net> impactedNets,
+            Map<String, Object> branch,
+            double score,
+            double criticalGain,
+            double incidentGrowth,
+            double moveDistance,
+            double stretchPenalty,
+            double oldCriticalDistance,
+            double newCriticalDistance
+        ) {
             this.cell = cell;
             this.sourceSite = sourceSite;
             this.sourceBel = sourceBel;
@@ -576,6 +821,13 @@ final class SimpleDetourMoveService {
             this.targetBel = targetBel;
             this.impactedNets = impactedNets;
             this.branch = branch;
+            this.score = score;
+            this.criticalGain = criticalGain;
+            this.incidentGrowth = incidentGrowth;
+            this.moveDistance = moveDistance;
+            this.stretchPenalty = stretchPenalty;
+            this.oldCriticalDistance = oldCriticalDistance;
+            this.newCriticalDistance = newCriticalDistance;
         }
 
         private Map<String, Object> toJsonMap() {
@@ -590,11 +842,104 @@ final class SimpleDetourMoveService {
             values.put("detour_ratio", numberField(branch, "detour_ratio"));
             values.put("source_pin", optionalString(branch, "source_pin"));
             values.put("sink_pin", optionalString(branch, "sink_pin"));
+            if (!Double.isNaN(score)) {
+                values.put("v2_score", score);
+                values.put("v2_critical_gain_tiles", criticalGain);
+                values.put("v2_incident_growth_tiles", incidentGrowth);
+                values.put("v2_move_distance_tiles", moveDistance);
+                values.put("v2_stretch_penalty", stretchPenalty);
+                values.put("v2_old_critical_distance_tiles", oldCriticalDistance);
+                values.put("v2_new_critical_distance_tiles", newCriticalDistance);
+            }
             List<String> nets = new ArrayList<>();
             for (Net net : impactedNets) {
                 nets.add(net.getName());
             }
             values.put("impacted_nets", nets);
+            return values;
+        }
+    }
+
+    private static final class IncidentProfile {
+        private final String netName;
+        private final double centroidX;
+        private final double centroidY;
+        private final double oldDistance;
+
+        private IncidentProfile(String netName, double centroidX, double centroidY, double oldDistance) {
+            this.netName = netName;
+            this.centroidX = centroidX;
+            this.centroidY = centroidY;
+            this.oldDistance = oldDistance;
+        }
+
+        private double distanceTo(Site site) {
+            return pointDistance(site, centroidX, centroidY);
+        }
+    }
+
+    private static final class V2Params {
+        private final int radiusTiles;
+        private final double criticalWeight;
+        private final double incidentWeight;
+        private final double stretchWeight;
+        private final double moveWeight;
+        private final double maxSingleNetGrowthTiles;
+        private final double maxTotalIncidentGrowthRatio;
+        private final double allowedGrowthTiles;
+
+        private V2Params(
+            int radiusTiles,
+            double criticalWeight,
+            double incidentWeight,
+            double stretchWeight,
+            double moveWeight,
+            double maxSingleNetGrowthTiles,
+            double maxTotalIncidentGrowthRatio,
+            double allowedGrowthTiles
+        ) {
+            this.radiusTiles = radiusTiles;
+            this.criticalWeight = criticalWeight;
+            this.incidentWeight = incidentWeight;
+            this.stretchWeight = stretchWeight;
+            this.moveWeight = moveWeight;
+            this.maxSingleNetGrowthTiles = maxSingleNetGrowthTiles;
+            this.maxTotalIncidentGrowthRatio = maxTotalIncidentGrowthRatio;
+            this.allowedGrowthTiles = allowedGrowthTiles;
+        }
+
+        private static V2Params from(Map<String, Object> params) {
+            double maxSingle = doubleField(
+                params,
+                "v2_max_single_net_growth_tiles",
+                DEFAULT_V2_MAX_SINGLE_NET_GROWTH_TILES
+            );
+            return new V2Params(
+                intField(params, "v2_radius_tiles", DEFAULT_V2_RADIUS_TILES),
+                doubleField(params, "v2_critical_weight", DEFAULT_V2_CRITICAL_WEIGHT),
+                doubleField(params, "v2_incident_weight", DEFAULT_V2_INCIDENT_WEIGHT),
+                doubleField(params, "v2_stretch_weight", DEFAULT_V2_STRETCH_WEIGHT),
+                doubleField(params, "v2_move_weight", DEFAULT_V2_MOVE_WEIGHT),
+                maxSingle,
+                doubleField(
+                    params,
+                    "v2_max_total_incident_growth_ratio",
+                    DEFAULT_V2_MAX_TOTAL_INCIDENT_GROWTH_RATIO
+                ),
+                doubleField(params, "v2_allowed_growth_tiles", maxSingle)
+            );
+        }
+
+        private Map<String, Object> toJsonMap() {
+            Map<String, Object> values = new LinkedHashMap<>();
+            values.put("radius_tiles", radiusTiles);
+            values.put("critical_weight", criticalWeight);
+            values.put("incident_weight", incidentWeight);
+            values.put("stretch_weight", stretchWeight);
+            values.put("move_weight", moveWeight);
+            values.put("max_single_net_growth_tiles", maxSingleNetGrowthTiles);
+            values.put("max_total_incident_growth_ratio", maxTotalIncidentGrowthRatio);
+            values.put("allowed_growth_tiles", allowedGrowthTiles);
             return values;
         }
     }

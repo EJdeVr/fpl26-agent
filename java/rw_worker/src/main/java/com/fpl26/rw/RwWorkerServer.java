@@ -169,11 +169,25 @@ public final class RwWorkerServer {
                         simpleDetourMoveService.applySimpleDetourMove(request.paramsJson)
                     );
                     return false;
+                case "simple_detour_move_v2_apply":
+                    writeOk(
+                        writer,
+                        request.id,
+                        simpleDetourMoveService.applySimpleDetourMoveV2(request.paramsJson)
+                    );
+                    return false;
                 case "fanout_split_apply":
                     writeOk(
                         writer,
                         request.id,
                         fanoutSplitService.applyFanoutSplit(request.paramsJson)
+                    );
+                    return false;
+                case "ff_fanout_split_apply":
+                    writeOk(
+                        writer,
+                        request.id,
+                        fanoutSplitService.applyFfFanoutSplit(request.paramsJson)
                     );
                     return false;
                 case "selective_reroute_localize_unroute":
