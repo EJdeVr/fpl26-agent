@@ -1,9 +1,9 @@
-Choose the directive with the best evidence-supported chance to improve contest-clock Fmax in the current placed-and-routed design.
+Choose the directive or registered recipe action with the best evidence-supported chance to improve contest-clock Fmax in the current placed-and-routed design.
 
 Decision process:
 - Start from the current absolute worst path and most critical group.
 - Identify the strongest current symptom: routed detour, high net delay, source/load replication pressure, poor placement geometry, LUT/fabric logic structure, retiming opportunity, adverse setup skew, or hold risk.
-- Choose the directive search style that best matches the current evidence.
+- Choose the directive search style or registered recipe action that best matches the current evidence.
 - Favor a matching directive not yet tried in the current promoted design state when several choices look plausible.
 - A previously tried directive can become plausible again after any later promotion, because the accepted routed design state has changed; visible feature changes strengthen the case but are not required.
 - When the best-matched directives have already produced consecutive non-promotions in the current promoted design state, one less directly matched directive can be reasonable before stopping if it offers a different search style and has not been tried since the last promotion.
@@ -35,3 +35,10 @@ AlternateFlowWithRetiming: alternate broad flow with aggressive replication, DSP
 AlternateReplication: alternate critical-cell replication strategy; consider for source/load replication pressure after direct route, placement, or pin cleanup has not moved the limiter
 AggressiveFanoutOpt: aggressive source/load optimization; consider when fanout, load clustering, repeated critical sources/nets, or compact critical-cell recurrence is a plausible limiter
 RuntimeOptimized: Vivado RuntimeOptimized directive; use as its documented strategy
+
+Registered recipe actions:
+local.replace: local CLB-site unplace/re-place/reroute around selected path groups; use for compact placement or routing limiters, with cell_scope comb_only or comb_plus_local_ffs
+hardblock.neighbour_repair: local soft-logic neighbour repair around fixed URAM/BRAM/DSP interfaces; use when the critical group is hardblock-adjacent
+load.split: RapidWright source/load split followed by Vivado route repair; request load_split opportunities first, then choose a candidate and split_factor
+hardblock.lut_ff_clone: clone/split soft LUT/FF hardblock-interface logic while keeping hard blocks fixed; request hardblock_lut_ff_clone opportunities first
+detour.move_menu: local RapidWright move of selected detour candidates followed by Vivado route repair; request detour_move opportunities first, then choose one or more move_id/profile pairs

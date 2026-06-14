@@ -58,3 +58,10 @@ AlternateFlowWithRetiming: alternate broad flow with aggressive replication, DSP
 AlternateReplication: alternate critical-cell replication strategy; consider for source/load replication pressure after direct route, placement, or pin cleanup has not moved the limiter
 AggressiveFanoutOpt: aggressive source/load optimization; consider when fanout, load clustering, repeated critical sources/nets, or compact critical-cell recurrence is a plausible limiter
 RuntimeOptimized: Vivado RuntimeOptimized directive; use as its documented strategy
+
+Registered recipe actions:
+local.replace: local CLB-site unplace/re-place/reroute around selected path groups; use for compact placement or routing limiters, with cell_scope comb_only or comb_plus_local_ffs
+hardblock.neighbour_repair: local soft-logic neighbour repair around fixed URAM/BRAM/DSP interfaces; use when the critical group is hardblock-adjacent
+load.split: RapidWright source/load split followed by Vivado route repair; request load_split opportunities first, then choose a candidate and split_factor
+hardblock.lut_ff_clone: clone/split soft LUT/FF hardblock-interface logic while keeping hard blocks fixed; request hardblock_lut_ff_clone opportunities first
+detour.move_menu: local RapidWright move of selected detour candidates followed by Vivado route repair; request detour_move opportunities first, then choose one or more move_id/profile pairs
