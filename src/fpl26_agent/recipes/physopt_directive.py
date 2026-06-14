@@ -29,6 +29,10 @@ from fpl26_agent.recipes.physopt_timing_constraint import (
     normalize_temporary_setup_wns_target,
     resolve_effective_temporary_setup_wns_target,
 )
+from fpl26_agent.recipes.physopt_report import (
+    PHYSOPT_REPORT_SUMMARY_KEY,
+    summarize_physopt_report,
+)
 
 
 PHYSOPT_DIRECTIVE_RECIPE_NAME = "physopt_directive"
@@ -103,8 +107,9 @@ class PhysoptDirectiveNormalizedParams:
         source_checkpoint_identity: Mapping[str, Any] | None,
         physopt_run: CandidateGroupPhysOptRun | None = None,
         effective_temporary_target: EffectiveTemporarySetupWnsTarget | None = None,
+        physopt_report_summary: Mapping[str, Any] | None = None,
     ) -> dict[str, Any]:
-        return {
+        result = {
             "preset_ref": preset_ref,
             "physopt_directive_name": self.directive,
             "path_group_source": "none",
@@ -140,6 +145,9 @@ class PhysoptDirectiveNormalizedParams:
             "expected_risks": list(self.expected_risks),
             "post_run_checks": list(self.post_run_checks),
         }
+        if physopt_report_summary is not None:
+            result[PHYSOPT_REPORT_SUMMARY_KEY] = _json_ready(physopt_report_summary)
+        return result
 
 
 class PhysoptDirectiveRecipe:
@@ -166,6 +174,7 @@ class PhysoptDirectiveRecipe:
         effective_temporary_target: EffectiveTemporarySetupWnsTarget | None = None
         action_params = normalized.to_action_params()
         physopt_run: CandidateGroupPhysOptRun | None = None
+        physopt_report_summary: Mapping[str, Any] | None = None
         try:
             if request.open_checkpoint_before_execution:
                 request.vivado_session.open_checkpoint(request.scratch_checkpoint_path)
@@ -209,6 +218,9 @@ class PhysoptDirectiveRecipe:
                     report_dir=_report_dir(request),
                     timeout_sec=normalized.timeout_sec,
                 )
+            physopt_report_summary = summarize_physopt_report(
+                _report_phys_opt_path(physopt_run)
+            )
             request.vivado_session.save_checkpoint(request.scratch_checkpoint_path)
         except Exception as exc:
             return _failed_result(
@@ -218,6 +230,7 @@ class PhysoptDirectiveRecipe:
                 normalized=normalized,
                 physopt_run=physopt_run,
                 effective_temporary_target=effective_temporary_target,
+                physopt_report_summary=physopt_report_summary,
                 failure_detail=f"{exc.__class__.__name__}: {exc}",
             )
 
@@ -228,6 +241,7 @@ class PhysoptDirectiveRecipe:
             normalized=normalized,
             physopt_run=physopt_run,
             effective_temporary_target=effective_temporary_target,
+            physopt_report_summary=physopt_report_summary,
         )
         return RecipeExecutionResult.mutated_scratch(
             scratch_checkpoint_path=request.scratch_checkpoint_path,
@@ -323,6 +337,7 @@ def _failed_result(
     normalized: PhysoptDirectiveNormalizedParams | None = None,
     physopt_run: CandidateGroupPhysOptRun | None = None,
     effective_temporary_target: EffectiveTemporarySetupWnsTarget | None = None,
+    physopt_report_summary: Mapping[str, Any] | None = None,
     failure_detail: str | None = None,
 ) -> RecipeExecutionResult:
     provenance = _provenance(
@@ -333,6 +348,7 @@ def _failed_result(
         normalized=normalized,
         physopt_run=physopt_run,
         effective_temporary_target=effective_temporary_target,
+        physopt_report_summary=physopt_report_summary,
         failure_detail=failure_detail,
     )
     return RecipeExecutionResult.failed(
@@ -351,6 +367,7 @@ def _provenance(
     normalized: PhysoptDirectiveNormalizedParams | None = None,
     physopt_run: CandidateGroupPhysOptRun | None = None,
     effective_temporary_target: EffectiveTemporarySetupWnsTarget | None = None,
+    physopt_report_summary: Mapping[str, Any] | None = None,
     failure_reason_code: str | None = None,
     failure_detail: str | None = None,
 ) -> RecipeProvenance:
@@ -384,6 +401,10 @@ def _provenance(
             "post_run_checks": [],
             "failure_detail": failure_detail,
         }
+        if physopt_report_summary is not None:
+            scope_data[PHYSOPT_REPORT_SUMMARY_KEY] = _json_ready(
+                physopt_report_summary
+            )
     else:
         scope_data = normalized.scope_data(
             preset_ref=request.catalog_entry.preset_ref,
@@ -392,6 +413,7 @@ def _provenance(
             ),
             physopt_run=physopt_run,
             effective_temporary_target=effective_temporary_target,
+            physopt_report_summary=physopt_report_summary,
         )
         if failure_detail is not None:
             scope_data["failure_detail"] = failure_detail
@@ -440,6 +462,11 @@ def _checkpoint_identity_to_dict(value: object | None) -> dict[str, object] | No
         "byte_count": byte_count,
         "sha256": sha256,
     }
+
+
+def _report_phys_opt_path(physopt_run: CandidateGroupPhysOptRun) -> str | Path | None:
+    value = physopt_run.reports.get("report_phys_opt")
+    return value if isinstance(value, str | Path) else None
 
 
 def _report_dir(request: RecipeExecutionRequest) -> Path:

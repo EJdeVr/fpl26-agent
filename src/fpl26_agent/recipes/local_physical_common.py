@@ -3,10 +3,16 @@ from __future__ import annotations
 import json
 import re
 from collections.abc import Mapping, Sequence
+from dataclasses import asdict, dataclass, is_dataclass
 from pathlib import Path
 from typing import Any
 
 from fpl26_agent.config import repo_root
+from fpl26_agent.recipes.physopt_directive import (
+    PHYSOPT_ACCEPTED_DIRECTIVE_NAMES,
+    PHYSOPT_COMPREHENSIVE_DIRECTIVE,
+    PHYSOPT_COMPREHENSIVE_OPTION_ARGS,
+)
 from fpl26_agent.sessions.vivado_session import tcl_word
 
 
@@ -117,6 +123,27 @@ HARDBLOCK_NEIGHBOUR_ROUTE_MODES = CUSTOM_FULL_ROUTE_MODES
 TARGET_GROUP_ID_RE = re.compile(r"^(?:pg_[0-9a-f]{10}(?:[0-9a-f]{2})?|PG_AUTO_[0-9]+)$")
 LOCAL_REPLACE_RECORD_RE = re.compile(r"^(FPL26_LOCAL_REPLACE_[A-Z_]+)\s+(.*)$")
 RIPUP_ROUTE_REPAIR_RECORD_RE = re.compile(r"^(FPL26_RIPUP_ROUTE_REPAIR_[A-Z_]+)\s+(.*)$")
+FOLLOWUP_REQUIRED_LOCAL_DELTA_FIELD = "required_local_delta_fmax_mhz_at_least"
+FOLLOWUP_LEGACY_LOCAL_DELTA_FIELD = "run_if_local_fmax_delta_mhz_at_least"
+
+
+@dataclass(frozen=True)
+class CustomRecipeFollowup:
+    directive: str
+    required_local_delta_fmax_mhz_at_least: float
+
+    def to_dict(self) -> dict[str, Any]:
+        return {
+            "directive": self.directive,
+            FOLLOWUP_REQUIRED_LOCAL_DELTA_FIELD: self.required_local_delta_fmax_mhz_at_least,
+        }
+
+
+@dataclass(frozen=True)
+class CustomRecipeFollowupOutcome:
+    local_delta_fmax_mhz: float | None
+    followup_ran: bool
+    followup_metrics: Mapping[str, Any] | None
 
 
 def resolve_target_group_ids(snapshot_source: Any, target: Mapping[str, Any]) -> tuple[str, ...]:
@@ -187,6 +214,70 @@ def write_scope_name_file(path: Path, values: Sequence[str]) -> Path:
 def write_json(path: Path, value: Any) -> None:
     path.parent.mkdir(parents=True, exist_ok=True)
     path.write_text(json.dumps(_json_ready(value), indent=2, sort_keys=True), encoding="utf-8")
+
+
+def normalize_custom_followup(
+    value: Any,
+    *,
+    default_required_local_delta_fmax_mhz: float,
+    error_prefix: str,
+) -> CustomRecipeFollowup | None:
+    if value is None:
+        return None
+    if not isinstance(value, Mapping):
+        raise ValueError(f"invalid_{error_prefix}_followup")
+    directive = value.get("directive")
+    if not isinstance(directive, str) or directive not in PHYSOPT_ACCEPTED_DIRECTIVE_NAMES:
+        raise ValueError(f"invalid_{error_prefix}_followup_directive")
+    threshold = value.get(
+        FOLLOWUP_REQUIRED_LOCAL_DELTA_FIELD,
+        value.get(FOLLOWUP_LEGACY_LOCAL_DELTA_FIELD, default_required_local_delta_fmax_mhz),
+    )
+    if not isinstance(threshold, (int, float)) or isinstance(threshold, bool):
+        raise ValueError(f"invalid_{error_prefix}_followup_threshold")
+    return CustomRecipeFollowup(
+        directive=directive,
+        required_local_delta_fmax_mhz_at_least=float(threshold),
+    )
+
+
+def run_custom_followup_if_allowed(
+    *,
+    request: Any,
+    followup: CustomRecipeFollowup | None,
+    local_metrics: Mapping[str, Any],
+    artifact_dir: Path,
+    timeout_sec: int,
+) -> CustomRecipeFollowupOutcome:
+    local_delta = _local_delta_fmax_mhz(request=request, local_metrics=local_metrics)
+    if followup is None:
+        return CustomRecipeFollowupOutcome(
+            local_delta_fmax_mhz=local_delta,
+            followup_ran=False,
+            followup_metrics=None,
+        )
+    threshold = followup.required_local_delta_fmax_mhz_at_least
+    if local_delta is None or local_delta < threshold:
+        observed = "unknown" if local_delta is None else f"{local_delta:.6f}"
+        raise RuntimeError(
+            "custom_followup_local_delta_gate_not_met: "
+            f"observed_local_delta_fmax_mhz={observed} "
+            f"required_local_delta_fmax_mhz_at_least={threshold:.6f} "
+            f"followup_directive={followup.directive}"
+        )
+    physopt_run = _run_followup_physopt(
+        request=request,
+        directive=followup.directive,
+        artifact_dir=artifact_dir,
+        timeout_sec=timeout_sec,
+    )
+    followup_metrics = asdict(request.vivado_session.query_contest_clock(request.contest_clock))
+    write_json(artifact_dir / "followup_physopt.json", _physopt_run_dict(physopt_run))
+    return CustomRecipeFollowupOutcome(
+        local_delta_fmax_mhz=local_delta,
+        followup_ran=True,
+        followup_metrics=followup_metrics,
+    )
 
 
 def parse_local_replace_records(stdout: str) -> dict[str, list[dict[str, str]]]:
@@ -279,6 +370,63 @@ def apply_local_replace_tcl(
     if not done or done[-1].get("status") != "ok":
         raise RuntimeError("local_replace_tcl_failed")
     return stdout
+
+
+def _local_delta_fmax_mhz(*, request: Any, local_metrics: Mapping[str, Any]) -> float | None:
+    before_metric = getattr(request.snapshot, "metrics", None)
+    before_fmax = getattr(before_metric, "fmax_mhz", None)
+    local_fmax = local_metrics.get("fmax_mhz") if isinstance(local_metrics, Mapping) else None
+    if before_fmax is None or local_fmax is None:
+        return None
+    return float(local_fmax) - float(before_fmax)
+
+
+def _run_followup_physopt(
+    *,
+    request: Any,
+    directive: str,
+    artifact_dir: Path,
+    timeout_sec: int,
+) -> Any:
+    if directive == PHYSOPT_COMPREHENSIVE_DIRECTIVE:
+        return request.vivado_session.run_physopt_design(
+            preset_name=request.action_id,
+            physopt_directive=directive,
+            physopt_mode="physopt_design",
+            physopt_options=PHYSOPT_COMPREHENSIVE_OPTION_ARGS,
+            path_group_names=(),
+            target_candidate_group_ids=(),
+            group_path_commands=(),
+            cleanup_group_path_commands=(),
+            temporary_timing_constraint=None,
+            report_dir=artifact_dir / "followup_reports",
+            timeout_sec=timeout_sec,
+        )
+    return request.vivado_session.run_physopt_directive_design(
+        preset_name=request.action_id,
+        directive=directive,
+        temporary_timing_constraint=None,
+        report_dir=artifact_dir / "followup_reports",
+        timeout_sec=timeout_sec,
+    )
+
+
+def _physopt_run_dict(physopt_run: Any) -> dict[str, Any]:
+    if hasattr(physopt_run, "to_dict") and callable(physopt_run.to_dict):
+        value = physopt_run.to_dict()
+        if isinstance(value, Mapping):
+            return dict(value)
+    if is_dataclass(physopt_run) and not isinstance(physopt_run, type):
+        value = asdict(physopt_run)
+        if isinstance(value, Mapping):
+            return dict(value)
+    result: dict[str, Any] = {}
+    for name in ("reports", "stdout", "cleanup_succeeded"):
+        if hasattr(physopt_run, name):
+            result[name] = getattr(physopt_run, name)
+    if not result:
+        result["repr"] = repr(physopt_run)
+    return result
 
 
 def _candidate_snapshot(snapshot_source: Any) -> Mapping[str, Any]:
@@ -386,6 +534,8 @@ def _tcl_list_word(values: Sequence[str]) -> str:
 def _json_ready(value: Any) -> Any:
     if hasattr(value, "to_dict") and callable(value.to_dict):
         return value.to_dict()
+    if is_dataclass(value) and not isinstance(value, type):
+        return _json_ready(asdict(value))
     if isinstance(value, Path):
         return str(value)
     if isinstance(value, Mapping):

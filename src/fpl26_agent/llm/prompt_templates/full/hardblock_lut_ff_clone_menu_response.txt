@@ -1,0 +1,24 @@
+Hardblock LUT/FF clone menu meaning:
+The candidates are soft LUT/FF interface drivers near fixed URAM/BRAM/DSP resources from the requested path groups. RapidWright keeps hard blocks fixed and clones/splits only the soft interface logic or interface net that the menu exposes. Use this menu when hardblock-touching critical paths suggest that a soft interface driver or net is the limiter.
+
+Useful fields in the returned menu:
+- candidate_id: the exact candidate handle to use if you choose this action.
+- hardblock context: the hardblock type and interface direction show whether the candidate is an input-driver or output-side interface issue.
+- soft cell context: whether the editable source is LUT-like or FF-like. FF-style sources are usually cleaner; LUT-style sources can still help when a fixed hardblock interface has spatially separated loads.
+- path_context: how close this interface net is to the timing frontier and how often it appears in the shown critical paths.
+- fanout, route length, and load spread: stronger values support cloning/splitting the interface net before Vivado route repair.
+- clone_scope values shown in the menu: choose one of the shown scopes.
+
+Current clone_scope meaning:
+- rw_auto_split_hardblock_interface_net: RapidWright applies a fixed two-way split to the selected hardblock-interface net, chooses the sink partition, and writes the cloned candidate DCP. Vivado then repairs routing.
+
+LLM choices after this menu:
+- candidate_id: choose one shown candidate.
+- clone_scope: choose one scope shown for that candidate.
+- route_mode: selected_nets_delay is the local default for changed interface nets; a full route mode gives Vivado more freedom after a more disruptive clone.
+- followup: optional phys_opt_design directive cleanup only. ComprehensivePhysOpt is the usual cleanup choice after a custom structural edit. required_local_delta_fmax_mhz_at_least is the local-edit Fmax delta gate before cleanup: -3.0 means run the follow-up only if the clone lost at most 3 MHz locally or improved.
+
+Expected follow-up if you choose a hardblock_lut_ff_clone candidate:
+{example_json}
+
+This menu did not mutate the design. You may choose a shown candidate, request another menu, request more features, choose another available action, or stop.

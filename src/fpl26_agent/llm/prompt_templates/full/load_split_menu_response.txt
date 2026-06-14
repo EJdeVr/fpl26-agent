@@ -1,0 +1,21 @@
+Load split menu meaning:
+The candidates are RapidWright-resolved physical source/load nets from the requested path groups. Each candidate is a net that can be edited by RapidWright and repaired by Vivado. Use this menu when the current limiter has source/load replication pressure: high fanout, wide load spread, recurring critical source/net evidence, or a compact driver feeding many critical sinks.
+
+Useful fields in the returned menu:
+- candidate_id: the exact candidate handle to use if you choose this action.
+- driver: whether the source is a FF or LUT-like driver. FF-driven nets are usually safer replication targets; LUT-driven nets can still be useful when load spread is the main symptom.
+- path_context: how close this net is to the timing frontier and how often it appears in the shown critical paths.
+- fanout and load spread fields: use these to choose how many copies to try. Wider spread and larger fanout can justify a larger split factor; a small number of critical sinks usually argues for a smaller split.
+- routing fields: long routed length or many route tiles supports trying a split followed by route repair.
+- split_factor_range: choose split_factor inside this range. The value is passed to RapidWright fanout splitting as the requested number of partitions/copies; higher values create more replicas/partitions and usually more changed routing.
+
+LLM choices after this menu:
+- candidate_id: choose one shown candidate.
+- split_factor: choose the number of fanout partitions/copies to try. Prefer small factors for moderate fanout or only a few critical sinks; use larger factors when fanout and spatial spread are both strong.
+- route_mode: selected_nets_delay is the local default for changed nets; a full route mode gives Vivado more freedom after a more disruptive split.
+- followup: optional phys_opt_design directive cleanup only. ComprehensivePhysOpt is the usual cleanup choice after a custom structural edit. required_local_delta_fmax_mhz_at_least is the local-edit Fmax delta gate before cleanup: -3.0 means run the follow-up only if the split lost at most 3 MHz locally or improved.
+
+Expected follow-up if you choose a load_split candidate:
+{example_json}
+
+This menu did not mutate the design. You may choose a shown candidate, request another menu, request more features, choose another available action, or stop.

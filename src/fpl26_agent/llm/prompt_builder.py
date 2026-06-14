@@ -122,6 +122,8 @@ def render_llm_prompt(context: LlmPromptContext) -> str:
             "Temporary WNS Targets",
             _template(mode, "temporary_wns_targets.txt"),
         )
+    add_section("Custom Recipe Actions", _template(mode, "custom_actions.txt"))
+    add_section("Recipe Opportunity Menus", _template(mode, "recipe_opportunity_menus.txt"))
     add_section("Extra Data Requests", _template(mode, "extra_data_requests.txt"))
     add_section("Response Schema", _template(mode, "response_schema.txt"))
     add_section("Iteration History", _iteration_history_text(context))
@@ -156,6 +158,16 @@ def _iteration_history_text(context: LlmPromptContext) -> str:
         if isinstance(entry, Mapping)
     ]
     current_entry = build_prompt_history_entry(context, ())
+    reuse_note = _current_feature_snapshot_reuse_note(
+        entries,
+        current_entry.get("iteration_index"),
+    )
+    if reuse_note is not None:
+        current_entry = dict(current_entry)
+        current_entry["feature_snapshot_reuse_note"] = reuse_note
+        current_entry["most_critical_group_features"] = None
+        current_entry["most_critical_route_pressure"] = None
+        current_entry["overlap_summary_with_group_context"] = None
     if not any(
         entry.get("iteration_index") == current_entry["iteration_index"]
         for entry in entries
@@ -166,23 +178,32 @@ def _iteration_history_text(context: LlmPromptContext) -> str:
     parts: list[str] = []
     for entry in entries:
         iteration = _iteration_label(entry.get("iteration_index"))
-        parts.extend(
-            (
-                f"### Iteration {iteration}",
-                "",
-                f"#### Most Critical Group Features of iter {iteration}",
-                "",
-                _json_block(entry.get("most_critical_group_features")),
-                "",
-                f"#### Local Route Pressure of iter {iteration}",
-                "",
-                _json_block(entry.get("most_critical_route_pressure")),
-                "",
-                f"#### Overlap Summary of iter {iteration}",
-                "",
-                _json_block(entry.get("overlap_summary_with_group_context")),
+        parts.extend((f"### Iteration {iteration}", ""))
+        reuse_note = entry.get("feature_snapshot_reuse_note")
+        if isinstance(reuse_note, str) and reuse_note.strip():
+            parts.extend(
+                (
+                    f"#### Feature Snapshot Reuse of iter {iteration}",
+                    "",
+                    reuse_note.strip(),
+                )
             )
-        )
+        else:
+            parts.extend(
+                (
+                    f"#### Most Critical Group Features of iter {iteration}",
+                    "",
+                    _json_block(entry.get("most_critical_group_features")),
+                    "",
+                    f"#### Local Route Pressure of iter {iteration}",
+                    "",
+                    _json_block(entry.get("most_critical_route_pressure")),
+                    "",
+                    f"#### Overlap Summary of iter {iteration}",
+                    "",
+                    _json_block(entry.get("overlap_summary_with_group_context")),
+                )
+            )
         events = _events_from_entry(entry)
         for index, event in enumerate(events):
             next_event = events[index + 1] if index + 1 < len(events) else None
@@ -224,6 +245,8 @@ def _history_events(
         content = message.get("content")
         if not isinstance(content, str) or not content.strip():
             continue
+        if _is_transient_recipe_opportunity_history_event(role, kind, content):
+            continue
         result.append(
             {
                 "role": role if isinstance(role, str) else "",
@@ -232,6 +255,19 @@ def _history_events(
             }
         )
     return result
+
+
+def _is_transient_recipe_opportunity_history_event(
+    role: object,
+    kind: object,
+    content: str,
+) -> bool:
+    """Recipe menus are useful in-chat evidence, not cross-iteration history."""
+    if role == "assistant":
+        return _response_kind(content) == "request_recipe_opportunities"
+    if role == "controller" and kind == "feature_result":
+        return "fresh_recipe_opportunity_response" in content
+    return False
 
 
 def _event_label(
@@ -347,6 +383,9 @@ def _section(title: str, body: str) -> str:
 def _sanitize_history_entry(entry: Mapping[str, Any]) -> dict[str, Any]:
     return {
         "iteration_index": entry.get("iteration_index"),
+        "feature_snapshot_reuse_note": _string_or_none(
+            entry.get("feature_snapshot_reuse_note")
+        ),
         "most_critical_group_features": _sanitize_prompt_payload(
             entry.get("most_critical_group_features")
         ),
@@ -399,6 +438,7 @@ def _controller_action_result(entry: Mapping[str, Any]) -> dict[str, Any]:
         "post_action_note",
         "tool_failure_detail",
         "tool_failure_note",
+        "physopt_report_summary",
         "target_group_results",
         "critical_region_summary",
     )
@@ -407,6 +447,56 @@ def _controller_action_result(entry: Mapping[str, Any]) -> dict[str, Any]:
         if key in value:
             result[key] = _sanitize_prompt_payload(value[key])
     return result
+
+
+def _current_feature_snapshot_reuse_note(
+    entries: Sequence[Mapping[str, Any]],
+    current_iteration: Any,
+) -> str | None:
+    current = _iteration_number(current_iteration)
+    previous_entries: list[Mapping[str, Any]] = []
+    for entry in entries:
+        iteration = _iteration_number(entry.get("iteration_index"))
+        if current is not None and iteration is not None and iteration >= current:
+            continue
+        previous_entries.append(entry)
+    if not previous_entries:
+        return None
+    previous = max(
+        previous_entries,
+        key=lambda entry: (
+            _iteration_number(entry.get("iteration_index")) is not None,
+            _iteration_number(entry.get("iteration_index")) or -1,
+        ),
+    )
+    action_result = _controller_action_result(previous)
+    if action_result.get("rejection_reason") != "physopt_no_design_change":
+        return None
+    previous_iteration = _iteration_label(previous.get("iteration_index"))
+    return (
+        "Previous Vivado phys_opt_design action reported zero physical edits and "
+        "no meaningful Fmax change. "
+        f"Use the feature snapshot from iteration {previous_iteration} for "
+        "physical analysis; the unchanged snapshot is not repeated here."
+    )
+
+
+def _iteration_number(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    try:
+        return int(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _string_or_none(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
 
 
 def _controller_action_result_block(payload: Mapping[str, Any]) -> str:

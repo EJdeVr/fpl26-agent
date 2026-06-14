@@ -18,14 +18,16 @@ from fpl26_agent.recipes.local_physical_common import (
     LOCAL_REPLACE_SCOPE_PROFILES,
     LOCAL_ROUTE_MODES,
     TARGET_GROUP_ID_RE,
+    CustomRecipeFollowup,
     apply_local_replace_tcl,
     extract_scope_seeds,
+    normalize_custom_followup,
     parse_local_replace_records,
     resolve_target_group_ids,
+    run_custom_followup_if_allowed,
     write_json,
     write_scope_name_file,
 )
-from fpl26_agent.recipes.physopt_directive import PHYSOPT_ACCEPTED_DIRECTIVE_NAMES
 from fpl26_agent.types import ActionId, EquivalenceMode
 
 
@@ -45,8 +47,7 @@ class LocalReplaceNormalizedParams:
     placement_directive: str
     route_mode: str
     timeout_sec: int
-    followup_directive: str | None = None
-    followup_min_local_delta_mhz: float = -3.0
+    followup: CustomRecipeFollowup | None = None
     evidence_used: tuple[str, ...] = ()
     expected_risks: tuple[str, ...] = ()
     post_run_checks: tuple[str, ...] = ()
@@ -67,11 +68,8 @@ class LocalReplaceNormalizedParams:
             "route_mode": self.route_mode,
             "timeout_sec": self.timeout_sec,
         }
-        if self.followup_directive:
-            params["followup"] = {
-                "directive": self.followup_directive,
-                "run_if_local_fmax_delta_mhz_at_least": self.followup_min_local_delta_mhz,
-            }
+        if self.followup is not None:
+            params["followup"] = self.followup.to_dict()
         if self.evidence_used:
             params["evidence_used"] = list(self.evidence_used)
         if self.expected_risks:
@@ -161,53 +159,14 @@ class LocalReplaceRecipe:
             records = parse_local_replace_records(stdout)
             local_metric = request.vivado_session.query_contest_clock(request.contest_clock)
             local_metrics = asdict(local_metric)
-            before_metric = getattr(request.snapshot, "metrics", None)
-            before_fmax = getattr(before_metric, "fmax_mhz", None)
-            local_delta = (
-                None
-                if before_fmax is None
-                else float(local_metric.fmax_mhz) - float(before_fmax)
+            followup_outcome = run_custom_followup_if_allowed(
+                request=request,
+                followup=normalized.followup,
+                local_metrics=local_metrics,
+                artifact_dir=artifact_dir,
+                timeout_sec=normalized.timeout_sec,
             )
-            if (
-                normalized.followup_directive
-                and local_delta is not None
-                and local_delta >= normalized.followup_min_local_delta_mhz
-            ):
-                if normalized.followup_directive == "ComprehensivePhysOpt":
-                    physopt_run = request.vivado_session.run_physopt_design(
-                        preset_name=request.action_id,
-                        physopt_directive=normalized.followup_directive,
-                        physopt_mode="physopt_design",
-                        physopt_options=(
-                            "-routing_opt",
-                            "-critical_pin_opt",
-                            "-hold_fix",
-                            "-aggressive_hold_fix",
-                            "-clock_opt",
-                            "-restruct_opt",
-                            "-placement_opt",
-                            "-critical_cell_opt",
-                        ),
-                        path_group_names=(),
-                        target_candidate_group_ids=(),
-                        group_path_commands=(),
-                        cleanup_group_path_commands=(),
-                        temporary_timing_constraint=None,
-                        report_dir=artifact_dir / "followup_reports",
-                        timeout_sec=normalized.timeout_sec,
-                    )
-                else:
-                    physopt_run = request.vivado_session.run_physopt_directive_design(
-                        preset_name=request.action_id,
-                        directive=normalized.followup_directive,
-                        temporary_timing_constraint=None,
-                        report_dir=artifact_dir / "followup_reports",
-                        timeout_sec=normalized.timeout_sec,
-                    )
-                followup_metrics = asdict(
-                    request.vivado_session.query_contest_clock(request.contest_clock)
-                )
-                write_json(artifact_dir / "followup_physopt.json", _physopt_run_dict(physopt_run))
+            followup_metrics = followup_outcome.followup_metrics
             request.vivado_session.save_checkpoint(request.scratch_checkpoint_path)
             fast_gate = request.vivado_session.run_fast_gate()
         except Exception as exc:
@@ -284,21 +243,11 @@ def normalize_local_replace_params(
         "placement_directive",
     )
     route_mode = _enum_value(params.get("route_mode"), LOCAL_ROUTE_MODES, "route_mode")
-    followup = params.get("followup")
-    followup_directive = None
-    followup_threshold = -3.0
-    if followup is not None:
-        if not isinstance(followup, Mapping):
-            raise ValueError("invalid_local_replace_followup")
-        followup_directive = _enum_value(
-            followup.get("directive"),
-            PHYSOPT_ACCEPTED_DIRECTIVE_NAMES,
-            "followup.directive",
-        )
-        threshold = followup.get("run_if_local_fmax_delta_mhz_at_least", -3.0)
-        if not isinstance(threshold, (int, float)) or isinstance(threshold, bool):
-            raise ValueError("invalid_local_replace_followup_threshold")
-        followup_threshold = float(threshold)
+    followup = normalize_custom_followup(
+        params.get("followup"),
+        default_required_local_delta_fmax_mhz=-3.0,
+        error_prefix="local_replace",
+    )
     if not isinstance(estimated_runtime_sec, int) or estimated_runtime_sec <= 0:
         raise ValueError("invalid_local_replace_timeout")
     return LocalReplaceNormalizedParams(
@@ -308,8 +257,7 @@ def normalize_local_replace_params(
         placement_directive=placement_directive,
         route_mode=route_mode,
         timeout_sec=estimated_runtime_sec,
-        followup_directive=followup_directive,
-        followup_min_local_delta_mhz=followup_threshold,
+        followup=followup,
         evidence_used=_string_tuple(params.get("evidence_used"), "evidence_used"),
         expected_risks=_string_tuple(params.get("expected_risks"), "expected_risks"),
         post_run_checks=_string_tuple(params.get("post_run_checks"), "post_run_checks"),
@@ -386,10 +334,9 @@ def _provenance(
         "failure_detail": failure_detail,
     }
     if normalized is not None:
-        scope_data["followup"] = {
-            "directive": normalized.followup_directive,
-            "run_if_local_fmax_delta_mhz_at_least": normalized.followup_min_local_delta_mhz,
-        }
+        scope_data["followup"] = (
+            None if normalized.followup is None else normalized.followup.to_dict()
+        )
         scope_data["evidence_used"] = list(normalized.evidence_used)
         scope_data["expected_risks"] = list(normalized.expected_risks)
         scope_data["post_run_checks"] = list(normalized.post_run_checks)
@@ -437,14 +384,3 @@ def _string_tuple(value: Any, field: str) -> tuple[str, ...]:
         result.append(item)
     return tuple(result)
 
-
-def _physopt_run_dict(physopt_run: Any) -> dict[str, Any]:
-    if hasattr(physopt_run, "to_dict"):
-        value = physopt_run.to_dict()
-        if isinstance(value, Mapping):
-            return dict(value)
-    result: dict[str, Any] = {}
-    for name in ("reports", "stdout", "cleanup_succeeded"):
-        if hasattr(physopt_run, name):
-            result[name] = getattr(physopt_run, name)
-    return result

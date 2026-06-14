@@ -3,7 +3,6 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
-from types import MappingProxyType
 from typing import Any, ClassVar, Literal, TypeAlias
 
 from fpl26_agent.recipes.physopt_directive import PHYSOPT_DIRECTIVE_NAMES
@@ -118,7 +117,6 @@ class RequestMoreFeaturesIntent:
 class RequestRecipeOpportunitiesIntent:
     recipe: Literal["load_split", "detour_move", "hardblock_lut_ff_clone"]
     group_ids: tuple[str, ...]
-    settings: Mapping[str, Any] = MappingProxyType({})
     debug: str = ""
     kind: ClassVar[str] = "request_recipe_opportunities"
 
@@ -128,8 +126,6 @@ class RequestRecipeOpportunitiesIntent:
             "recipe": self.recipe,
             "group_ids": list(self.group_ids),
         }
-        if self.settings:
-            payload["settings"] = dict(self.settings)
         if self.debug:
             payload["debug"] = self.debug
         return payload
@@ -344,7 +340,7 @@ def _decode_request_recipe_opportunities(
 ) -> RequestRecipeOpportunitiesIntent:
     _reject_unknown_fields(
         payload,
-        {"kind", "recipe", "group_ids", "settings"},
+        {"kind", "recipe", "group_ids"},
         debug=debug,
     )
     recipe = _required_string(payload, "recipe")
@@ -352,13 +348,9 @@ def _decode_request_recipe_opportunities(
         raise LlmIntentDecodeError(
             "recipe must be one of: load_split, detour_move, hardblock_lut_ff_clone"
         )
-    settings = payload.get("settings", {})
-    if not isinstance(settings, Mapping):
-        raise LlmIntentDecodeError("settings must be an object when provided")
     return RequestRecipeOpportunitiesIntent(
         recipe=recipe,  # type: ignore[arg-type]
         group_ids=_group_ids(payload.get("group_ids", ()), field="group_ids"),
-        settings=dict(settings),
         debug=_debug_text(payload, debug=debug),
     )
 

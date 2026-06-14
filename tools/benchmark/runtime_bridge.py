@@ -76,6 +76,7 @@ from paths import (
 )
 from summary import print_summary_table, summary_row, write_summary
 from artifacts import (
+    custom_action_failure_records,
     project_planner_decisions,
     write_scenario_contract_files,
     write_scenario_summary,
@@ -1452,6 +1453,7 @@ def run_one_scenario(
         if result is None
         else list(result.candidate_records)
     )
+    custom_action_failures = custom_action_failure_records(result)
     record_promoted_count = (
         None
         if result is None and not record_candidate_records
@@ -1507,6 +1509,7 @@ def run_one_scenario(
         "timeline_md": str(paths.timeline_md),
         "timeline_jsonl": str(paths.timeline_jsonl),
         "candidates_jsonl": str(paths.candidates_jsonl),
+        "custom_action_failures_jsonl": str(paths.custom_action_failures_jsonl),
         "metrics_before_json": str(paths.metrics_before_json),
         "metrics_after_json": str(paths.metrics_after_json),
         "planner_trace_jsonl": str(paths.planner_trace_jsonl),
@@ -1518,6 +1521,7 @@ def run_one_scenario(
         "input_after": None if input_after is None else input_after.to_dict(),
         "final_official": None if final_identity is None else final_identity.to_dict(),
         "candidate_count": len(record_candidate_records),
+        "custom_action_failure_count": len(custom_action_failures),
         "promoted_count": record_promoted_count,
         "accepted_neutral_count": record_accepted_neutral_count,
         "stop_reason": None if result is None else result.stop_reason,
@@ -1532,6 +1536,7 @@ def run_one_scenario(
             str(path) for path in lifecycle_working_best_dcps(paths.scratch_root)
         ],
         "candidate_results": record_candidate_records,
+        "custom_action_failures": custom_action_failures,
         "recipe_provenance_artifact_paths": (
             [] if result is None else [str(path) for path in result.artifacts["recipe_provenance_artifact_paths"]]
         ),

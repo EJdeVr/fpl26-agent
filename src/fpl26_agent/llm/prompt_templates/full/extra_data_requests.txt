@@ -12,4 +12,4 @@ Extra feature request schema:
 }
 
 Recipe opportunity menus:
-Use request_recipe_opportunities when the current broad features suggest a menu-style custom recipe may be useful before choosing the final action. Available recipes are load_split, detour_move, and hardblock_lut_ff_clone.
+Use request_recipe_opportunities when the current broad features suggest a menu-style custom recipe may be useful before choosing the final action. Available recipes are load_split, detour_move, and hardblock_lut_ff_clone. A recipe menu is extra current-state evidence only: it does not mutate the design, does not lock you into that recipe, and may return no candidates. You may request a second recipe menu after seeing the first one if more evidence is useful.

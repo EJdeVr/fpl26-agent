@@ -21,6 +21,7 @@ class ScenarioRunPaths:
     timeline_md: Path
     timeline_jsonl: Path
     candidates_jsonl: Path
+    custom_action_failures_jsonl: Path
     metrics_before_json: Path
     metrics_after_json: Path
     planner_trace_jsonl: Path
@@ -54,6 +55,7 @@ def scenario_paths(
         timeline_md=(log_root / "timeline.md").resolve(),
         timeline_jsonl=(output_root / "timeline.jsonl").resolve(),
         candidates_jsonl=(output_root / "candidates.jsonl").resolve(),
+        custom_action_failures_jsonl=(output_root / "custom_action_failures.jsonl").resolve(),
         metrics_before_json=(output_root / "metrics_before.json").resolve(),
         metrics_after_json=(output_root / "metrics_after.json").resolve(),
         planner_trace_jsonl=(output_root / "planner_trace.jsonl").resolve(),

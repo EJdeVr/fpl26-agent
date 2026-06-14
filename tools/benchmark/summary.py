@@ -27,13 +27,14 @@ def write_summary(
         handle.write(f"- Skipped generated Output/Scratch DCPs: `{len(skipped_dcp_paths)}`\n\n")
         handle.write("## Scenario Summary\n\n")
         handle.write(
-            "| Benchmark | Scenario | Status | Elapsed(s) | Candidates | Promoted | Neutral | Plans | Applies | Stop | Vivado Opens | RW Reloads | Error |\n"
+            "| Benchmark | Scenario | Status | Elapsed(s) | Candidates | Custom Failures | Promoted | Neutral | Plans | Applies | Stop | Vivado Opens | RW Reloads | Error |\n"
         )
-        handle.write("|---|---|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---|\n")
+        handle.write("|---|---|---:|---:|---:|---:|---:|---:|---:|---:|---|---:|---:|---|\n")
         for row in rows:
             handle.write(
                 f"| `{row['benchmark_id']}` | `{row['scenario']}` | {row['status']} | "
                 f"{row['elapsed_sec']:.3f} | {row['candidate_count']} | "
+                f"{row.get('custom_action_failure_count', 0)} | "
                 f"{row['promoted_count'] if row['promoted_count'] is not None else ''} | "
                 f"{row['accepted_neutral_count'] if row['accepted_neutral_count'] is not None else ''} | "
                 f"{row['rw_detour_move_plan_call_count']} | "
@@ -52,6 +53,9 @@ def write_summary(
             handle.write(f"- Scenario summary: `{record['scenario_summary_md']}`\n")
             handle.write(f"- Stop reason: `{record['stop_reason'] or ''}`\n")
             handle.write(f"- Candidate count: `{record['candidate_count']}`\n")
+            handle.write(f"- Custom action failure count: `{record.get('custom_action_failure_count', 0)}`\n")
+            if record.get("custom_action_failures_jsonl"):
+                handle.write(f"- Custom action failures JSONL: `{record['custom_action_failures_jsonl']}`\n")
             handle.write(f"- Promoted count: `{record['promoted_count'] if record['promoted_count'] is not None else ''}`\n")
             handle.write(f"- Accepted neutral count: `{record['accepted_neutral_count'] if record.get('accepted_neutral_count') is not None else ''}`\n")
             handle.write(f"- Detour plan calls: `{record['event_counts']['rw_detour_move_plan_call_count']}`\n")
@@ -77,6 +81,7 @@ def summary_row(record: dict[str, Any]) -> dict[str, Any]:
         "status": record["status"],
         "elapsed_sec": record["elapsed_sec"],
         "candidate_count": record["candidate_count"],
+        "custom_action_failure_count": record.get("custom_action_failure_count", 0),
         "promoted_count": record["promoted_count"],
         "accepted_neutral_count": record.get("accepted_neutral_count"),
         "stop_reason": record["stop_reason"],
@@ -89,7 +94,7 @@ def summary_row(record: dict[str, Any]) -> dict[str, Any]:
 
 
 def print_summary_table(rows: list[dict[str, Any]]) -> None:
-    headers = ("Benchmark", "Scenario", "Status", "Elapsed(s)", "Candidates", "Promoted", "Neutral", "Plans", "Applies", "Opens", "RWReloads", "Error")
+    headers = ("Benchmark", "Scenario", "Status", "Elapsed(s)", "Candidates", "CustomFail", "Promoted", "Neutral", "Plans", "Applies", "Opens", "RWReloads", "Error")
     print(" | ".join(headers))
     print(" | ".join("-" * len(header) for header in headers))
     for row in rows:
@@ -101,6 +106,7 @@ def print_summary_table(rows: list[dict[str, Any]]) -> None:
                     row["status"],
                     f"{row['elapsed_sec']:.3f}",
                     str(row["candidate_count"]),
+                    str(row.get("custom_action_failure_count", 0)),
                     str(row["promoted_count"] if row["promoted_count"] is not None else ""),
                     str(row["accepted_neutral_count"] if row["accepted_neutral_count"] is not None else ""),
                     str(row["rw_detour_move_plan_call_count"]),

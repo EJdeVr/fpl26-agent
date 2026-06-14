@@ -344,6 +344,34 @@ def _recipe_for_action(action_id: str) -> Any:
     raise ValueError(f"Unsupported local physical action: {action_id}")
 
 
+def _followup_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["directive"],
+        "anyOf": [
+            {"required": ["required_local_delta_fmax_mhz_at_least"]},
+            {"required": ["run_if_local_fmax_delta_mhz_at_least"]},
+        ],
+        "properties": {
+            "directive": {
+                "type": "string",
+                "enum": list(PHYSOPT_ACCEPTED_DIRECTIVE_NAMES),
+            },
+            "required_local_delta_fmax_mhz_at_least": {
+                "type": "number",
+                "minimum": -1000.0,
+                "maximum": 1000000.0,
+            },
+            "run_if_local_fmax_delta_mhz_at_least": {
+                "type": "number",
+                "minimum": -1000.0,
+                "maximum": 1000000.0,
+            },
+        },
+    }
+
+
 def _local_replace_params_schema() -> dict[str, Any]:
     return {
         "type": "object",
@@ -373,22 +401,7 @@ def _local_replace_params_schema() -> dict[str, Any]:
                 "type": "string",
                 "enum": list(LOCAL_ROUTE_MODES),
             },
-            "followup": {
-                "type": "object",
-                "additionalProperties": False,
-                "required": ["directive", "run_if_local_fmax_delta_mhz_at_least"],
-                "properties": {
-                    "directive": {
-                        "type": "string",
-                        "enum": list(PHYSOPT_ACCEPTED_DIRECTIVE_NAMES),
-                    },
-                    "run_if_local_fmax_delta_mhz_at_least": {
-                        "type": "number",
-                        "minimum": -1000.0,
-                        "maximum": 1000.0,
-                    },
-                },
-            },
+            "followup": _followup_schema(),
             "evidence_used": {
                 "type": "array",
                 "maxItems": 24,
@@ -437,6 +450,7 @@ def _load_split_params_schema() -> dict[str, Any]:
             "critical_ff_max_split_factor": {"type": "integer", "minimum": 2},
             "only_use_empty_sites": {"type": "boolean"},
             "allow_control_nets": {"type": "boolean"},
+            "followup": _followup_schema(),
         },
     }
 
@@ -470,6 +484,7 @@ def _hardblock_lut_ff_clone_params_schema() -> dict[str, Any]:
             "slack_window_ns": {"type": "number", "minimum": 0},
             "only_use_empty_sites": {"type": "boolean"},
             "allow_control_nets": {"type": "boolean"},
+            "followup": _followup_schema(),
         },
     }
 
@@ -498,22 +513,7 @@ def _hardblock_neighbour_repair_params_schema() -> dict[str, Any]:
                 "type": "string",
                 "enum": list(HARDBLOCK_NEIGHBOUR_ROUTE_MODES),
             },
-            "followup": {
-                "type": "object",
-                "additionalProperties": False,
-                "required": ["directive", "run_if_local_fmax_delta_mhz_at_least"],
-                "properties": {
-                    "directive": {
-                        "type": "string",
-                        "enum": list(PHYSOPT_ACCEPTED_DIRECTIVE_NAMES),
-                    },
-                    "run_if_local_fmax_delta_mhz_at_least": {
-                        "type": "number",
-                        "minimum": -1000.0,
-                        "maximum": 1000.0,
-                    },
-                },
-            },
+            "followup": _followup_schema(),
             "evidence_used": {
                 "type": "array",
                 "maxItems": 24,
@@ -565,6 +565,7 @@ def _detour_move_menu_params_schema() -> dict[str, Any]:
             "max_total_impacted_nets": {"type": "integer", "minimum": 1},
             "max_net_loads": {"type": "integer", "minimum": 1},
             "min_detour_ratio": {"type": "number", "exclusiveMinimum": 0.0},
+            "followup": _followup_schema(),
         },
     }
 
@@ -588,6 +589,7 @@ def _route_region_repair_params_schema() -> dict[str, Any]:
             "max_ripup_nets": {"type": "integer", "minimum": 1},
             "max_net_loads": {"type": "integer", "minimum": 1},
             "route_halo_tiles": {"type": "integer", "minimum": 0},
+            "followup": _followup_schema(),
         },
     }
 
@@ -608,6 +610,7 @@ def _hardblock_interface_reroute_params_schema() -> dict[str, Any]:
             "max_net_loads": {"type": "integer", "minimum": 1},
             "soft_context_segments": {"type": "integer", "minimum": 1},
             "route_halo_tiles": {"type": "integer", "minimum": 0},
+            "followup": _followup_schema(),
         },
     }
 

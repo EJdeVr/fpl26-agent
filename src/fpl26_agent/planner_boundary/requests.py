@@ -118,7 +118,7 @@ class GetLoadSplitOpportunities:
     max_paths_per_group: int = 500
     slack_window_ns: float = 0.25
     high_fanout_min: int = 100
-    lut_spread_min_fanout: int = 16
+    lut_spread_min_fanout: int = 4
     lut_spread_max_fanout: int = 80
     lut_spread_min_tiles: int = 24
     critical_ff_min_fanout: int = 3
@@ -420,7 +420,7 @@ def decode_planner_boundary_request(payload: Mapping[str, Any]) -> PlannerBounda
             max_paths_per_group=payload.get("max_paths_per_group", 500),
             slack_window_ns=payload.get("slack_window_ns", 0.25),
             high_fanout_min=payload.get("high_fanout_min", 100),
-            lut_spread_min_fanout=payload.get("lut_spread_min_fanout", 16),
+            lut_spread_min_fanout=payload.get("lut_spread_min_fanout", 4),
             lut_spread_max_fanout=payload.get("lut_spread_max_fanout", 80),
             lut_spread_min_tiles=payload.get("lut_spread_min_tiles", 24),
             critical_ff_min_fanout=payload.get("critical_ff_min_fanout", 3),

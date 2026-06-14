@@ -1,0 +1,39 @@
+Custom recipes are bounded physical experiments. They may fail, produce no valid candidates, fail local RapidWright site routing, fail Vivado placement/routing repair, or hurt Fmax. A failed custom recipe is a rejected candidate; the controller restores the previous design state and continues.
+
+Custom recipes deliberately perturb placement, routing, or replication from structural evidence rather than Vivado's full timing optimizer. Vivado phys_opt_design is more conservative; a custom edit can be a useful disruption that needs a follow-up phys_opt_design cleanup before the Fmax benefit appears.
+
+Use custom action failures as evidence, not as proof that the whole action family is exhausted. A broad mode, narrow mode, route mode, placement directive, split factor, clone scope, or detour profile is a distinct experiment in the current design state.
+
+The selected scope does not always have to be only the most critical path group. PG_AUTO_0 is the best starting point, but a near-WNS group, a physically related group, or a small group set can be a better target when the current features suggest that edit may move the active frontier.
+
+Any custom recipe may include an optional followup object with a phys_opt_design directive only:
+{"directive":"ComprehensivePhysOpt","required_local_delta_fmax_mhz_at_least":-3.0}
+The custom edit is run and measured first. If its local Fmax delta is below the required value, the candidate is rejected immediately and the follow-up directive is not run. If the local delta meets the requirement, the follow-up phys_opt_design directive runs as cleanup before final candidate evaluation. ComprehensivePhysOpt is the recommended default follow-up in most cases because it combines routing, placement, pin, cell, and logic cleanup.
+
+Shared placement_directive values for placement recipes:
+- Default: ordinary Vivado placement behavior.
+- ExtraTimingOpt: Fmax-oriented timing placement.
+- ExtraNetDelay_low: placement effort biased toward improving net delay.
+- ExtraNetDelay_medium: stronger net-delay placement bias.
+- AltSpreadLogic_low: placement spreading when local density or route pressure looks suspicious.
+- Explore: broader/slower placement search.
+
+Shared route_mode values:
+- selected_nets_delay: unroute the planned changed/ripup nets, then run route_design -delay -nets on those exact nets. This is the smallest routing repair. Supported only by load.split, detour.move_menu, hardblock.lut_ff_clone, route.region_repair, and hardblock.interface_reroute.
+- full_default: unroute the planned changed/ripup nets, then run full route_design -directive Default.
+- full_no_timing_relaxation: unroute the planned changed/ripup nets, then run full route_design -directive NoTimingRelaxation for stronger setup-pressure repair.
+- full_higher_delay_cost: unroute the planned changed/ripup nets, then run full route_design -directive HigherDelayCost; consider when net delay or detour dominates.
+- full_explore: unroute the planned changed/ripup nets, then run full route_design -directive Explore for broader/slower route exploration.
+
+Direct custom actions run immediately with choose_action:
+- local.replace: RapidWright selects safe CLB site islands from the chosen path group scope, then Vivado freezes non-scope cells, unroutes planned nets, unplaces the selected cells, runs place_design with placement_directive, and runs a full route_mode. Use it for compact placement/routing limiters where moving a local CLB island is more appropriate than cloning or pure reroute. Knobs: target; scope_profile compact, normal, or wide_halo; cell_scope comb_only or comb_plus_local_ffs; placement_directive; full route_mode; optional followup. For comb_only, compact/normal/wide_halo allow up to 2/4/6 accepted CLB sites, 12/24/40 moved cells, and 48/96/160 ripup nets. For comb_plus_local_ffs, the corresponding limits are 1/2/4 sites, 8/16/32 moved cells, and the same ripup-net limits. compact has no route halo; normal and wide_halo include a one-tile route halo. comb_only keeps FFs fixed; comb_plus_local_ffs can move eligible local FFs when register placement is part of the issue, but it is more disruptive.
+- hardblock.neighbour_repair: RapidWright selects movable soft-logic CLB islands near fixed URAM/BRAM/DSP interfaces, then Vivado freezes non-scope cells, unplaces/re-places that soft-logic region, and runs a full route_mode. Hard blocks are never moved. Use it when the critical group is hardblock-adjacent and the intended edit is nearby soft logic. Knobs: target; scope_profile compact_interface, normal_interface, or wide_interface; placement_directive; full route_mode; optional followup. compact_interface/normal_interface/wide_interface allow up to 4/8/16 accepted CLB sites, 32/96/160 moved cells, and 128/320/640 ripup nets. compact_interface has no route halo; normal_interface and wide_interface include a one-tile route halo.
+- route.region_repair: RapidWright chooses exact signal nets from selected path groups and Vivado reroutes without moving cells. Use it when the limiter is net-delay, detour, or shared routed-resource dominated and placement should stay fixed. Knobs: target; ripup_mode path_nets, shared_route_region, or route_halo; route_mode; optional followup. path_nets touches only resolved critical path nets, shared_route_region also adds safe signal nets using the same shared route-resource tiles, and route_halo broadens to adjacent route-tile neighbourhood nets.
+- hardblock.interface_reroute: RapidWright chooses hardblock-interface signal nets plus nearby critical soft-logic context nets; Vivado reroutes without moving cells. Use it for URAM/BRAM/DSP interface paths where routing looks ugly but hard blocks and nearby soft logic should remain fixed. Knobs: target; route_mode; optional followup.
+
+Menu custom actions require request_recipe_opportunities first:
+- load_split: request candidates when fanout, load spread, or recurring source/load evidence suggests replication may help.
+- detour_move: request candidates when branch detour, routed length versus direct distance, or poor local geometry suggests a local cell move may help.
+- hardblock_lut_ff_clone: request candidates when hardblock-touching paths suggest soft LUT/FF interface logic or interface nets around fixed URAM/BRAM/DSP resources may be the limiter.
+
+Planner menus are current-state evidence only. They do not mutate the design and do not force the next response to use that recipe. After a menu response, you may choose a shown candidate, request another menu, request more features, choose any direct custom or Vivado action, or stop. Menu payloads are not carried into later iterations; only the final action result is kept.

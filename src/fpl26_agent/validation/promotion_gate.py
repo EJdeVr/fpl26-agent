@@ -35,6 +35,8 @@ EQUIVALENCE_FAILED = "equivalence_failed"
 EQUIVALENCE_ARTIFACT_MISSING = "equivalence_artifact_missing"
 PROMOTION_FAILED = "promotion_failed"
 SCRATCH_OPEN_FAILED = "scratch_open_failed"
+PHYSOPT_NO_DESIGN_CHANGE = "physopt_no_design_change"
+PHYSOPT_NO_CHANGE_FMAX_TOLERANCE_MHZ = 1e-3
 
 
 class RejectionCleanupError(RuntimeError):
@@ -190,6 +192,34 @@ def run_promotion_gate(
             delta_wns_ns=0.0,
             fast_gate=fast_decision.fast_gate,
             rejection_reason=fast_decision.rejection_reason or "contest_clock_query_failed",
+            equivalence_result=None,
+            checkpoint_lifecycle=checkpoint_lifecycle,
+            use_lifecycle_cleanup=lifecycle_candidate_loaded,
+        )
+        _persist(
+            result.candidate_result,
+            result.equivalence_result,
+            candidate_store,
+            regression_log,
+        )
+        return result
+
+    if _physopt_reported_no_mutation_and_no_fmax_gain(
+        request.previous_attempt_basis,
+        delta_fmax_mhz=metric_delta.delta_fmax_mhz,
+    ):
+        result = _reject_after_scratch(
+            request=request,
+            checkpoint_manager=checkpoint_manager,
+            vivado_session=vivado_session,
+            rw_worker=rw_worker,
+            scratch=scratch,
+            official=official,
+            contest_after=contest_after,
+            delta_fmax_mhz=metric_delta.delta_fmax_mhz,
+            delta_wns_ns=metric_delta.delta_wns_ns,
+            fast_gate=fast_decision.fast_gate,
+            rejection_reason=PHYSOPT_NO_DESIGN_CHANGE,
             equivalence_result=None,
             checkpoint_lifecycle=checkpoint_lifecycle,
             use_lifecycle_cleanup=lifecycle_candidate_loaded,
@@ -651,6 +681,21 @@ def _equivalence_rejection_reason(result: EquivalenceResult) -> str | None:
     if result.ok is not True:
         return EQUIVALENCE_FAILED
     return None
+
+
+def _physopt_reported_no_mutation_and_no_fmax_gain(
+    previous_attempt_basis: Mapping[str, Any] | None,
+    *,
+    delta_fmax_mhz: float,
+) -> bool:
+    if abs(float(delta_fmax_mhz)) > PHYSOPT_NO_CHANGE_FMAX_TOLERANCE_MHZ:
+        return False
+    if not isinstance(previous_attempt_basis, Mapping):
+        return False
+    summary = previous_attempt_basis.get("physopt_report_summary")
+    if not isinstance(summary, Mapping):
+        return False
+    return summary.get("did_mutate") is False
 
 
 def _diagnose_no_gain_rejection_reason(

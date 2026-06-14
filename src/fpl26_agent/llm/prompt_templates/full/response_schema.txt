@@ -54,20 +54,17 @@ Recipe opportunities:
   "recipe": "detour_move",
   "group_ids": [
     "PG_AUTO_0"
-  ],
-  "settings": {
-    "max_candidates_per_group": 8
-  }
+  ]
 }
 Rules:
 recipe is one of load_split, detour_move, hardblock_lut_ff_clone.
 Only available group IDs may be requested.
-settings is optional and may contain stable recipe-specific menu knobs.
+This request only returns current-state opportunities. It does not mutate the design and does not force the next response to use that recipe.
 
-Registered recipe action:
+Direct custom action: local.replace
 {
   "kind": "choose_action",
-  "action_id": "detour.move_menu",
+  "action_id": "local.replace",
   "params": {
     "target": {
       "mode": "groups",
@@ -75,18 +72,70 @@ Registered recipe action:
         "PG_AUTO_0"
       ]
     },
-    "selected_moves": [
-      {
-        "move_id": "cand_0_mid_0",
-        "profile": "balanced_local"
-      }
-    ]
+    "scope_profile": "normal",
+    "cell_scope": "comb_only",
+    "placement_directive": "ExtraTimingOpt",
+    "route_mode": "full_no_timing_relaxation"
   },
-  "rationale": "Try the selected detour move candidate from the opportunity menu."
+  "rationale": "Locally re-place a safe CLB scope around the selected group."
 }
-Rules:
-action_id must be a registered executable action such as local.replace, load.split, hardblock.lut_ff_clone, hardblock.neighbour_repair, detour.move_menu, route.region_repair, or hardblock.interface_reroute.
-params must match that action's schema exactly.
+
+Direct custom action: hardblock.neighbour_repair
+{
+  "kind": "choose_action",
+  "action_id": "hardblock.neighbour_repair",
+  "params": {
+    "target": {
+      "mode": "groups",
+      "group_ids": [
+        "PG_AUTO_0"
+      ]
+    },
+    "scope_profile": "normal_interface",
+    "placement_directive": "ExtraTimingOpt",
+    "route_mode": "full_no_timing_relaxation"
+  },
+  "rationale": "Repair movable soft logic near fixed hardblock interfaces."
+}
+
+Direct custom action: route.region_repair
+{
+  "kind": "choose_action",
+  "action_id": "route.region_repair",
+  "params": {
+    "target": {
+      "mode": "groups",
+      "group_ids": [
+        "PG_AUTO_0"
+      ]
+    },
+    "ripup_mode": "shared_route_region",
+    "route_mode": "selected_nets_delay"
+  },
+  "rationale": "Reroute the shared route region because the selected group is net-delay and detour dominated."
+}
+
+Direct custom action: hardblock.interface_reroute
+{
+  "kind": "choose_action",
+  "action_id": "hardblock.interface_reroute",
+  "params": {
+    "target": {
+      "mode": "groups",
+      "group_ids": [
+        "PG_AUTO_0"
+      ]
+    },
+    "route_mode": "selected_nets_delay"
+  },
+  "rationale": "Reroute hardblock-interface nets while keeping placement fixed."
+}
+
+Rules for choose_action:
+target.mode is most_critical_group or groups. For groups, use available group IDs. For most_critical_group, omit group_ids.
+Optional followup may be added inside params for any custom action, for example:
+{"directive":"ComprehensivePhysOpt","required_local_delta_fmax_mhz_at_least":-3.0}
+Use only the strategic fields shown above, or the fields shown in the latest menu-response instructions.
 
 Stop:
 {

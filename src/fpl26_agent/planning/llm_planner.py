@@ -4,6 +4,7 @@ import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import Any
 
 from fpl26_agent.llm.clients import LlmBackend, LlmRequest, LlmResponse
@@ -550,6 +551,7 @@ class LlmPlanner(ActionPlanner):
                     records=cached_records,
                     status="reused_cached_feature_response",
                     allow_more_features=feature_request_rounds < max_rounds,
+                    prompt_mode=_prompt_mode_name(self.llm_config),
                 ),
                 message_kind="feature_result_cached",
                 counts_as_round=False,
@@ -620,6 +622,7 @@ class LlmPlanner(ActionPlanner):
                 records=result_records,
                 status="fresh_feature_response",
                 allow_more_features=(feature_request_rounds + 1) < max_rounds,
+                prompt_mode=_prompt_mode_name(self.llm_config),
             ),
             message_kind="feature_result",
             counts_as_round=True,
@@ -675,6 +678,7 @@ class LlmPlanner(ActionPlanner):
                 ),
                 status="fresh_recipe_opportunity_response",
                 allow_more_features=(feature_request_rounds + 1) < max_rounds,
+                prompt_mode=_prompt_mode_name(self.llm_config),
             ),
             message_kind="feature_result",
             counts_as_round=True,
@@ -1381,10 +1385,8 @@ def _kind_matches(kind: str | None, expected: str) -> bool:
 def _recipe_opportunity_boundary_payload(
     intent: RequestRecipeOpportunitiesIntent,
 ) -> dict[str, Any]:
-    settings = dict(intent.settings)
     base = {
         "group_ids": list(intent.group_ids),
-        **settings,
     }
     if intent.recipe == "load_split":
         return {"kind": "get_load_split_opportunities", **base}
@@ -1536,9 +1538,6 @@ def _recipe_opportunity_shape() -> dict[str, Any]:
         "kind": "request_recipe_opportunities",
         "recipe": "detour_move",
         "group_ids": ["PG_AUTO_0"],
-        "settings": {
-            "max_candidates_per_group": 8,
-        },
     }
 
 
@@ -1572,7 +1571,7 @@ def _debug_shape_note(debug: bool) -> str:
 
 
 def _json_example(payload: Mapping[str, Any]) -> str:
-    return json.dumps(payload, indent=2, sort_keys=True)
+    return json.dumps(payload, indent=2, sort_keys=False)
 
 
 def _invalid_response_excerpt(raw_response: str) -> str:
@@ -1645,26 +1644,458 @@ def _feature_result_message(
     records: Sequence[Mapping[str, Any]],
     status: str,
     allow_more_features: bool,
+    prompt_mode: str,
 ) -> str:
+    display_records = _display_feature_records(
+        records,
+        is_recipe_opportunity=status == "fresh_recipe_opportunity_response",
+    )
     payload = {
         "kind": "feature_result",
         "status": status,
         "request": dict(request_payload),
-        "records": [dict(record) for record in records],
+        "records": display_records,
     }
     next_step = (
-        "You may return exactly one action, stop, or another request_more_features JSON object if more evidence is still necessary."
+        "You may return exactly one action, stop, another request_more_features JSON object, or another request_recipe_opportunities JSON object if more current-state evidence is still necessary."
         if allow_more_features
         else "Return exactly one action or stop JSON object using the evidence already in this conversation."
     )
-    return "\n\n".join(
-        (
-            "Controller feature result:",
-            json.dumps(payload, indent=2, sort_keys=True),
-            next_step,
-            "No markdown. No prose outside the JSON response.",
+    parts = [
+        "Controller feature result:",
+        json.dumps(payload, indent=2, sort_keys=False),
+    ]
+    if status == "fresh_recipe_opportunity_response":
+        followup_text = _recipe_opportunity_followup_text(
+            request_payload,
+            records,
+            prompt_mode=prompt_mode,
         )
+        if followup_text:
+            parts.append(followup_text)
+    parts.extend((next_step, "No markdown. No prose outside the JSON response."))
+    return "\n\n".join(parts)
+
+
+def _display_feature_records(
+    records: Sequence[Mapping[str, Any]],
+    *,
+    is_recipe_opportunity: bool,
+) -> list[Mapping[str, Any]]:
+    if not is_recipe_opportunity:
+        return [dict(record) for record in records]
+    return [
+        _order_recipe_opportunity_record(_strip_recipe_planner_knobs(record))
+        for record in records
+    ]
+
+
+def _strip_recipe_planner_knobs(value: Any) -> Any:
+    hidden_keys = {
+        "max_paths_per_group",
+        "max_candidates_per_group",
+        "max_candidates",
+        "slack_window_ns",
+        "high_fanout_min",
+        "lut_spread_min_fanout",
+        "lut_spread_max_fanout",
+        "lut_spread_min_tiles",
+        "critical_ff_min_fanout",
+        "max_split_factor",
+        "lut_max_split_factor",
+        "critical_ff_max_split_factor",
+        "min_fanout",
+        "max_fanout",
+        "min_detour_ratio",
+    }
+    if isinstance(value, Mapping):
+        return {
+            str(key): _strip_recipe_planner_knobs(item)
+            for key, item in value.items()
+            if str(key) not in hidden_keys
+        }
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return [_strip_recipe_planner_knobs(item) for item in value]
+    return value
+
+
+def _order_recipe_opportunity_record(value: Any) -> Any:
+    if not isinstance(value, Mapping):
+        return value
+    recipe = str(value.get("recipe") or "")
+    return _order_mapping(
+        {
+            str(key): _order_recipe_opportunity_value(recipe, str(key), item)
+            for key, item in value.items()
+        },
+        ("recipe", "opportunities"),
     )
+
+
+def _order_recipe_opportunity_value(recipe: str, key: str, value: Any) -> Any:
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return [
+            _order_recipe_opportunity_value(recipe, _singular_key(key), item)
+            for item in value
+        ]
+    if not isinstance(value, Mapping):
+        return value
+    if key == "opportunities":
+        return _order_opportunities(recipe, value)
+    if key == "candidate":
+        return _order_candidate(recipe, value)
+    if key == "move_option":
+        return _order_detour_move_option(value)
+    if key == "profile":
+        return _order_detour_profile(value)
+    return _order_common_nested_mapping(key, value)
+
+
+def _order_opportunities(recipe: str, value: Mapping[str, Any]) -> dict[str, Any]:
+    if recipe == "load_split":
+        keys = ("group_ids", "families", "candidates")
+    elif recipe == "detour_move":
+        keys = ("group_ids", "profiles", "candidates")
+    elif recipe == "hardblock_lut_ff_clone":
+        keys = ("group_ids", "families", "candidates")
+    else:
+        keys = ("group_ids", "candidates")
+    converted = {
+        str(key): _order_recipe_opportunity_value(recipe, str(key), item)
+        for key, item in value.items()
+    }
+    return _order_mapping(converted, keys)
+
+
+def _order_candidate(recipe: str, value: Mapping[str, Any]) -> dict[str, Any]:
+    converted = {
+        str(key): _order_recipe_opportunity_value(recipe, str(key), item)
+        for key, item in value.items()
+    }
+    if recipe == "load_split":
+        keys = (
+            "candidate_id",
+            "group_id",
+            "family",
+            "net",
+            "driver",
+            "path_context",
+            "fanout",
+            "sink_geometry",
+            "routing",
+            "split_factor_range",
+        )
+    elif recipe == "detour_move":
+        keys = (
+            "candidate_id",
+            "group_id",
+            "path",
+            "branch",
+            "positions",
+            "move_options",
+        )
+    elif recipe == "hardblock_lut_ff_clone":
+        keys = (
+            "candidate_id",
+            "group_id",
+            "family",
+            "path",
+            "hardblock",
+            "soft_cell",
+            "interface_net",
+            "geometry",
+            "clone_scope_options",
+        )
+    else:
+        keys = ("candidate_id", "group_id")
+    return _order_mapping(converted, keys)
+
+
+def _order_detour_move_option(value: Mapping[str, Any]) -> dict[str, Any]:
+    converted = {
+        str(key): _order_recipe_opportunity_value("detour_move", str(key), item)
+        for key, item in value.items()
+    }
+    return _order_mapping(
+        converted,
+        (
+            "move_id",
+            "side",
+            "cell",
+            "cell_type",
+            "from_site",
+            "from_bel",
+            "from_xy",
+            "counterpart_xy",
+            "impacted_nets",
+            "profiles",
+        ),
+    )
+
+
+def _order_detour_profile(value: Mapping[str, Any]) -> dict[str, Any]:
+    converted = {
+        str(key): _order_recipe_opportunity_value("detour_move", str(key), item)
+        for key, item in value.items()
+    }
+    return _order_mapping(
+        converted,
+        (
+            "profile",
+            "candidate_target_count",
+            "chosen_move_distance_tiles",
+            "chosen_critical_gain_tiles",
+            "chosen_incident_growth_tiles",
+            "chosen_max_single_net_growth_tiles",
+        ),
+    )
+
+
+def _order_common_nested_mapping(key: str, value: Mapping[str, Any]) -> dict[str, Any]:
+    converted = {
+        str(item_key): _order_recipe_opportunity_value("", str(item_key), item)
+        for item_key, item in value.items()
+    }
+    keys_by_name = {
+        "driver": ("kind", "type", "cell", "site", "xy"),
+        "soft_cell": ("kind", "type", "xy"),
+        "hardblock": ("kind", "pin_role", "xy"),
+        "path": ("rank", "slack_ns", "worst_rank", "worst_path_rank", "worst_slack_ns", "appears_in_path_count"),
+        "path_context": ("worst_path_rank", "worst_slack_ns", "appears_in_path_count"),
+        "fanout": ("total", "critical_sink_count"),
+        "interface_net": (
+            "fanout",
+            "critical_sink_count",
+            "load_bbox_tiles",
+            "routed_length_tiles",
+            "route_tile_count",
+        ),
+        "routing": (
+            "routed_length_tiles",
+            "route_spread_tiles",
+            "route_tile_count",
+            "pip_count",
+        ),
+        "sink_geometry": (
+            "centroid_xy",
+            "median_xy",
+            "bbox_tiles",
+            "driver_to_centroid",
+            "driver_distance_tiles",
+            "critical_sink_geometry",
+            "quadrant_counts_from_driver",
+            "coarse_occupancy",
+        ),
+        "critical_sink_geometry": ("bbox_tiles", "driver_distance_tiles"),
+        "coarse_occupancy": ("grid", "occupied_cells"),
+        "occupied_cell": ("cell", "sink_count", "critical_sink_count"),
+        "bbox_tiles": ("width", "height", "min_x", "max_x", "min_y", "max_y"),
+        "load_bbox_tiles": ("width", "height", "min_x", "max_x", "min_y", "max_y"),
+        "driver_to_centroid": ("dx", "dy", "manhattan_tiles"),
+        "driver_distance_tiles": ("median", "p90", "max"),
+        "quadrant_counts_from_driver": ("near", "ne", "nw", "se", "sw"),
+        "branch": (
+            "detour_ratio",
+            "routed_length_tiles",
+            "direct_distance_tiles",
+            "fanout",
+            "appears_in_path_count",
+        ),
+        "positions": ("source_xy", "sink_xy", "span_tiles"),
+        "impacted_nets": ("count", "fanout_median", "fanout_max"),
+        "geometry": ("soft_to_hardblock_tiles", "route_detour_ratio"),
+        "profiles": ("tight_local", "balanced_local", "detour_aggressive", "incident_safe"),
+    }
+    return _order_mapping(converted, keys_by_name.get(key, ()))
+
+
+def _singular_key(key: str) -> str:
+    if key == "candidates":
+        return "candidate"
+    if key == "move_options":
+        return "move_option"
+    if key == "profiles":
+        return "profile"
+    if key == "occupied_cells":
+        return "occupied_cell"
+    return key
+
+
+def _order_mapping(
+    value: Mapping[str, Any],
+    preferred_keys: Sequence[str],
+) -> dict[str, Any]:
+    result: dict[str, Any] = {}
+    for key in preferred_keys:
+        if key in value:
+            result[key] = value[key]
+    for key, item in value.items():
+        if key not in result:
+            result[key] = item
+    return result
+
+
+def _recipe_opportunity_followup_text(
+    request_payload: Mapping[str, Any],
+    records: Sequence[Mapping[str, Any]],
+    *,
+    prompt_mode: str,
+) -> str:
+    recipe = request_payload.get("recipe")
+    candidate_count = _recipe_opportunity_candidate_count(records)
+    group_ids = _request_group_ids(request_payload)
+    if candidate_count <= 0:
+        return (
+            "No applicable candidates were returned for this recipe request. "
+            "You may request another recipe menu, request more features, choose "
+            "any available action, or stop."
+        )
+    template = _recipe_opportunity_template(prompt_mode, str(recipe))
+    if recipe == "load_split":
+        return template.format(
+            group_ids_json=json.dumps(group_ids, indent=2),
+            example_json=_json_example(
+                {
+                    "kind": "choose_action",
+                    "action_id": "load.split",
+                    "params": {
+                        "target": {
+                            "mode": "groups",
+                            "group_ids": group_ids,
+                        },
+                        "candidate_id": "use_one_candidate_id_from_the_menu",
+                        "split_factor": 2,
+                        "route_mode": "selected_nets_delay",
+                        "followup": {
+                            "directive": "ComprehensivePhysOpt",
+                            "required_local_delta_fmax_mhz_at_least": -3.0,
+                        },
+                    },
+                    "rationale": (
+                        "Explain why this menu candidate and split factor "
+                        "match the current limiter."
+                    ),
+                }
+            )
+        )
+    if recipe == "detour_move":
+        return template.format(
+            group_ids_json=json.dumps(group_ids, indent=2),
+            example_json=_json_example(
+                {
+                    "kind": "choose_action",
+                    "action_id": "detour.move_menu",
+                    "params": {
+                        "target": {
+                            "mode": "groups",
+                            "group_ids": group_ids,
+                        },
+                        "selected_moves": [
+                            {
+                                "move_id": "use_one_move_id_from_the_menu",
+                                "profile": "balanced_local",
+                            }
+                        ],
+                        "route_mode": "full_no_timing_relaxation",
+                        "followup": {
+                            "directive": "ComprehensivePhysOpt",
+                            "required_local_delta_fmax_mhz_at_least": -3.0,
+                        },
+                    },
+                    "rationale": (
+                        "Explain why the selected local move profile "
+                        "matches the detour evidence."
+                    ),
+                }
+            )
+        )
+    if recipe == "hardblock_lut_ff_clone":
+        return template.format(
+            group_ids_json=json.dumps(group_ids, indent=2),
+            example_json=_json_example(
+                {
+                    "kind": "choose_action",
+                    "action_id": "hardblock.lut_ff_clone",
+                    "params": {
+                        "target": {
+                            "mode": "groups",
+                            "group_ids": group_ids,
+                        },
+                        "candidate_id": "use_one_candidate_id_from_the_menu",
+                        "clone_scope": "rw_auto_split_hardblock_interface_net",
+                        "route_mode": "selected_nets_delay",
+                        "followup": {
+                            "directive": "ComprehensivePhysOpt",
+                            "required_local_delta_fmax_mhz_at_least": -3.0,
+                        },
+                    },
+                    "rationale": (
+                        "Explain why this fixed-hardblock interface clone "
+                        "matches the current limiter."
+                    ),
+                }
+            )
+        )
+    return "Use only candidate IDs shown in this recipe menu if you choose a follow-up action."
+
+
+def _recipe_opportunity_template(prompt_mode: str, recipe: str) -> str:
+    filename_by_recipe = {
+        "load_split": "load_split_menu_response.txt",
+        "detour_move": "detour_move_menu_response.txt",
+        "hardblock_lut_ff_clone": "hardblock_lut_ff_clone_menu_response.txt",
+    }
+    filename = filename_by_recipe.get(recipe)
+    if filename is None:
+        return "{example_json}"
+    path = _prompt_template_root() / prompt_mode / filename
+    try:
+        return path.read_text(encoding="utf-8").strip()
+    except FileNotFoundError:
+        return "{example_json}"
+
+
+def _prompt_template_root() -> Path:
+    return Path(__file__).resolve().parents[1] / "llm" / "prompt_templates"
+
+
+def _request_group_ids(request_payload: Mapping[str, Any]) -> list[str]:
+    group_ids = request_payload.get("group_ids")
+    if isinstance(group_ids, Sequence) and not isinstance(
+        group_ids, (str, bytes, bytearray)
+    ):
+        result = [str(group_id) for group_id in group_ids if isinstance(group_id, str)]
+        if result:
+            return result
+    return ["PG_AUTO_0"]
+
+
+def _recipe_opportunity_candidate_count(records: Sequence[Mapping[str, Any]]) -> int:
+    total = 0
+    for record in records:
+        opportunities = record.get("opportunities") if isinstance(record, Mapping) else None
+        total += _candidate_count_in(opportunities)
+    return total
+
+
+def _candidate_count_in(value: Any) -> int:
+    if isinstance(value, Mapping):
+        if isinstance(value.get("candidate_id"), str) or isinstance(
+            value.get("move_id"), str
+        ):
+            return 1
+        total = 0
+        for key, item in value.items():
+            if key == "candidates" and isinstance(item, Sequence) and not isinstance(
+                item, (str, bytes, bytearray)
+            ):
+                total += len(item)
+            else:
+                total += _candidate_count_in(item)
+        return total
+    if isinstance(value, Sequence) and not isinstance(value, (str, bytes, bytearray)):
+        return sum(_candidate_count_in(item) for item in value)
+    return 0
 
 
 def _feature_budget_message(
@@ -1689,7 +2120,7 @@ def _feature_budget_message(
                 "request_not_dispatched": dict(request_payload),
             },
             indent=2,
-            sort_keys=True,
+            sort_keys=False,
         ),
         "Use the evidence already in this conversation. Return exactly one action or stop JSON object.",
         "Valid output shapes:",
@@ -1719,12 +2150,12 @@ def _feature_request_error_message(
                 "boundary_response": response.to_json_dict(),
             },
             indent=2,
-            sort_keys=True,
+            sort_keys=False,
         ),
     ]
     if include_feature_request:
         parts.append(
-            "Return exactly one action, stop, or corrected request_more_features JSON object."
+            "Return exactly one action, stop, corrected request_more_features JSON object, or corrected request_recipe_opportunities JSON object."
         )
     else:
         parts.append(
@@ -1755,7 +2186,7 @@ def _action_validation_followup_text(
                 "error": error,
             },
             indent=2,
-            sort_keys=True,
+            sort_keys=False,
         ),
         "Return exactly one corrected action or stop JSON object.",
         "Valid output shapes:",
@@ -1812,16 +2243,27 @@ def _feature_request_round_limit(config: Any) -> int:
 
 
 def _effective_prompt_flags(config: Any) -> tuple[bool, bool, bool]:
-    mode = getattr(config, "prompt_mode", PROMPT_MODE_FULL)
-    if not isinstance(mode, str):
-        raise ValueError("llm prompt_mode must be a string")
-    mode = mode.strip()
+    mode = _prompt_mode_name(config)
     if mode == PROMPT_MODE_FULL:
         return (True, True, True)
     if mode == PROMPT_MODE_NO_TEMP_NO_PATH_CHOOSE:
         return (False, False, True)
     if mode == PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP:
         return (False, False, False)
+    raise ValueError(f"unsupported llm prompt_mode: {mode}")
+
+
+def _prompt_mode_name(config: Any) -> str:
+    mode = getattr(config, "prompt_mode", PROMPT_MODE_FULL)
+    if not isinstance(mode, str):
+        raise ValueError("llm prompt_mode must be a string")
+    mode = mode.strip()
+    if mode in {
+        PROMPT_MODE_FULL,
+        PROMPT_MODE_NO_TEMP_NO_PATH_CHOOSE,
+        PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP,
+    }:
+        return mode
     raise ValueError(f"unsupported llm prompt_mode: {mode}")
 
 

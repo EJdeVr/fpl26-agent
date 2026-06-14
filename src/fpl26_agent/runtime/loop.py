@@ -4,6 +4,7 @@ from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from pathlib import Path
 import time
+import traceback
 from typing import Any
 
 from fpl26_agent.actions import (
@@ -500,24 +501,31 @@ def _execute_action_attempt(
         reason=prepared_action.action_id,
     )
     action_started = time.perf_counter()
-    execution = executable_action.execute(
-        ActionExecutionRequest(
-            context=context,
-            prepared=prepared_action,
-            iteration_index=iteration,
-            measurement_before=current_measurement,
-            candidate_path=scratch_path,
-            vivado_session=active_vivado,
-            rw_worker=active_rw,
-            critical_paths=current_measurement.critical_paths,
-            policy_thresholds=context.policy_thresholds,
-            source_checkpoint_identity=source_checkpoint_identity,
-            artifact_dir=_action_artifact_dir(
+    try:
+        execution = executable_action.execute(
+            ActionExecutionRequest(
                 context=context,
-                candidate_id=candidate_id,
-            ),
+                prepared=prepared_action,
+                iteration_index=iteration,
+                measurement_before=current_measurement,
+                candidate_path=scratch_path,
+                vivado_session=active_vivado,
+                rw_worker=active_rw,
+                critical_paths=current_measurement.critical_paths,
+                policy_thresholds=context.policy_thresholds,
+                source_checkpoint_identity=source_checkpoint_identity,
+                artifact_dir=_action_artifact_dir(
+                    context=context,
+                    candidate_id=candidate_id,
+                ),
+            )
         )
-    )
+    except Exception as exc:
+        execution = _action_execution_exception_result(
+            prepared_action=prepared_action,
+            scratch_path=scratch_path,
+            exc=exc,
+        )
     recipe_runtime_sec = time.perf_counter() - action_started
     planner_records.append(_action_execution_record(iteration, execution))
     equivalence_mode = _action_equivalence_mode(prepared_action)
@@ -827,6 +835,7 @@ def _prompt_history_action_result(
         "post_action_note",
         "tool_failure_detail",
         "tool_failure_note",
+        "physopt_report_summary",
         "target_group_results",
         "critical_region_summary",
     )
@@ -973,12 +982,47 @@ def _failed_candidate_result(
         promoted=False,
         rejection_reason=rejection_reason,
         rollback_source=rollback_source,
-        equivalence_required=True,
+        equivalence_required=equivalence_mode != EquivalenceMode.NOT_RUN,
         equivalence_mode=equivalence_mode,
         equivalence_ok=None,
         equivalence_outcome=EquivalenceOutcome.NOT_RUN,
         equivalence_artifact_path=None,
     )
+
+
+def _action_execution_exception_result(
+    *,
+    prepared_action: PreparedAction,
+    scratch_path: Path,
+    exc: Exception,
+) -> ActionExecutionResult:
+    failure_detail = _compact_exception_detail(exc)
+    return ActionExecutionResult(
+        action_id=prepared_action.action_id,
+        attempt_key=prepared_action.attempt_key,
+        mutated=False,
+        candidate_path=scratch_path,
+        candidate_source="unknown",
+        provenance={
+            "scope_data": {
+                "failure_detail": failure_detail,
+                "failure_stage": "action_execute_exception",
+            }
+        },
+        evidence={"failure_detail": failure_detail},
+        action_params=dict(prepared_action.params),
+        failure_reason="action_execution_exception",
+    )
+
+
+def _compact_exception_detail(exc: Exception) -> str:
+    lines = [
+        line.strip()
+        for line in traceback.format_exception_only(type(exc), exc)
+        if line.strip()
+    ]
+    detail = " ".join(lines) or f"{type(exc).__name__}: {exc}"
+    return detail[:900]
 
 
 def _prompt_attempt_record(

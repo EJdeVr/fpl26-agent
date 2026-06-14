@@ -81,15 +81,26 @@ def build_prompt_attempt_summary(
     rejection_reason = _string_or_none(candidate.get("rejection_reason"))
     if rejection_reason:
         record["rejection_reason"] = rejection_reason
-        record["post_action_note"] = "candidate rejected; design state rolled back"
+        record["post_action_note"] = _post_action_note_for_rejection(
+            rejection_reason,
+            candidate.get("iteration"),
+        )
         failure_detail = _tool_failure_detail(scope_data)
         if failure_detail is not None:
             record["tool_failure_detail"] = failure_detail
         failure_note = _tool_failure_note(failure_detail)
         if failure_note is not None:
             record["tool_failure_note"] = failure_note
+    followup_result = _custom_followup_result(scope_data, global_before)
+    if followup_result:
+        record["custom_followup_result"] = followup_result
+    physopt_report_summary = _physopt_report_summary(scope_data)
+    if physopt_report_summary:
+        record["physopt_report_summary"] = physopt_report_summary
     if candidate.get("outcome") == "ACCEPTED_NEUTRAL":
-        record["neutral_result_note"] = _ACCEPTED_NEUTRAL_RESULT_NOTE
+        record["neutral_result_note"] = _accepted_neutral_result_note(
+            physopt_report_summary
+        )
     target_group_results = _target_group_results(scope_data)
     if target_group_results:
         record["target_group_results"] = target_group_results
@@ -213,6 +224,8 @@ def _ordered_attempt_record(record: Mapping[str, Any]) -> dict[str, Any]:
         "post_action_note",
         "tool_failure_detail",
         "tool_failure_note",
+        "custom_followup_result",
+        "physopt_report_summary",
         "target_group_results",
         "critical_region_summary",
     )
@@ -231,9 +244,61 @@ def _scope_data(provenance: Mapping[str, Any] | None) -> Mapping[str, Any]:
     return scope_data if isinstance(scope_data, Mapping) else {}
 
 
+def _post_action_note_for_rejection(
+    rejection_reason: str,
+    iteration: Any,
+) -> str:
+    if rejection_reason == "physopt_no_design_change":
+        return (
+            "Vivado phys_opt_design completed, but report_phys_opt recorded zero "
+            "physical optimization edits and the measured Fmax delta was within "
+            "the no-change tolerance. Design state did not meaningfully mutate; "
+            "continue using the previous feature snapshot for analysis."
+        )
+    return "candidate rejected; design state rolled back"
+
+
 def _is_physopt_action(candidate: Mapping[str, Any]) -> bool:
     action_id = candidate.get("action_id")
     return action_id in {"physopt.design", "physopt.directive"}
+
+
+def _physopt_report_summary(scope_data: Mapping[str, Any]) -> dict[str, Any]:
+    value = scope_data.get("physopt_report_summary")
+    if not isinstance(value, Mapping):
+        return {}
+    result: dict[str, Any] = {}
+    for key in (
+        "did_mutate",
+        "total_reported_actions",
+        "action_counts",
+        "reported_wns_change_ns",
+    ):
+        if key in value:
+            result[key] = _json_ready_without_forbidden(value[key])
+    return result
+
+
+def _accepted_neutral_result_note(
+    physopt_report_summary: Mapping[str, Any],
+) -> str:
+    did_mutate = physopt_report_summary.get("did_mutate")
+    if did_mutate is False:
+        return (
+            "Fmax was effectively unchanged and Vivado report_phys_opt recorded "
+            "zero physical optimization edits. Use the previous feature snapshot "
+            "for analysis."
+        )
+    if did_mutate is True:
+        total = _int_or_none(physopt_report_summary.get("total_reported_actions"))
+        count_text = "" if total is None else f" ({total} reported edit actions)"
+        return (
+            "Fmax was effectively unchanged, but Vivado report_phys_opt recorded "
+            f"physical optimization edits{count_text}. Treat this as an edited "
+            "neutral design state: something changed, but the contest-clock Fmax "
+            "frontier did not improve."
+        )
+    return _ACCEPTED_NEUTRAL_RESULT_NOTE
 
 
 def _critical_region_summary(
@@ -465,6 +530,71 @@ def _tool_failure_note(failure_detail: str | None) -> str | None:
             "session; choose an action without a temporary clock target."
         )
     return None
+
+
+def _custom_followup_result(
+    scope_data: Mapping[str, Any],
+    global_before: Mapping[str, Any],
+) -> dict[str, Any]:
+    followup = scope_data.get("followup")
+    if not isinstance(followup, Mapping):
+        return {}
+    local_metrics = scope_data.get("local_metrics")
+    followup_metrics = scope_data.get("followup_metrics")
+    failure_detail = _string_or_none(scope_data.get("failure_detail"))
+    local_delta = _followup_local_delta_fmax_mhz(
+        global_before=global_before,
+        local_metrics=local_metrics if isinstance(local_metrics, Mapping) else {},
+    )
+    result: dict[str, Any] = {}
+    directive = _string_or_none(followup.get("directive"))
+    if directive is not None:
+        result["directive"] = directive
+    threshold = _number_or_none(
+        followup.get("required_local_delta_fmax_mhz_at_least")
+    )
+    if threshold is not None:
+        result["required_local_delta_fmax_mhz_at_least"] = threshold
+    if local_delta is not None:
+        result["local_delta_fmax_mhz"] = _rounded_delta_fmax_mhz(local_delta)
+    if isinstance(followup_metrics, Mapping) and followup_metrics:
+        result["status"] = "ran"
+        followup_delta = _followup_final_delta_fmax_mhz(
+            local_metrics=local_metrics if isinstance(local_metrics, Mapping) else {},
+            followup_metrics=followup_metrics,
+        )
+        if followup_delta is not None:
+            result["followup_delta_fmax_mhz"] = _rounded_delta_fmax_mhz(followup_delta)
+        return result
+    if failure_detail and "custom_followup_local_delta_gate_not_met" in failure_detail:
+        result["status"] = "gate_not_met"
+        return result
+    result["status"] = "not_reached"
+    return result
+
+
+def _followup_local_delta_fmax_mhz(
+    *,
+    global_before: Mapping[str, Any],
+    local_metrics: Mapping[str, Any],
+) -> float | None:
+    before_fmax = _number_or_none(global_before.get("fmax_mhz"))
+    local_fmax = _number_or_none(local_metrics.get("fmax_mhz"))
+    if before_fmax is None or local_fmax is None:
+        return None
+    return local_fmax - before_fmax
+
+
+def _followup_final_delta_fmax_mhz(
+    *,
+    local_metrics: Mapping[str, Any],
+    followup_metrics: Mapping[str, Any],
+) -> float | None:
+    local_fmax = _number_or_none(local_metrics.get("fmax_mhz"))
+    followup_fmax = _number_or_none(followup_metrics.get("fmax_mhz"))
+    if local_fmax is None or followup_fmax is None:
+        return None
+    return followup_fmax - local_fmax
 
 
 def _json_dict_without_forbidden(value: Mapping[str, Any]) -> dict[str, Any]:

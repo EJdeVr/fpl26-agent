@@ -15,8 +15,11 @@ from fpl26_agent.recipes.base import (
 )
 from fpl26_agent.recipes.local_physical_common import (
     CUSTOM_ROUTE_MODES,
+    CustomRecipeFollowup,
     candidate_group_ids,
+    normalize_custom_followup,
     resolve_target_group_ids,
+    run_custom_followup_if_allowed,
     write_json,
 )
 from fpl26_agent.sessions.vivado_session import tcl_word
@@ -44,6 +47,7 @@ class LoadSplitRecipe(Recipe):
         repair_stdout: str | None = None
         repair_records: Mapping[str, Any] | None = None
         local_metrics: Mapping[str, Any] | None = None
+        followup_metrics: Mapping[str, Any] | None = None
         try:
             if request.rw_worker is None:
                 raise ValueError("load_split_requires_rapidwright")
@@ -123,6 +127,14 @@ class LoadSplitRecipe(Recipe):
             local_metrics = asdict(
                 request.vivado_session.query_contest_clock(request.contest_clock)
             )
+            followup_outcome = run_custom_followup_if_allowed(
+                request=request,
+                followup=normalized.followup,
+                local_metrics=local_metrics,
+                artifact_dir=artifact_dir,
+                timeout_sec=normalized.timeout_sec,
+            )
+            followup_metrics = followup_outcome.followup_metrics
             request.vivado_session.save_checkpoint(request.scratch_checkpoint_path)
             fast_gate = request.vivado_session.run_fast_gate()
         except Exception as exc:
@@ -133,6 +145,7 @@ class LoadSplitRecipe(Recipe):
                 apply_result=apply_result,
                 repair_records=repair_records,
                 local_metrics=local_metrics,
+                followup_metrics=followup_metrics,
                 failure_detail=f"{exc.__class__.__name__}: {exc}",
                 failure_reason_code=(
                     LOAD_SPLIT_NOT_APPLICABLE
@@ -149,6 +162,7 @@ class LoadSplitRecipe(Recipe):
             apply_result=apply_result,
             repair_records=repair_records,
             local_metrics=local_metrics,
+            followup_metrics=followup_metrics,
             failure_detail=None,
             failure_reason_code=None,
         )
@@ -165,7 +179,11 @@ class LoadSplitNormalizedParams:
         self.__dict__.update(kwargs)
 
     def to_scope_data(self) -> dict[str, Any]:
-        return dict(self.__dict__)
+        result = dict(self.__dict__)
+        followup = result.get("followup")
+        if hasattr(followup, "to_dict") and callable(followup.to_dict):
+            result["followup"] = followup.to_dict()
+        return result
 
 
 def normalize_load_split_params(
@@ -196,6 +214,7 @@ def normalize_load_split_params(
         "critical_ff_max_split_factor",
         "only_use_empty_sites",
         "allow_control_nets",
+        "followup",
     }
     if unexpected:
         raise ValueError("unsupported_load_split_param")
@@ -230,7 +249,7 @@ def normalize_load_split_params(
         ),
         high_fanout_min=_positive_int(params.get("high_fanout_min", 100), "high_fanout_min"),
         lut_spread_min_fanout=_positive_int(
-            params.get("lut_spread_min_fanout", 16),
+            params.get("lut_spread_min_fanout", 4),
             "lut_spread_min_fanout",
         ),
         lut_spread_max_fanout=_positive_int(
@@ -256,6 +275,11 @@ def normalize_load_split_params(
         ),
         only_use_empty_sites=bool(params.get("only_use_empty_sites", True)),
         allow_control_nets=bool(params.get("allow_control_nets", False)),
+        followup=normalize_custom_followup(
+            params.get("followup"),
+            default_required_local_delta_fmax_mhz=-3.0,
+            error_prefix="load_split",
+        ),
         timeout_sec=estimated_runtime_sec,
     )
 
@@ -268,6 +292,7 @@ def _failed_result(
     apply_result: Mapping[str, Any] | None,
     repair_records: Mapping[str, Any] | None,
     local_metrics: Mapping[str, Any] | None,
+    followup_metrics: Mapping[str, Any] | None,
     failure_detail: str,
     failure_reason_code: str,
 ) -> RecipeExecutionResult:
@@ -279,6 +304,7 @@ def _failed_result(
         apply_result=apply_result,
         repair_records=repair_records,
         local_metrics=local_metrics,
+        followup_metrics=followup_metrics,
         failure_detail=failure_detail,
         failure_reason_code=failure_reason_code,
     )
@@ -299,6 +325,7 @@ def _provenance(
     apply_result: Mapping[str, Any] | None,
     repair_records: Mapping[str, Any] | None,
     local_metrics: Mapping[str, Any] | None,
+    followup_metrics: Mapping[str, Any] | None,
     failure_detail: str | None,
     failure_reason_code: str | None,
 ) -> RecipeProvenance:
@@ -313,6 +340,12 @@ def _provenance(
         "apply_result": {} if apply_result is None else dict(apply_result),
         "repair_records": {} if repair_records is None else dict(repair_records),
         "local_metrics": {} if local_metrics is None else dict(local_metrics),
+        "followup_metrics": {} if followup_metrics is None else dict(followup_metrics),
+        "followup": (
+            None
+            if normalized is None or getattr(normalized, "followup", None) is None
+            else normalized.followup.to_dict()
+        ),
         "source_checkpoint_identity": (
             None
             if request.source_checkpoint_identity is None

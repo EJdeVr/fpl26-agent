@@ -115,6 +115,7 @@ def run_dry_scenario(
         "timeline_md": str(paths.timeline_md),
         "timeline_jsonl": str(paths.timeline_jsonl),
         "candidates_jsonl": str(paths.candidates_jsonl),
+        "custom_action_failures_jsonl": str(paths.custom_action_failures_jsonl),
         "metrics_before_json": str(paths.metrics_before_json),
         "metrics_after_json": str(paths.metrics_after_json),
         "planner_trace_jsonl": str(paths.planner_trace_jsonl),
@@ -125,6 +126,7 @@ def run_dry_scenario(
         "input_after": None,
         "final_official": None,
         "candidate_count": 0,
+        "custom_action_failure_count": 0,
         "promoted_count": 0,
         "accepted_neutral_count": 0,
         "stop_reason": stop_reason,
@@ -135,6 +137,7 @@ def run_dry_scenario(
         "preserved_candidate_paths": [],
         "lifecycle_working_best_paths": [],
         "candidate_results": [],
+        "custom_action_failures": [],
         "recipe_provenance_artifact_paths": [],
         "movement_proof_artifact_paths": [],
         "planner_decisions": project_planner_decisions(

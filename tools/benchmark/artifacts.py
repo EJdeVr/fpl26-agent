@@ -6,6 +6,7 @@ from typing import Any, Iterable, Mapping
 
 from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.runtime.results import RuntimeRunResult as RunSummary
+from fpl26_agent.types import ActionId
 from fpl26_agent.utils.json_io import write_json_atomic
 
 try:
@@ -33,6 +34,7 @@ def write_scenario_contract_files(
         timeline_records(events, diagnostics_policy=diagnostics_policy),
     )
     write_jsonl(paths.candidates_jsonl, record.get("candidate_results") or [])
+    write_jsonl(paths.custom_action_failures_jsonl, record.get("custom_action_failures") or [])
     write_json_atomic(paths.metrics_before_json, metrics_before_record(result))
     write_json_atomic(paths.metrics_after_json, metrics_after_record(result))
     write_jsonl(
@@ -163,6 +165,8 @@ def write_scenario_summary(
         if record.get("llm_conversations_jsonl"):
             handle.write(f"- LLM conversations: `{record['llm_conversations_jsonl']}`\n")
         handle.write(f"- Candidates: `{record['candidate_count']}`\n")
+        handle.write(f"- Custom action failures: `{record.get('custom_action_failure_count', 0)}`\n")
+        handle.write(f"- Custom action failures JSONL: `{record.get('custom_action_failures_jsonl')}`\n")
         handle.write(f"- Promoted: `{record['promoted_count'] if record['promoted_count'] is not None else ''}`\n")
         handle.write(f"- Accepted neutral: `{record.get('accepted_neutral_count') if record.get('accepted_neutral_count') is not None else ''}`\n")
         handle.write(f"- Detour plan calls: `{record['event_counts']['rw_detour_move_plan_call_count']}`\n")
@@ -222,6 +226,20 @@ def write_scenario_summary(
                     f"{candidate['outcome']} | {float(candidate['delta_fmax_mhz']):.6f} | "
                     f"{candidate['equivalence_outcome']} | {candidate['rejection_reason'] or ''} |\n"
                 )
+        handle.write("\n## Custom Action Failures\n\n")
+        custom_failures = record.get("custom_action_failures") or []
+        if not custom_failures:
+            handle.write("No custom recipe execution failures were recorded.\n")
+        else:
+            handle.write("| Iteration | Candidate | Action | Failure Reason |\n")
+            handle.write("|---:|---|---|---|\n")
+            for failure in custom_failures:
+                handle.write(
+                    f"| {failure.get('iteration', '')} | "
+                    f"`{failure.get('candidate_id') or ''}` | "
+                    f"`{failure.get('action_id') or ''}` | "
+                    f"{compact_error(failure.get('failure_reason') or '')} |\n"
+                )
         handle.write("\n## Detour Movement Calls\n\n")
         plan_calls = record["event_counts"]["rw_detour_move_plan_calls"]
         apply_calls = record["event_counts"]["rw_detour_move_apply_calls"]
@@ -237,6 +255,143 @@ def write_scenario_summary(
                 handle.write(detour_call_markdown_row("plan", call))
             for call in apply_calls:
                 handle.write(detour_call_markdown_row("apply", call))
+
+
+CUSTOM_RECIPE_ACTION_IDS = {
+    ActionId.LOCAL_REPLACE.value,
+    ActionId.LOAD_SPLIT.value,
+    ActionId.HARDBLOCK_LUT_FF_CLONE.value,
+    ActionId.HARDBLOCK_NEIGHBOUR_REPAIR.value,
+    ActionId.DETOUR_MOVE_MENU.value,
+    ActionId.ROUTE_REGION_REPAIR.value,
+    ActionId.HARDBLOCK_INTERFACE_REROUTE.value,
+}
+
+
+def custom_action_failure_records(result: RunSummary | None) -> list[dict[str, Any]]:
+    if result is None:
+        return []
+    attempts = _attempts_by_iteration_action(result)
+    failures: list[dict[str, Any]] = []
+    for record in _planner_records(result):
+        if record.get("trace_type") != "action_execution":
+            continue
+        execution = _execution_record(record)
+        if not execution:
+            continue
+        action_id = _string_or_none(execution.get("action_id"))
+        if action_id not in CUSTOM_RECIPE_ACTION_IDS:
+            continue
+        failure_reason = _string_or_none(execution.get("failure_reason"))
+        if execution.get("mutated") is not False or not failure_reason:
+            continue
+        iteration = _int_or_none(record.get("iteration"))
+        attempt = attempts.get((iteration, action_id), {})
+        failures.append(
+            {
+                "iteration": iteration,
+                "candidate_id": (
+                    _string_or_none(execution.get("candidate_id"))
+                    or _string_or_none(attempt.get("candidate_id"))
+                ),
+                "action_id": action_id,
+                "failure_reason": failure_reason,
+                "outcome": _string_or_none(attempt.get("outcome")),
+                "rejection_reason": _string_or_none(attempt.get("rejection_reason")),
+                "candidate_path": _string_or_none(execution.get("candidate_path")),
+                "provenance_path": _string_or_none(execution.get("provenance_path")),
+                "movement_proof_path": _string_or_none(execution.get("movement_proof_path")),
+                "action_params": dict(attempt.get("action_params") or {}),
+            }
+        )
+    logged_candidates = {
+        _string_or_none(record.get("candidate_id"))
+        for record in failures
+        if _string_or_none(record.get("candidate_id"))
+    }
+    for candidate in _candidate_records(result):
+        action_id = _string_or_none(candidate.get("action_id"))
+        candidate_id = _string_or_none(candidate.get("candidate_id"))
+        if action_id not in CUSTOM_RECIPE_ACTION_IDS or candidate_id in logged_candidates:
+            continue
+        rejection_reason = _string_or_none(candidate.get("rejection_reason"))
+        if (
+            _string_or_none(candidate.get("outcome")) != "REJECTED"
+            or not rejection_reason
+            or _is_no_fmax_rejection(rejection_reason)
+        ):
+            continue
+        failures.append(
+            {
+                "iteration": _int_or_none(candidate.get("iteration")),
+                "candidate_id": candidate_id,
+                "action_id": action_id,
+                "failure_reason": rejection_reason,
+                "outcome": _string_or_none(candidate.get("outcome")),
+                "rejection_reason": rejection_reason,
+                "candidate_path": _string_or_none(candidate.get("checkpoint_path")),
+                "provenance_path": None,
+                "movement_proof_path": None,
+                "action_params": dict(candidate.get("action_params") or {}),
+            }
+        )
+    return failures
+
+
+def _planner_records(result: RunSummary) -> tuple[Mapping[str, Any], ...]:
+    artifacts = result.artifacts if isinstance(result.artifacts, Mapping) else {}
+    records = artifacts.get("planner_records") or ()
+    return tuple(record for record in records if isinstance(record, Mapping))
+
+
+def _candidate_records(result: RunSummary) -> tuple[Mapping[str, Any], ...]:
+    return tuple(
+        candidate
+        for candidate in result.candidate_records
+        if isinstance(candidate, Mapping)
+    )
+
+
+def _execution_record(record: Mapping[str, Any]) -> Mapping[str, Any]:
+    execution = record.get("execution")
+    if isinstance(execution, Mapping):
+        return execution
+    if record.get("execution_available") is True:
+        return record
+    return {}
+
+
+def _attempts_by_iteration_action(
+    result: RunSummary,
+) -> dict[tuple[int | None, str | None], Mapping[str, Any]]:
+    attempts: dict[tuple[int | None, str | None], Mapping[str, Any]] = {}
+    for attempt in result.action_attempts:
+        item = attempt.to_json_dict() if hasattr(attempt, "to_json_dict") else dict(attempt)
+        attempts[(_int_or_none(item.get("iteration")), _string_or_none(item.get("action_id")))] = item
+    return attempts
+
+
+def _string_or_none(value: Any) -> str | None:
+    if value is None:
+        return None
+    text = str(value)
+    return text if text else None
+
+
+def _int_or_none(value: Any) -> int | None:
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    try:
+        return int(value)
+    except (TypeError, ValueError):
+        return None
+
+
+def _is_no_fmax_rejection(reason: str) -> bool:
+    normalized = reason.strip().lower()
+    return normalized == "no_contest_fmax_gain" or "no_fmax_gain" in normalized
 
 
 def timeline_records(

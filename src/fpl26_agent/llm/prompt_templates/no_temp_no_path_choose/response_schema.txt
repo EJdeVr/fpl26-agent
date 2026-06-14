@@ -46,11 +46,12 @@ Recipe opportunities:
 Rules:
 recipe is one of load_split, detour_move, hardblock_lut_ff_clone.
 Only available group IDs may be requested.
+This request only returns current-state opportunities. It does not mutate the design and does not force the next response to use that recipe.
 
-Registered recipe action:
+Direct custom action: local.replace
 {
   "kind": "choose_action",
-  "action_id": "load.split",
+  "action_id": "local.replace",
   "params": {
     "target": {
       "mode": "groups",
@@ -58,13 +59,70 @@ Registered recipe action:
         "PG_AUTO_0"
       ]
     },
-    "candidate_id": "fanout_0",
-    "split_factor": 2
+    "scope_profile": "normal",
+    "cell_scope": "comb_only",
+    "placement_directive": "ExtraTimingOpt",
+    "route_mode": "full_no_timing_relaxation"
   },
-  "rationale": "Try the selected load-split candidate from the opportunity menu."
+  "rationale": "Locally re-place a safe CLB scope around the selected group."
 }
-Rules:
-action_id must be a registered executable action and params must match its schema exactly.
+
+Direct custom action: hardblock.neighbour_repair
+{
+  "kind": "choose_action",
+  "action_id": "hardblock.neighbour_repair",
+  "params": {
+    "target": {
+      "mode": "groups",
+      "group_ids": [
+        "PG_AUTO_0"
+      ]
+    },
+    "scope_profile": "normal_interface",
+    "placement_directive": "ExtraTimingOpt",
+    "route_mode": "full_no_timing_relaxation"
+  },
+  "rationale": "Repair movable soft logic near fixed hardblock interfaces."
+}
+
+Direct custom action: route.region_repair
+{
+  "kind": "choose_action",
+  "action_id": "route.region_repair",
+  "params": {
+    "target": {
+      "mode": "groups",
+      "group_ids": [
+        "PG_AUTO_0"
+      ]
+    },
+    "ripup_mode": "shared_route_region",
+    "route_mode": "selected_nets_delay"
+  },
+  "rationale": "Reroute the shared route region because the selected group is net-delay and detour dominated."
+}
+
+Direct custom action: hardblock.interface_reroute
+{
+  "kind": "choose_action",
+  "action_id": "hardblock.interface_reroute",
+  "params": {
+    "target": {
+      "mode": "groups",
+      "group_ids": [
+        "PG_AUTO_0"
+      ]
+    },
+    "route_mode": "selected_nets_delay"
+  },
+  "rationale": "Reroute hardblock-interface nets while keeping placement fixed."
+}
+
+Rules for choose_action:
+target.mode is most_critical_group or groups. For groups, use available group IDs. For most_critical_group, omit group_ids.
+Optional followup may be added inside params for any custom action, for example:
+{"directive":"ComprehensivePhysOpt","required_local_delta_fmax_mhz_at_least":-3.0}
+Use only the strategic fields shown above, or the fields shown in the latest menu-response instructions.
 
 Stop:
 {
@@ -78,5 +136,5 @@ In the rationale:
 - State what changed, what stayed similar, and what the last promoted action likely improved, exposed, or left as the active limiter.
 - Explain how close the current limiter likely was to the active WNS/frontier of relevant prior actions.
 - Explain why the chosen action best matches the current evidence.
-- Explain whether the action is a selected option-switch mechanism test, ComprehensivePhysOpt, or a named directive search style.
+- Explain whether the action is a selected option-switch mechanism test, ComprehensivePhysOpt, a named directive search style, or a custom physical experiment.
 - State what outcome would guide the next iteration: new limiter exposed, same fingerprint remaining, meaningful WNS/Fmax gain, or neutral result.

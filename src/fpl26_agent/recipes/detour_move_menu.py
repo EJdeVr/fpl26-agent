@@ -15,7 +15,9 @@ from fpl26_agent.recipes.base import (
 )
 from fpl26_agent.recipes.local_physical_common import (
     CUSTOM_ROUTE_MODES,
+    normalize_custom_followup,
     resolve_target_group_ids,
+    run_custom_followup_if_allowed,
     write_json,
 )
 from fpl26_agent.sessions.vivado_session import tcl_word
@@ -47,6 +49,7 @@ class DetourMoveMenuRecipe(Recipe):
         apply_result: Mapping[str, Any] | None = None
         repair_records: Mapping[str, Any] | None = None
         local_metrics: Mapping[str, Any] | None = None
+        followup_metrics: Mapping[str, Any] | None = None
         try:
             if request.rw_worker is None:
                 raise ValueError("detour_move_menu_requires_rapidwright")
@@ -109,6 +112,14 @@ class DetourMoveMenuRecipe(Recipe):
             local_metrics = asdict(
                 request.vivado_session.query_contest_clock(request.contest_clock)
             )
+            followup_outcome = run_custom_followup_if_allowed(
+                request=request,
+                followup=normalized.followup,
+                local_metrics=local_metrics,
+                artifact_dir=artifact_dir,
+                timeout_sec=normalized.timeout_sec,
+            )
+            followup_metrics = followup_outcome.followup_metrics
             request.vivado_session.save_checkpoint(request.scratch_checkpoint_path)
             fast_gate = request.vivado_session.run_fast_gate()
         except Exception as exc:
@@ -119,6 +130,7 @@ class DetourMoveMenuRecipe(Recipe):
                 apply_result=apply_result,
                 repair_records=repair_records,
                 local_metrics=local_metrics,
+                followup_metrics=followup_metrics,
                 failure_detail=f"{exc.__class__.__name__}: {exc}",
                 failure_reason_code=(
                     DETOUR_MOVE_MENU_NOT_APPLICABLE
@@ -135,6 +147,7 @@ class DetourMoveMenuRecipe(Recipe):
             apply_result=apply_result,
             repair_records=repair_records,
             local_metrics=local_metrics,
+            followup_metrics=followup_metrics,
             failure_detail=None,
             failure_reason_code=None,
         )
@@ -151,7 +164,11 @@ class DetourMoveMenuNormalizedParams:
         self.__dict__.update(kwargs)
 
     def to_scope_data(self) -> dict[str, Any]:
-        return dict(self.__dict__)
+        result = dict(self.__dict__)
+        followup = result.get("followup")
+        if hasattr(followup, "to_dict") and callable(followup.to_dict):
+            result["followup"] = followup.to_dict()
+        return result
 
 
 def normalize_detour_move_menu_params(
@@ -174,6 +191,7 @@ def normalize_detour_move_menu_params(
         "max_total_impacted_nets",
         "max_net_loads",
         "min_detour_ratio",
+        "followup",
     }
     if unexpected:
         raise ValueError("unsupported_detour_move_menu_param")
@@ -214,6 +232,11 @@ def normalize_detour_move_menu_params(
             params.get("min_detour_ratio", 1.0),
             "min_detour_ratio",
         ),
+        followup=normalize_custom_followup(
+            params.get("followup"),
+            default_required_local_delta_fmax_mhz=-3.0,
+            error_prefix="detour_move_menu",
+        ),
         timeout_sec=estimated_runtime_sec,
     )
 
@@ -226,6 +249,7 @@ def _failed_result(
     apply_result: Mapping[str, Any] | None,
     repair_records: Mapping[str, Any] | None,
     local_metrics: Mapping[str, Any] | None,
+    followup_metrics: Mapping[str, Any] | None,
     failure_detail: str,
     failure_reason_code: str,
 ) -> RecipeExecutionResult:
@@ -237,6 +261,7 @@ def _failed_result(
         apply_result=apply_result,
         repair_records=repair_records,
         local_metrics=local_metrics,
+        followup_metrics=followup_metrics,
         failure_detail=failure_detail,
         failure_reason_code=failure_reason_code,
     )
@@ -257,6 +282,7 @@ def _provenance(
     apply_result: Mapping[str, Any] | None,
     repair_records: Mapping[str, Any] | None,
     local_metrics: Mapping[str, Any] | None,
+    followup_metrics: Mapping[str, Any] | None,
     failure_detail: str | None,
     failure_reason_code: str | None,
 ) -> RecipeProvenance:
@@ -271,6 +297,12 @@ def _provenance(
         "apply_result": {} if apply_result is None else dict(apply_result),
         "repair_records": {} if repair_records is None else dict(repair_records),
         "local_metrics": {} if local_metrics is None else dict(local_metrics),
+        "followup_metrics": {} if followup_metrics is None else dict(followup_metrics),
+        "followup": (
+            None
+            if normalized is None or getattr(normalized, "followup", None) is None
+            else normalized.followup.to_dict()
+        ),
         "source_checkpoint_identity": (
             None
             if request.source_checkpoint_identity is None

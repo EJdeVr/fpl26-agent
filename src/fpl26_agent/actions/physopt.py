@@ -347,6 +347,8 @@ def _execution_result(
             "local_timing",
             "global_timing",
             "cleanup_succeeded",
+            "physopt_report_summary",
+            "failure_detail",
         ):
             if key in scope_data:
                 evidence[key] = scope_data[key]

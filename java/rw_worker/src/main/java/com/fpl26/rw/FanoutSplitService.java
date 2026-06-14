@@ -34,7 +34,7 @@ final class FanoutSplitService {
     private static final int DEFAULT_MAX_CANDIDATES_PER_GROUP = 4;
     private static final int DEFAULT_MAX_PATHS_PER_GROUP = 500;
     private static final int DEFAULT_HIGH_FANOUT_MIN = 100;
-    private static final int DEFAULT_LUT_SPREAD_MIN_FANOUT = 16;
+    private static final int DEFAULT_LUT_SPREAD_MIN_FANOUT = 4;
     private static final int DEFAULT_LUT_SPREAD_MAX_FANOUT = 80;
     private static final int DEFAULT_LUT_SPREAD_MIN_TILES = 24;
     private static final int DEFAULT_CRITICAL_FF_MIN_FANOUT = 3;
