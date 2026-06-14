@@ -121,8 +121,6 @@ def _metadata_for(action: ActionId) -> dict[str, Any]:
     if action in {
         ActionId.PHYSOPT_DESIGN,
         ActionId.PHYSOPT_DIRECTIVE,
-        ActionId.LOCAL_REPLACE,
-        ActionId.HARDBLOCK_NEIGHBOUR_REPAIR,
         ActionId.REROUTE_HOT_BRANCH,
         ActionId.REROUTE_SHARED_SUBPATH,
         ActionId.REPLICATE_CLUSTERED_SMALL,
@@ -134,8 +132,10 @@ def _metadata_for(action: ActionId) -> dict[str, Any]:
     }:
         return _metadata(mode=EquivalenceMode.RECIPE_CERTIFICATE)
     if action in {
+        ActionId.LOCAL_REPLACE,
         ActionId.LOAD_SPLIT,
         ActionId.HARDBLOCK_LUT_FF_CLONE,
+        ActionId.HARDBLOCK_NEIGHBOUR_REPAIR,
         ActionId.DETOUR_MOVE_MENU,
     }:
         return _metadata(mode=EquivalenceMode.NOT_RUN)

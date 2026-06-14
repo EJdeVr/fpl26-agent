@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from fpl26_agent.recipes.base import (
-    PHYSICAL_ONLY_RECIPE_EQUIVALENCE,
     RecipeExecutionRequest,
     RecipeExecutionResult,
     RecipeMutationStatus,
@@ -27,7 +26,7 @@ from fpl26_agent.recipes.local_physical_common import (
     write_scope_name_file,
 )
 from fpl26_agent.recipes.physopt_directive import PHYSOPT_ACCEPTED_DIRECTIVE_NAMES
-from fpl26_agent.types import ActionId
+from fpl26_agent.types import ActionId, EquivalenceMode
 
 
 LOCAL_REPLACE_RECIPE_NAME = "local_replace"
@@ -85,7 +84,7 @@ class LocalReplaceNormalizedParams:
 class LocalReplaceRecipe:
     name = LOCAL_REPLACE_RECIPE_NAME
     version = LOCAL_REPLACE_RECIPE_VERSION
-    equivalence_mode = PHYSICAL_ONLY_RECIPE_EQUIVALENCE
+    equivalence_mode = EquivalenceMode.NOT_RUN
 
     def execute(self, request: RecipeExecutionRequest) -> RecipeExecutionResult:
         normalized: LocalReplaceNormalizedParams | None = None
@@ -406,6 +405,7 @@ def _provenance(
         scope_kind=RecipeScopeKind.LOCAL_REPLACE,
         scope_data=scope_data,
         failure_reason_code=failure_reason_code,
+        equivalence_mode=EquivalenceMode.NOT_RUN,
         recipe_version=LOCAL_REPLACE_RECIPE_VERSION,
     )
 

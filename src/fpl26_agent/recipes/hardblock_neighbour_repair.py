@@ -5,7 +5,6 @@ from pathlib import Path
 from typing import Any, Mapping
 
 from fpl26_agent.recipes.base import (
-    PHYSICAL_ONLY_RECIPE_EQUIVALENCE,
     RecipeExecutionRequest,
     RecipeExecutionResult,
     RecipeMutationStatus,
@@ -26,7 +25,7 @@ from fpl26_agent.recipes.local_physical_common import (
     write_scope_name_file,
 )
 from fpl26_agent.recipes.physopt_directive import PHYSOPT_ACCEPTED_DIRECTIVE_NAMES
-from fpl26_agent.types import ActionId
+from fpl26_agent.types import ActionId, EquivalenceMode
 
 
 HARDBLOCK_NEIGHBOUR_RECIPE_NAME = "hardblock_neighbour_repair"
@@ -82,7 +81,7 @@ class HardblockNeighbourRepairNormalizedParams:
 class HardblockNeighbourRepairRecipe:
     name = HARDBLOCK_NEIGHBOUR_RECIPE_NAME
     version = HARDBLOCK_NEIGHBOUR_RECIPE_VERSION
-    equivalence_mode = PHYSICAL_ONLY_RECIPE_EQUIVALENCE
+    equivalence_mode = EquivalenceMode.NOT_RUN
 
     def execute(self, request: RecipeExecutionRequest) -> RecipeExecutionResult:
         normalized: HardblockNeighbourRepairNormalizedParams | None = None
@@ -404,6 +403,7 @@ def _provenance(
         scope_kind=RecipeScopeKind.HARDBLOCK_NEIGHBOUR_REPAIR,
         scope_data=scope_data,
         failure_reason_code=failure_reason_code,
+        equivalence_mode=EquivalenceMode.NOT_RUN,
         recipe_version=HARDBLOCK_NEIGHBOUR_RECIPE_VERSION,
     )
 
