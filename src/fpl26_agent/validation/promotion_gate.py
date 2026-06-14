@@ -642,6 +642,8 @@ def _required_number(value: object, field_name: str) -> float:
 
 
 def _equivalence_rejection_reason(result: EquivalenceResult) -> str | None:
+    if not result.required:
+        return None
     if result.required and result.artifact_path is None:
         return EQUIVALENCE_ARTIFACT_MISSING
     if result.required and result.artifact_path is not None and not result.artifact_path.exists():

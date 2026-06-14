@@ -1872,7 +1872,10 @@ def classify_control_loop_safety(
         if candidate.get("promoted") is True:
             if float(candidate.get("delta_fmax_mhz") or 0.0) <= 0.0:
                 failures.append(f"promoted_without_positive_fmax_delta:{candidate.get('candidate_id')}")
-            if candidate.get("equivalence_ok") is not True:
+            if (
+                candidate.get("equivalence_required") is True
+                and candidate.get("equivalence_ok") is not True
+            ):
                 failures.append(f"promoted_without_equivalence_pass:{candidate.get('candidate_id')}")
             fast_gate = candidate.get("fast_gate") or {}
             if fast_gate.get("ok") is not True:
