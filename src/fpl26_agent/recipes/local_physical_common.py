@@ -89,24 +89,24 @@ HARDBLOCK_NEIGHBOUR_SCOPE_PROFILES = (
 )
 HARDBLOCK_NEIGHBOUR_PROFILE_LIMITS: dict[str, dict[str, int]] = {
     "compact_interface": {
-        "max_accepted_sites": 8,
+        "max_accepted_sites": 4,
         "route_halo_tiles": 0,
-        "max_move_cells": 64,
-        "max_ripup_nets": 256,
+        "max_move_cells": 32,
+        "max_ripup_nets": 128,
         "max_net_loads": 128,
     },
     "normal_interface": {
+        "max_accepted_sites": 8,
+        "route_halo_tiles": 1,
+        "max_move_cells": 96,
+        "max_ripup_nets": 320,
+        "max_net_loads": 128,
+    },
+    "wide_interface": {
         "max_accepted_sites": 16,
         "route_halo_tiles": 1,
         "max_move_cells": 160,
         "max_ripup_nets": 640,
-        "max_net_loads": 128,
-    },
-    "wide_interface": {
-        "max_accepted_sites": 32,
-        "route_halo_tiles": 1,
-        "max_move_cells": 256,
-        "max_ripup_nets": 1000,
         "max_net_loads": 128,
     },
 }
