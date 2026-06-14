@@ -7,7 +7,10 @@ from typing import Any, Protocol
 
 from fpl26_agent.features.views.common import FeatureViewProjectionError
 from fpl26_agent.planner_boundary.requests import (
+    GetDetourMoveOpportunities,
     GetGlobalFeatures,
+    GetHardblockLutFfCloneOpportunities,
+    GetLoadSplitOpportunities,
     GetMostCriticalGroupFeatures,
     GetOverlapFeatures,
     GetOverlapSummaryWithGroupContext,
@@ -41,6 +44,9 @@ class FeatureProviderProtocol(Protocol):
         right_group_id: str,
     ) -> Mapping[str, Any]: ...
     def get_runtime_scope(self, group_ids: Sequence[str]) -> Mapping[str, Any]: ...
+    def get_load_split_opportunities(self, **kwargs: Any) -> Mapping[str, Any]: ...
+    def get_detour_move_opportunities(self, **kwargs: Any) -> Mapping[str, Any]: ...
+    def get_hardblock_lut_ff_clone_opportunities(self, **kwargs: Any) -> Mapping[str, Any]: ...
 
 
 _TCL_FIELDS = {
@@ -82,6 +88,12 @@ class FeatureGateway:
                 )
             if isinstance(request, GetRuntimeScope):
                 return self.get_runtime_scope(request.group_ids)
+            if isinstance(request, GetLoadSplitOpportunities):
+                return self.get_load_split_opportunities(request)
+            if isinstance(request, GetDetourMoveOpportunities):
+                return self.get_detour_move_opportunities(request)
+            if isinstance(request, GetHardblockLutFfCloneOpportunities):
+                return self.get_hardblock_lut_ff_clone_opportunities(request)
         except FeatureViewProjectionError as exc:
             return PlannerBoundaryResponse.failure(
                 kind="feature_unavailable",
@@ -225,6 +237,92 @@ class FeatureGateway:
                 "feature:runtime_scope:" + ",".join(group_id_tuple),
             ),
             allow_tcl=True,
+        )
+
+    def get_load_split_opportunities(
+        self,
+        request: GetLoadSplitOpportunities,
+    ) -> PlannerBoundaryResponse:
+        invalid = self._unknown_group_response(
+            request_kind=GetLoadSplitOpportunities.kind,
+            group_ids=request.group_ids,
+            field="group_ids",
+        )
+        if invalid is not None:
+            return invalid
+        return self._success(
+            kind="load_split_opportunities",
+            request_kind=GetLoadSplitOpportunities.kind,
+            payload=self.provider.get_load_split_opportunities(
+                group_ids=request.group_ids,
+                families=request.families,
+                max_candidates_per_group=request.max_candidates_per_group,
+                max_paths_per_group=request.max_paths_per_group,
+                slack_window_ns=request.slack_window_ns,
+                high_fanout_min=request.high_fanout_min,
+                lut_spread_min_fanout=request.lut_spread_min_fanout,
+                lut_spread_max_fanout=request.lut_spread_max_fanout,
+                lut_spread_min_tiles=request.lut_spread_min_tiles,
+                critical_ff_min_fanout=request.critical_ff_min_fanout,
+                max_split_factor=request.max_split_factor,
+                lut_max_split_factor=request.lut_max_split_factor,
+                critical_ff_max_split_factor=request.critical_ff_max_split_factor,
+                allow_control_nets=request.allow_control_nets,
+            ),
+            evidence_refs=("feature:load_split_opportunities",),
+        )
+
+    def get_detour_move_opportunities(
+        self,
+        request: GetDetourMoveOpportunities,
+    ) -> PlannerBoundaryResponse:
+        invalid = self._unknown_group_response(
+            request_kind=GetDetourMoveOpportunities.kind,
+            group_ids=request.group_ids,
+            field="group_ids",
+        )
+        if invalid is not None:
+            return invalid
+        return self._success(
+            kind="detour_move_opportunities",
+            request_kind=GetDetourMoveOpportunities.kind,
+            payload=self.provider.get_detour_move_opportunities(
+                group_ids=request.group_ids,
+                max_paths_per_group=request.max_paths_per_group,
+                min_detour_ratio=request.min_detour_ratio,
+                max_candidates_per_group=request.max_candidates_per_group,
+                max_impacted_nets_per_cell=request.max_impacted_nets_per_cell,
+                max_total_impacted_nets=request.max_total_impacted_nets,
+                max_net_loads=request.max_net_loads,
+            ),
+            evidence_refs=("feature:detour_move_opportunities",),
+        )
+
+    def get_hardblock_lut_ff_clone_opportunities(
+        self,
+        request: GetHardblockLutFfCloneOpportunities,
+    ) -> PlannerBoundaryResponse:
+        invalid = self._unknown_group_response(
+            request_kind=GetHardblockLutFfCloneOpportunities.kind,
+            group_ids=request.group_ids,
+            field="group_ids",
+        )
+        if invalid is not None:
+            return invalid
+        return self._success(
+            kind="hardblock_lut_ff_clone_opportunities",
+            request_kind=GetHardblockLutFfCloneOpportunities.kind,
+            payload=self.provider.get_hardblock_lut_ff_clone_opportunities(
+                group_ids=request.group_ids,
+                families=request.families,
+                max_paths_per_group=request.max_paths_per_group,
+                max_candidates_per_group=request.max_candidates_per_group,
+                min_fanout=request.min_fanout,
+                max_fanout=request.max_fanout,
+                slack_window_ns=request.slack_window_ns,
+                allow_control_nets=request.allow_control_nets,
+            ),
+            evidence_refs=("feature:hardblock_lut_ff_clone_opportunities",),
         )
 
     def _unknown_group_response(

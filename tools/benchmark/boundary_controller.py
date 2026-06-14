@@ -11,10 +11,14 @@ from fpl26_agent.features.core.cache import FeatureStageCache
 from fpl26_agent.features.core.design_state import FeatureDesignState
 from fpl26_agent.planner_boundary import (
     ActionGateway,
+    BoundaryRegisteredActionRequest,
     BoundaryPhysoptDirectiveRequest,
     BoundaryPhysoptRequest,
+    GetDetourMoveOpportunities,
     FeatureGateway,
     GetGlobalFeatures,
+    GetHardblockLutFfCloneOpportunities,
+    GetLoadSplitOpportunities,
     GetMostCriticalGroupFeatures,
     GetOverlapFeatures,
     GetOverlapSummaryWithGroupContext,
@@ -452,6 +456,23 @@ def _request_payload(request: object) -> dict[str, Any]:
             else list(request.window_size_tiles)
         )
         payload["max_regions"] = request.max_regions
+    elif isinstance(request, GetLoadSplitOpportunities):
+        payload["group_ids"] = list(request.group_ids)
+        payload["families"] = list(request.families)
+        payload["max_candidates_per_group"] = request.max_candidates_per_group
+        payload["max_paths_per_group"] = request.max_paths_per_group
+        payload["slack_window_ns"] = request.slack_window_ns
+    elif isinstance(request, GetDetourMoveOpportunities):
+        payload["group_ids"] = list(request.group_ids)
+        payload["max_paths_per_group"] = request.max_paths_per_group
+        payload["min_detour_ratio"] = request.min_detour_ratio
+        payload["max_candidates_per_group"] = request.max_candidates_per_group
+    elif isinstance(request, GetHardblockLutFfCloneOpportunities):
+        payload["group_ids"] = list(request.group_ids)
+        payload["families"] = list(request.families)
+        payload["max_paths_per_group"] = request.max_paths_per_group
+        payload["max_candidates_per_group"] = request.max_candidates_per_group
+        payload["slack_window_ns"] = request.slack_window_ns
     elif isinstance(request, BoundaryPhysoptRequest):
         payload["action_id"] = request.action_id
         payload["options"] = list(request.options)
@@ -465,6 +486,11 @@ def _request_payload(request: object) -> dict[str, Any]:
         payload[TEMPORARY_SETUP_WNS_TARGET_PARAM] = (
             request.temporary_setup_wns_target_ns
         )
+    elif isinstance(request, BoundaryRegisteredActionRequest):
+        payload["action_id"] = request.action_id
+        payload["params"] = dict(request.params)
+        payload["rationale"] = request.rationale
+        payload["evidence_refs"] = list(request.evidence_refs)
     return payload
 
 
@@ -577,7 +603,11 @@ def _gateway_name(request: object) -> str:
 def _is_boundary_action_request(request: object) -> bool:
     return isinstance(
         request,
-        (BoundaryPhysoptRequest, BoundaryPhysoptDirectiveRequest),
+        (
+            BoundaryPhysoptRequest,
+            BoundaryPhysoptDirectiveRequest,
+            BoundaryRegisteredActionRequest,
+        ),
     )
 
 

@@ -16,16 +16,19 @@ from fpl26_agent.llm.prompt_builder import (
     render_llm_prompt,
 )
 from fpl26_agent.llm.schemas import (
+    ChooseActionIntent,
     ChoosePhysoptDirectiveIntent,
     ChoosePhysoptIntent,
     LlmIntent,
     LlmIntentDecodeError,
     RequestMoreFeaturesIntent,
+    RequestRecipeOpportunitiesIntent,
     StopIntent,
     decode_llm_intent,
 )
 
 __all__ = [
+    "ChooseActionIntent",
     "ChoosePhysoptDirectiveIntent",
     "ChoosePhysoptIntent",
     "CodexCliBackend",
@@ -41,6 +44,7 @@ __all__ = [
     "LlmResponse",
     "ManualTerminalBackend",
     "RequestMoreFeaturesIntent",
+    "RequestRecipeOpportunitiesIntent",
     "StopIntent",
     "available_group_ids_from_group_index",
     "decode_llm_intent",

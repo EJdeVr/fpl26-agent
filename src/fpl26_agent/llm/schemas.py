@@ -3,6 +3,7 @@ from __future__ import annotations
 import json
 from collections.abc import Mapping, Sequence
 from dataclasses import dataclass
+from types import MappingProxyType
 from typing import Any, ClassVar, Literal, TypeAlias
 
 from fpl26_agent.recipes.physopt_directive import PHYSOPT_DIRECTIVE_NAMES
@@ -114,6 +115,47 @@ class RequestMoreFeaturesIntent:
 
 
 @dataclass(frozen=True)
+class RequestRecipeOpportunitiesIntent:
+    recipe: Literal["load_split", "detour_move", "hardblock_lut_ff_clone"]
+    group_ids: tuple[str, ...]
+    settings: Mapping[str, Any] = MappingProxyType({})
+    debug: str = ""
+    kind: ClassVar[str] = "request_recipe_opportunities"
+
+    def to_json_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "kind": self.kind,
+            "recipe": self.recipe,
+            "group_ids": list(self.group_ids),
+        }
+        if self.settings:
+            payload["settings"] = dict(self.settings)
+        if self.debug:
+            payload["debug"] = self.debug
+        return payload
+
+
+@dataclass(frozen=True)
+class ChooseActionIntent:
+    action_id: str
+    params: Mapping[str, Any]
+    rationale: str = ""
+    debug: str = ""
+    kind: ClassVar[str] = "choose_action"
+
+    def to_json_dict(self) -> dict[str, Any]:
+        payload: dict[str, Any] = {
+            "kind": self.kind,
+            "action_id": self.action_id,
+            "params": dict(self.params),
+            "rationale": self.rationale,
+        }
+        if self.debug:
+            payload["debug"] = self.debug
+        return payload
+
+
+@dataclass(frozen=True)
 class StopIntent:
     reason: str = ""
     debug: str = ""
@@ -133,6 +175,8 @@ LlmIntent: TypeAlias = (
     ChoosePhysoptIntent
     | ChoosePhysoptDirectiveIntent
     | RequestMoreFeaturesIntent
+    | RequestRecipeOpportunitiesIntent
+    | ChooseActionIntent
     | StopIntent
 )
 
@@ -153,6 +197,10 @@ def decode_llm_intent(raw_text: str, *, debug: bool = False) -> LlmIntent:
         return _decode_choose_physopt_directive(payload, debug=debug)
     if kind == RequestMoreFeaturesIntent.kind:
         return _decode_request_more_features(payload, debug=debug)
+    if kind == RequestRecipeOpportunitiesIntent.kind:
+        return _decode_request_recipe_opportunities(payload, debug=debug)
+    if kind == ChooseActionIntent.kind:
+        return _decode_choose_action(payload, debug=debug)
     if kind == StopIntent.kind:
         return _decode_stop(payload, debug=debug)
     raise LlmIntentDecodeError(f"unknown kind: {kind}")
@@ -285,6 +333,53 @@ def _decode_request_more_features(
         group_ids=group_ids,
         include_group_features=include_group_features,
         include_route_pressure=include_route_pressure,
+        debug=_debug_text(payload, debug=debug),
+    )
+
+
+def _decode_request_recipe_opportunities(
+    payload: Mapping[str, Any],
+    *,
+    debug: bool,
+) -> RequestRecipeOpportunitiesIntent:
+    _reject_unknown_fields(
+        payload,
+        {"kind", "recipe", "group_ids", "settings"},
+        debug=debug,
+    )
+    recipe = _required_string(payload, "recipe")
+    if recipe not in {"load_split", "detour_move", "hardblock_lut_ff_clone"}:
+        raise LlmIntentDecodeError(
+            "recipe must be one of: load_split, detour_move, hardblock_lut_ff_clone"
+        )
+    settings = payload.get("settings", {})
+    if not isinstance(settings, Mapping):
+        raise LlmIntentDecodeError("settings must be an object when provided")
+    return RequestRecipeOpportunitiesIntent(
+        recipe=recipe,  # type: ignore[arg-type]
+        group_ids=_group_ids(payload.get("group_ids", ()), field="group_ids"),
+        settings=dict(settings),
+        debug=_debug_text(payload, debug=debug),
+    )
+
+
+def _decode_choose_action(
+    payload: Mapping[str, Any],
+    *,
+    debug: bool,
+) -> ChooseActionIntent:
+    _reject_unknown_fields(
+        payload,
+        {"kind", "action_id", "params", "rationale"},
+        debug=debug,
+    )
+    params = payload.get("params")
+    if not isinstance(params, Mapping):
+        raise LlmIntentDecodeError("params must be an object")
+    return ChooseActionIntent(
+        action_id=_required_string(payload, "action_id"),
+        params=dict(params),
+        rationale=_optional_string(payload, "rationale"),
         debug=_debug_text(payload, debug=debug),
     )
 

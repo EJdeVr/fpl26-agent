@@ -470,6 +470,88 @@ class FeatureProvider:
             ),
         )
 
+    def get_load_split_opportunities(
+        self,
+        *,
+        group_ids: Sequence[str],
+        families: Sequence[str],
+        max_candidates_per_group: int,
+        max_paths_per_group: int,
+        slack_window_ns: float,
+        high_fanout_min: int,
+        lut_spread_min_fanout: int,
+        lut_spread_max_fanout: int,
+        lut_spread_min_tiles: int,
+        critical_ff_min_fanout: int,
+        max_split_factor: int,
+        lut_max_split_factor: int,
+        critical_ff_max_split_factor: int,
+        allow_control_nets: bool,
+    ) -> Mapping[str, Any]:
+        return self.rw_worker.load_split_opportunities(
+            feature_snapshot=self._feature_snapshot_dict(),
+            group_ids=group_ids,
+            families=families,
+            max_candidates_per_group=max_candidates_per_group,
+            max_paths_per_group=max_paths_per_group,
+            slack_window_ns=slack_window_ns,
+            high_fanout_min=high_fanout_min,
+            lut_spread_min_fanout=lut_spread_min_fanout,
+            lut_spread_max_fanout=lut_spread_max_fanout,
+            lut_spread_min_tiles=lut_spread_min_tiles,
+            critical_ff_min_fanout=critical_ff_min_fanout,
+            max_split_factor=max_split_factor,
+            lut_max_split_factor=lut_max_split_factor,
+            critical_ff_max_split_factor=critical_ff_max_split_factor,
+            allow_control_nets=allow_control_nets,
+        ).result
+
+    def get_detour_move_opportunities(
+        self,
+        *,
+        group_ids: Sequence[str],
+        max_paths_per_group: int,
+        min_detour_ratio: float,
+        max_candidates_per_group: int,
+        max_impacted_nets_per_cell: int,
+        max_total_impacted_nets: int,
+        max_net_loads: int,
+    ) -> Mapping[str, Any]:
+        return self.rw_worker.detour_move_opportunities(
+            feature_snapshot=self._feature_snapshot_dict(),
+            group_ids=group_ids,
+            max_paths_per_group=max_paths_per_group,
+            min_detour_ratio=min_detour_ratio,
+            max_candidates=max_candidates_per_group,
+            max_impacted_nets_per_cell=max_impacted_nets_per_cell,
+            max_total_impacted_nets=max_total_impacted_nets,
+            max_net_loads=max_net_loads,
+        ).result
+
+    def get_hardblock_lut_ff_clone_opportunities(
+        self,
+        *,
+        group_ids: Sequence[str],
+        families: Sequence[str],
+        max_paths_per_group: int,
+        max_candidates_per_group: int,
+        min_fanout: int,
+        max_fanout: int,
+        slack_window_ns: float,
+        allow_control_nets: bool,
+    ) -> Mapping[str, Any]:
+        return self.rw_worker.hardblock_lut_ff_clone_opportunities(
+            feature_snapshot=self._feature_snapshot_dict(),
+            group_ids=group_ids,
+            families=families,
+            max_paths_per_group=max_paths_per_group,
+            max_candidates_per_group=max_candidates_per_group,
+            min_fanout=min_fanout,
+            max_fanout=max_fanout,
+            slack_window_ns=slack_window_ns,
+            allow_control_nets=allow_control_nets,
+        ).result
+
     def get_planning_context(
         self,
         request: FeatureViewRequest,
@@ -525,6 +607,16 @@ class FeatureProvider:
             seed_pool_strategy_state=self.seed_pool_strategy_state,
             diagnostics_policy=self.diagnostics_policy,
         )
+
+    def _feature_snapshot_dict(self) -> Mapping[str, Any]:
+        feature_snapshot = self.get_feature_snapshot()
+        to_dict = getattr(feature_snapshot, "to_dict", None)
+        if not callable(to_dict):
+            raise FeatureViewProjectionError("feature snapshot cannot be serialized")
+        payload = to_dict()
+        if not isinstance(payload, Mapping):
+            raise FeatureViewProjectionError("feature snapshot serialization is not a mapping")
+        return payload
 
     def _cached_view(
         self,

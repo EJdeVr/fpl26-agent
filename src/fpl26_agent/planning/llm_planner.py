@@ -19,11 +19,13 @@ from fpl26_agent.llm.prompt_builder import (
     render_llm_prompt,
 )
 from fpl26_agent.llm.schemas import (
+    ChooseActionIntent,
     ChoosePhysoptDirectiveIntent,
     ChoosePhysoptIntent,
     LlmIntent,
     LlmIntentDecodeError,
     RequestMoreFeaturesIntent,
+    RequestRecipeOpportunitiesIntent,
     StopIntent,
     decode_llm_intent,
 )
@@ -31,6 +33,7 @@ from fpl26_agent.planner_boundary.action_gateway import ActionGateway
 from fpl26_agent.planner_boundary.dispatcher import PlannerBoundaryDispatcher
 from fpl26_agent.planner_boundary.feature_gateway import FeatureGateway
 from fpl26_agent.planner_boundary.requests import (
+    BoundaryRegisteredActionRequest,
     BoundaryPhysoptDirectiveRequest,
     BoundaryPhysoptRequest,
     GetGlobalFeatures,
@@ -41,6 +44,7 @@ from fpl26_agent.planner_boundary.requests import (
     ListPathGroups,
     PhysoptTarget,
     PlannerBoundaryRequest,
+    decode_planner_boundary_request,
     request_kind,
 )
 from fpl26_agent.planner_boundary.responses import PlannerBoundaryResponse
@@ -119,6 +123,44 @@ class LlmPlanner(ActionPlanner):
                     intent=intent,
                     trace=trace,
                     cache=feature_cache,
+                    feature_request_rounds=feature_request_rounds,
+                    max_rounds=max_feature_rounds,
+                )
+                if feature_result.failure_reason is not None:
+                    self._set_trace_prompt_history(trace, prompt_context, conversation)
+                    return self._invalid(feature_result.failure_reason, trace)
+                if feature_result.counts_as_round:
+                    feature_request_rounds += 1
+                    trace.feature_request_rounds = feature_request_rounds
+                else:
+                    feature_request_followups += 1
+                    if feature_request_followups > _max_soft_feature_followups():
+                        self._set_trace_prompt_history(
+                            trace,
+                            prompt_context,
+                            conversation,
+                        )
+                        return self._stop(
+                            "feature request budget exhausted; no final action selected",
+                            trace,
+                        )
+                conversation.add_controller_message(
+                    feature_result.message,
+                    kind=feature_result.message_kind,
+                )
+                self._record_controller_message(
+                    conversation.messages[-1],
+                    trace,
+                    planning_request=request,
+                    feature_request_round_index=feature_request_rounds,
+                    call_index=len(trace.llm_calls),
+                )
+                continue
+            if isinstance(intent, RequestRecipeOpportunitiesIntent):
+                feature_result = self._handle_recipe_opportunity_request(
+                    dispatcher=dispatcher,
+                    intent=intent,
+                    trace=trace,
                     feature_request_rounds=feature_request_rounds,
                     max_rounds=max_feature_rounds,
                 )
@@ -583,6 +625,61 @@ class LlmPlanner(ActionPlanner):
             counts_as_round=True,
         )
 
+    def _handle_recipe_opportunity_request(
+        self,
+        *,
+        dispatcher: PlannerBoundaryDispatcher,
+        intent: RequestRecipeOpportunitiesIntent,
+        trace: "_TraceBuilder",
+        feature_request_rounds: int,
+        max_rounds: int,
+    ) -> "_FeatureRequestHandlingResult":
+        request_payload = intent.to_json_dict()
+        if feature_request_rounds >= max_rounds:
+            return _FeatureRequestHandlingResult(
+                message=_feature_budget_message(
+                    request_payload=request_payload,
+                    max_rounds=max_rounds,
+                    capabilities=_prompt_capabilities(self.llm_config),
+                    debug=_llm_debug(self.llm_config),
+                ),
+                message_kind="feature_request_budget_exhausted",
+                counts_as_round=False,
+            )
+        boundary_payload = _recipe_opportunity_boundary_payload(intent)
+        try:
+            boundary_request = decode_planner_boundary_request(boundary_payload)
+        except ValueError as exc:
+            return _FeatureRequestHandlingResult(failure_reason=str(exc))
+        response = _dispatch_required(dispatcher, boundary_request, trace)
+        if response.failure_reason is not None:
+            return _FeatureRequestHandlingResult(
+                message=_feature_request_error_message(
+                    request_payload=request_payload,
+                    response=response.response,
+                    capabilities=_prompt_capabilities(self.llm_config),
+                    debug=_llm_debug(self.llm_config),
+                    allow_more_features=feature_request_rounds < max_rounds,
+                ),
+                message_kind="feature_request_error",
+                counts_as_round=False,
+            )
+        return _FeatureRequestHandlingResult(
+            message=_feature_result_message(
+                request_payload=request_payload,
+                records=(
+                    {
+                        "recipe": intent.recipe,
+                        "opportunities": response.response.payload,
+                    },
+                ),
+                status="fresh_recipe_opportunity_response",
+                allow_more_features=(feature_request_rounds + 1) < max_rounds,
+            ),
+            message_kind="feature_result",
+            counts_as_round=True,
+        )
+
     def _decision_from_final_intent(
         self,
         dispatcher: PlannerBoundaryDispatcher,
@@ -614,6 +711,13 @@ class LlmPlanner(ActionPlanner):
             action_request = BoundaryPhysoptDirectiveRequest(
                 directive=intent.directive,
                 temporary_setup_wns_target_ns=intent.temporary_setup_wns_target_ns,
+                rationale=intent.rationale,
+            )
+            return self._action_decision(dispatcher, action_request, trace)
+        if isinstance(intent, ChooseActionIntent):
+            action_request = BoundaryRegisteredActionRequest(
+                action_id=intent.action_id,
+                params=intent.params,
                 rationale=intent.rationale,
             )
             return self._action_decision(dispatcher, action_request, trace)
@@ -1098,6 +1202,24 @@ def _correction_text(
             invalid_excerpt=invalid_excerpt,
         )
 
+    if _kind_matches(kind, "request_recipe_opportunities"):
+        return _known_action_correction(
+            prefix=prefix,
+            action_name="recipe opportunity request",
+            shape=_recipe_opportunity_shape(),
+            debug=debug,
+            invalid_excerpt=invalid_excerpt,
+        )
+
+    if _kind_matches(kind, "choose_action"):
+        return _known_action_correction(
+            prefix=prefix,
+            action_name="registered action",
+            shape=_registered_action_shape(),
+            debug=debug,
+            invalid_excerpt=invalid_excerpt,
+        )
+
     if _kind_matches(kind, "stop"):
         return _known_action_correction(
             prefix=prefix,
@@ -1186,6 +1308,10 @@ def _correction_kind(raw_response: str, error: str) -> str:
         return "known_physopt_invalid_arguments"
     if _kind_matches(kind, "request_more_features"):
         return "known_feature_request_invalid_arguments"
+    if _kind_matches(kind, "request_recipe_opportunities"):
+        return "known_recipe_opportunity_request_invalid_arguments"
+    if _kind_matches(kind, "choose_action"):
+        return "known_registered_action_invalid_arguments"
     if _kind_matches(kind, "stop"):
         return "known_stop_invalid_arguments"
     return "unrecognized_response"
@@ -1222,6 +1348,11 @@ def _kind_matches(kind: str | None, expected: str) -> bool:
         return False
     normalized = kind.strip()
     aliases = {
+        "choose_action": {
+            "choose_action",
+            "action",
+            "registered_action",
+        },
         "choose_physopt": {
             "choose_physopt",
             "physopt.design",
@@ -1237,9 +1368,31 @@ def _kind_matches(kind: str | None, expected: str) -> bool:
             "phys_opt_design_directive",
         },
         "request_more_features": {"request_more_features", "more_features"},
+        "request_recipe_opportunities": {
+            "request_recipe_opportunities",
+            "recipe_opportunities",
+            "get_recipe_opportunities",
+        },
         "stop": {"stop"},
     }
     return normalized in aliases.get(expected, {expected})
+
+
+def _recipe_opportunity_boundary_payload(
+    intent: RequestRecipeOpportunitiesIntent,
+) -> dict[str, Any]:
+    settings = dict(intent.settings)
+    base = {
+        "group_ids": list(intent.group_ids),
+        **settings,
+    }
+    if intent.recipe == "load_split":
+        return {"kind": "get_load_split_opportunities", **base}
+    if intent.recipe == "detour_move":
+        return {"kind": "get_detour_move_opportunities", **base}
+    if intent.recipe == "hardblock_lut_ff_clone":
+        return {"kind": "get_hardblock_lut_ff_clone_opportunities", **base}
+    raise ValueError(f"unsupported recipe opportunity request: {intent.recipe}")
 
 
 def _looks_like_directive_with_scoped_arguments(
@@ -1311,6 +1464,8 @@ def _valid_shape_examples(
     examples.extend(("Directive physopt:", _json_example(_directive_shape(capabilities))))
     if include_feature_request:
         examples.extend(("Extra features:", _json_example(_request_more_features_shape())))
+        examples.extend(("Recipe opportunities:", _json_example(_recipe_opportunity_shape())))
+    examples.extend(("Registered action:", _json_example(_registered_action_shape())))
     examples.extend(("Stop:", _json_example(_stop_shape())))
     return examples
 
@@ -1373,6 +1528,37 @@ def _request_more_features_shape() -> dict[str, Any]:
         "group_ids": ["PG_AUTO_1"],
         "include_group_features": True,
         "include_route_pressure": True,
+    }
+
+
+def _recipe_opportunity_shape() -> dict[str, Any]:
+    return {
+        "kind": "request_recipe_opportunities",
+        "recipe": "detour_move",
+        "group_ids": ["PG_AUTO_0"],
+        "settings": {
+            "max_candidates_per_group": 8,
+        },
+    }
+
+
+def _registered_action_shape() -> dict[str, Any]:
+    return {
+        "kind": "choose_action",
+        "action_id": "detour.move_menu",
+        "params": {
+            "target": {
+                "mode": "groups",
+                "group_ids": ["PG_AUTO_0"],
+            },
+            "selected_moves": [
+                {
+                    "move_id": "cand_0_mid_0",
+                    "profile": "balanced_local",
+                }
+            ],
+        },
+        "rationale": "Brief evidence-based rationale.",
     }
 
 

@@ -35,6 +35,37 @@ Rules:
 Only available group IDs may be requested.
 At least one include flag should be true.
 
+Recipe opportunities:
+{
+  "kind": "request_recipe_opportunities",
+  "recipe": "load_split",
+  "group_ids": [
+    "PG_AUTO_0"
+  ]
+}
+Rules:
+recipe is one of load_split, detour_move, hardblock_lut_ff_clone.
+Only available group IDs may be requested.
+
+Registered recipe action:
+{
+  "kind": "choose_action",
+  "action_id": "load.split",
+  "params": {
+    "target": {
+      "mode": "groups",
+      "group_ids": [
+        "PG_AUTO_0"
+      ]
+    },
+    "candidate_id": "fanout_0",
+    "split_factor": 2
+  },
+  "rationale": "Try the selected load-split candidate from the opportunity menu."
+}
+Rules:
+action_id must be a registered executable action and params must match its schema exactly.
+
 Stop:
 {
   "kind": "stop",

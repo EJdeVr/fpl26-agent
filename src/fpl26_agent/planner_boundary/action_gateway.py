@@ -11,6 +11,7 @@ from fpl26_agent.planner_boundary.physopt_actions import (
     translate_physopt_request,
 )
 from fpl26_agent.planner_boundary.requests import (
+    BoundaryRegisteredActionRequest,
     BoundaryPhysoptDirectiveRequest,
     BoundaryPhysoptRequest,
     request_kind,
@@ -40,6 +41,8 @@ class ActionGateway:
             return self.prepare_physopt(request)
         if isinstance(request, BoundaryPhysoptDirectiveRequest):
             return self.prepare_physopt_directive(request)
+        if isinstance(request, BoundaryRegisteredActionRequest):
+            return self.prepare_registered_action(request)
         return PlannerBoundaryResponse.failure(
             kind="unsupported_request",
             request_kind=request_kind(request),
@@ -147,6 +150,51 @@ class ActionGateway:
                 TEMPORARY_SETUP_WNS_TARGET_PARAM: (
                     request.temporary_setup_wns_target_ns
                 ),
+            },
+            evidence_refs=request.evidence_refs,
+            planned_action=planned_action,
+        )
+
+    def prepare_registered_action(
+        self,
+        request: BoundaryRegisteredActionRequest,
+    ) -> PlannerBoundaryResponse:
+        try:
+            self.action_registry.validate_action_id(request.action_id)
+            spec = self.action_registry.get_spec(request.action_id)
+            if not spec.executable:
+                raise KeyError(f"action {request.action_id!r} is not executable")
+            self.action_registry.get_action(request.action_id)
+            params = dict(request.params)
+            self.action_registry.validate_params(request.action_id, params)
+        except ValueError as exc:
+            code = _validation_error_code(str(exc))
+            return _failure(
+                request,
+                code,
+                str(exc),
+                field="params" if code == "invalid_action_params" else "action_id",
+            )
+        except KeyError as exc:
+            return _failure(
+                request,
+                "non_executable_action",
+                str(exc),
+                field="action_id",
+            )
+
+        planned_action = PlannedAction(
+            action_id=request.action_id,
+            params=params,
+            rationale=request.rationale,
+            source="planner_boundary",
+        )
+        return PlannerBoundaryResponse.success(
+            kind="planned_action",
+            request_kind=BoundaryRegisteredActionRequest.kind,
+            payload={
+                "planned_action": planned_action.to_json_dict(),
+                "action": spec.compact_dict(),
             },
             evidence_refs=request.evidence_refs,
             planned_action=planned_action,

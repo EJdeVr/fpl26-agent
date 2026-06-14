@@ -48,6 +48,46 @@ Rules:
 Only available group IDs may be requested.
 At least one include flag should be true.
 
+Recipe opportunities:
+{
+  "kind": "request_recipe_opportunities",
+  "recipe": "detour_move",
+  "group_ids": [
+    "PG_AUTO_0"
+  ],
+  "settings": {
+    "max_candidates_per_group": 8
+  }
+}
+Rules:
+recipe is one of load_split, detour_move, hardblock_lut_ff_clone.
+Only available group IDs may be requested.
+settings is optional and may contain stable recipe-specific menu knobs.
+
+Registered recipe action:
+{
+  "kind": "choose_action",
+  "action_id": "detour.move_menu",
+  "params": {
+    "target": {
+      "mode": "groups",
+      "group_ids": [
+        "PG_AUTO_0"
+      ]
+    },
+    "selected_moves": [
+      {
+        "move_id": "cand_0_mid_0",
+        "profile": "balanced_local"
+      }
+    ]
+  },
+  "rationale": "Try the selected detour move candidate from the opportunity menu."
+}
+Rules:
+action_id must be a registered executable action such as local.replace, load.split, hardblock.lut_ff_clone, hardblock.neighbour_repair, or detour.move_menu.
+params must match that action's schema exactly.
+
 Stop:
 {
   "kind": "stop",

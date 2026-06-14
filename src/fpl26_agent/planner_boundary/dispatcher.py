@@ -35,7 +35,10 @@ class PlannerBoundaryDispatcher:
 
 def _is_feature_request(request: object) -> bool:
     from fpl26_agent.planner_boundary.requests import (
+        GetDetourMoveOpportunities,
         GetGlobalFeatures,
+        GetHardblockLutFfCloneOpportunities,
+        GetLoadSplitOpportunities,
         GetMostCriticalGroupFeatures,
         GetOverlapFeatures,
         GetOverlapSummaryWithGroupContext,
@@ -56,14 +59,25 @@ def _is_feature_request(request: object) -> bool:
             GetOverlapFeatures,
             GetRuntimeScope,
             GetRoutePressureFeatures,
+            GetLoadSplitOpportunities,
+            GetDetourMoveOpportunities,
+            GetHardblockLutFfCloneOpportunities,
         ),
     )
 
 
 def _is_action_request(request: object) -> bool:
     from fpl26_agent.planner_boundary.requests import (
+        BoundaryRegisteredActionRequest,
         BoundaryPhysoptDirectiveRequest,
         BoundaryPhysoptRequest,
     )
 
-    return isinstance(request, (BoundaryPhysoptRequest, BoundaryPhysoptDirectiveRequest))
+    return isinstance(
+        request,
+        (
+            BoundaryPhysoptRequest,
+            BoundaryPhysoptDirectiveRequest,
+            BoundaryRegisteredActionRequest,
+        ),
+    )

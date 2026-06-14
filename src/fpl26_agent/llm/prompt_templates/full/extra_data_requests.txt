@@ -10,3 +10,6 @@ Extra feature request schema:
   "include_group_features": true,
   "include_route_pressure": true
 }
+
+Recipe opportunity menus:
+Use request_recipe_opportunities when the current broad features suggest a menu-style custom recipe may be useful before choosing the final action. Available recipes are load_split, detour_move, and hardblock_lut_ff_clone.

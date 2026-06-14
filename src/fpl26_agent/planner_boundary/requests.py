@@ -111,6 +111,100 @@ class GetRuntimeScope:
 
 
 @dataclass(frozen=True)
+class GetLoadSplitOpportunities:
+    group_ids: tuple[str, ...]
+    families: tuple[str, ...] = ("high_fanout", "lut_spread", "critical_ff_fanout")
+    max_candidates_per_group: int = 4
+    max_paths_per_group: int = 500
+    slack_window_ns: float = 0.25
+    high_fanout_min: int = 100
+    lut_spread_min_fanout: int = 16
+    lut_spread_max_fanout: int = 80
+    lut_spread_min_tiles: int = 24
+    critical_ff_min_fanout: int = 3
+    max_split_factor: int = 8
+    lut_max_split_factor: int = 4
+    critical_ff_max_split_factor: int = 4
+    allow_control_nets: bool = False
+    kind: ClassVar[str] = "get_load_split_opportunities"
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "group_ids", _group_ids(self.group_ids, field="group_ids"))
+        if not self.group_ids:
+            raise ValueError("group_ids must not be empty")
+        object.__setattr__(self, "families", _non_empty_string_tuple(self.families, field="families"))
+        for field in (
+            "max_candidates_per_group",
+            "max_paths_per_group",
+            "high_fanout_min",
+            "lut_spread_min_fanout",
+            "lut_spread_max_fanout",
+            "lut_spread_min_tiles",
+            "critical_ff_min_fanout",
+            "max_split_factor",
+            "lut_max_split_factor",
+            "critical_ff_max_split_factor",
+        ):
+            object.__setattr__(self, field, _positive_int(getattr(self, field), field=field))
+        object.__setattr__(self, "slack_window_ns", _non_negative_float(self.slack_window_ns, field="slack_window_ns"))
+        object.__setattr__(self, "allow_control_nets", _bool(self.allow_control_nets, field="allow_control_nets"))
+
+
+@dataclass(frozen=True)
+class GetDetourMoveOpportunities:
+    group_ids: tuple[str, ...]
+    max_paths_per_group: int = 8
+    min_detour_ratio: float = 1.0
+    max_candidates_per_group: int = 8
+    max_impacted_nets_per_cell: int = 16
+    max_total_impacted_nets: int = 128
+    max_net_loads: int = 128
+    kind: ClassVar[str] = "get_detour_move_opportunities"
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "group_ids", _group_ids(self.group_ids, field="group_ids"))
+        if not self.group_ids:
+            raise ValueError("group_ids must not be empty")
+        for field in (
+            "max_paths_per_group",
+            "max_candidates_per_group",
+            "max_impacted_nets_per_cell",
+            "max_total_impacted_nets",
+            "max_net_loads",
+        ):
+            object.__setattr__(self, field, _positive_int(getattr(self, field), field=field))
+        object.__setattr__(self, "min_detour_ratio", _positive_float(self.min_detour_ratio, field="min_detour_ratio"))
+
+
+@dataclass(frozen=True)
+class GetHardblockLutFfCloneOpportunities:
+    group_ids: tuple[str, ...]
+    families: tuple[str, ...] = ("hardblock_input_driver",)
+    max_paths_per_group: int = 8
+    max_candidates_per_group: int = 4
+    min_fanout: int = 2
+    max_fanout: int = 512
+    slack_window_ns: float = 0.25
+    allow_control_nets: bool = False
+    kind: ClassVar[str] = "get_hardblock_lut_ff_clone_opportunities"
+
+    def __post_init__(self) -> None:
+        object.__setattr__(self, "group_ids", _group_ids(self.group_ids, field="group_ids"))
+        if not self.group_ids:
+            raise ValueError("group_ids must not be empty")
+        object.__setattr__(self, "families", _non_empty_string_tuple(self.families, field="families"))
+        for field in (
+            "max_paths_per_group",
+            "max_candidates_per_group",
+            "min_fanout",
+            "max_fanout",
+        ):
+            object.__setattr__(self, field, _positive_int(getattr(self, field), field=field))
+        object.__setattr__(self, "slack_window_ns", _non_negative_float(self.slack_window_ns, field="slack_window_ns"))
+        object.__setattr__(self, "allow_control_nets", _bool(self.allow_control_nets, field="allow_control_nets"))
+
+
+@dataclass(frozen=True)
 class PhysoptTarget:
     mode: Literal["global", "most_critical_group", "groups"]
     group_ids: tuple[str, ...] = ()
@@ -205,6 +299,26 @@ class BoundaryPhysoptDirectiveRequest:
 ProposePhysoptDirective = BoundaryPhysoptDirectiveRequest
 
 
+@dataclass(frozen=True)
+class BoundaryRegisteredActionRequest:
+    action_id: str
+    params: Mapping[str, Any]
+    rationale: str = ""
+    evidence_refs: tuple[str, ...] = ()
+    kind: ClassVar[str] = "boundary_registered_action_request"
+
+    def __post_init__(self) -> None:
+        if not isinstance(self.action_id, str) or not self.action_id.strip():
+            raise ValueError("action_id must be a non-empty string")
+        if not isinstance(self.params, Mapping):
+            raise ValueError("params must be a mapping")
+        if not isinstance(self.rationale, str):
+            raise ValueError("rationale must be a string")
+        object.__setattr__(self, "action_id", self.action_id.strip())
+        object.__setattr__(self, "params", dict(self.params))
+        object.__setattr__(self, "evidence_refs", _non_empty_string_tuple(self.evidence_refs, field="evidence_refs"))
+
+
 PlannerBoundaryRequest: TypeAlias = (
     GetGlobalFeatures
     | GetRoutePressureFeatures
@@ -214,8 +328,12 @@ PlannerBoundaryRequest: TypeAlias = (
     | GetOverlapSummaryWithGroupContext
     | GetOverlapFeatures
     | GetRuntimeScope
+    | GetLoadSplitOpportunities
+    | GetDetourMoveOpportunities
+    | GetHardblockLutFfCloneOpportunities
     | BoundaryPhysoptRequest
     | BoundaryPhysoptDirectiveRequest
+    | BoundaryRegisteredActionRequest
 )
 
 
@@ -274,6 +392,91 @@ def decode_planner_boundary_request(payload: Mapping[str, Any]) -> PlannerBounda
     if kind == GetRuntimeScope.kind:
         _reject_unknown_fields(payload, {"kind", "group_ids"})
         return GetRuntimeScope(group_ids=payload.get("group_ids", ()))
+    if kind == GetLoadSplitOpportunities.kind:
+        _reject_unknown_fields(
+            payload,
+            {
+                "kind",
+                "group_ids",
+                "families",
+                "max_candidates_per_group",
+                "max_paths_per_group",
+                "slack_window_ns",
+                "high_fanout_min",
+                "lut_spread_min_fanout",
+                "lut_spread_max_fanout",
+                "lut_spread_min_tiles",
+                "critical_ff_min_fanout",
+                "max_split_factor",
+                "lut_max_split_factor",
+                "critical_ff_max_split_factor",
+                "allow_control_nets",
+            },
+        )
+        return GetLoadSplitOpportunities(
+            group_ids=payload.get("group_ids", ()),
+            families=payload.get("families", ("high_fanout", "lut_spread", "critical_ff_fanout")),
+            max_candidates_per_group=payload.get("max_candidates_per_group", 4),
+            max_paths_per_group=payload.get("max_paths_per_group", 500),
+            slack_window_ns=payload.get("slack_window_ns", 0.25),
+            high_fanout_min=payload.get("high_fanout_min", 100),
+            lut_spread_min_fanout=payload.get("lut_spread_min_fanout", 16),
+            lut_spread_max_fanout=payload.get("lut_spread_max_fanout", 80),
+            lut_spread_min_tiles=payload.get("lut_spread_min_tiles", 24),
+            critical_ff_min_fanout=payload.get("critical_ff_min_fanout", 3),
+            max_split_factor=payload.get("max_split_factor", 8),
+            lut_max_split_factor=payload.get("lut_max_split_factor", 4),
+            critical_ff_max_split_factor=payload.get("critical_ff_max_split_factor", 4),
+            allow_control_nets=payload.get("allow_control_nets", False),
+        )
+    if kind == GetDetourMoveOpportunities.kind:
+        _reject_unknown_fields(
+            payload,
+            {
+                "kind",
+                "group_ids",
+                "max_paths_per_group",
+                "min_detour_ratio",
+                "max_candidates_per_group",
+                "max_impacted_nets_per_cell",
+                "max_total_impacted_nets",
+                "max_net_loads",
+            },
+        )
+        return GetDetourMoveOpportunities(
+            group_ids=payload.get("group_ids", ()),
+            max_paths_per_group=payload.get("max_paths_per_group", 8),
+            min_detour_ratio=payload.get("min_detour_ratio", 1.0),
+            max_candidates_per_group=payload.get("max_candidates_per_group", 8),
+            max_impacted_nets_per_cell=payload.get("max_impacted_nets_per_cell", 16),
+            max_total_impacted_nets=payload.get("max_total_impacted_nets", 128),
+            max_net_loads=payload.get("max_net_loads", 128),
+        )
+    if kind == GetHardblockLutFfCloneOpportunities.kind:
+        _reject_unknown_fields(
+            payload,
+            {
+                "kind",
+                "group_ids",
+                "families",
+                "max_paths_per_group",
+                "max_candidates_per_group",
+                "min_fanout",
+                "max_fanout",
+                "slack_window_ns",
+                "allow_control_nets",
+            },
+        )
+        return GetHardblockLutFfCloneOpportunities(
+            group_ids=payload.get("group_ids", ()),
+            families=payload.get("families", ("hardblock_input_driver",)),
+            max_paths_per_group=payload.get("max_paths_per_group", 8),
+            max_candidates_per_group=payload.get("max_candidates_per_group", 4),
+            min_fanout=payload.get("min_fanout", 2),
+            max_fanout=payload.get("max_fanout", 512),
+            slack_window_ns=payload.get("slack_window_ns", 0.25),
+            allow_control_nets=payload.get("allow_control_nets", False),
+        )
     if kind in {BoundaryPhysoptRequest.kind, "propose_physopt"}:
         _reject_forbidden_action_fields(payload)
         _reject_unknown_fields(
@@ -318,6 +521,17 @@ def decode_planner_boundary_request(payload: Mapping[str, Any]) -> PlannerBounda
             temporary_setup_wns_target_ns=payload.get(
                 "temporary_setup_wns_target_ns"
             ),
+            rationale=payload.get("rationale", ""),
+            evidence_refs=payload.get("evidence_refs", ()),
+        )
+    if kind in {BoundaryRegisteredActionRequest.kind, "choose_action"}:
+        _reject_unknown_fields(
+            payload,
+            {"kind", "action_id", "params", "rationale", "evidence_refs"},
+        )
+        return BoundaryRegisteredActionRequest(
+            action_id=payload.get("action_id"),
+            params=payload.get("params", {}),
             rationale=payload.get("rationale", ""),
             evidence_refs=payload.get("evidence_refs", ()),
         )
@@ -400,4 +614,22 @@ def _positive_int_pair(value: object, *, field: str) -> tuple[int, int]:
 def _positive_int(value: object, *, field: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < 1:
         raise ValueError(f"{field} must be a positive integer")
+    return value
+
+
+def _positive_float(value: object, *, field: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) <= 0:
+        raise ValueError(f"{field} must be a positive number")
+    return float(value)
+
+
+def _non_negative_float(value: object, *, field: str) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or float(value) < 0:
+        raise ValueError(f"{field} must be a non-negative number")
+    return float(value)
+
+
+def _bool(value: object, *, field: str) -> bool:
+    if not isinstance(value, bool):
+        raise ValueError(f"{field} must be a boolean")
     return value
