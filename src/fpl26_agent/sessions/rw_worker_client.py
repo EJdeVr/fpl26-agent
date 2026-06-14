@@ -609,6 +609,43 @@ class RwWorkerClient:
             raise RwWorkerClientError("local replace scope planner returned an empty scope")
         return response
 
+    def plan_hardblock_neighbour_scope(
+        self,
+        *,
+        seed_cell_names: Sequence[str],
+        seed_net_names: Sequence[str],
+        max_move_cells: int,
+        max_ripup_nets: int,
+        max_net_loads: int,
+        route_halo_tiles: int,
+        max_accepted_sites: int,
+    ) -> RwWorkerResponse:
+        response = self._request(
+            "hardblock_neighbour_scope_plan",
+            params={
+                "seed_cell_names": [str(value) for value in seed_cell_names if str(value)],
+                "seed_net_names": [str(value) for value in seed_net_names if str(value)],
+                "max_move_cells": int(max_move_cells),
+                "max_ripup_nets": int(max_ripup_nets),
+                "max_net_loads": int(max_net_loads),
+                "route_halo_tiles": int(route_halo_tiles),
+                "max_accepted_sites": int(max_accepted_sites),
+            },
+            timeout_sec=self.feature_timeout_sec,
+        )
+        result = response.result
+        if result.get("status") != "ok":
+            raise RwWorkerClientError("hardblock neighbour scope planner did not return ok")
+        for field in ("move_cells", "ripup_nets"):
+            value = result.get(field)
+            if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+                raise RwWorkerClientError(f"hardblock neighbour scope missing array field {field}")
+            if not all(isinstance(item, str) and item for item in value):
+                raise RwWorkerClientError(f"hardblock neighbour scope field {field} has invalid names")
+        if not result["move_cells"] or not result["ripup_nets"]:
+            raise RwWorkerClientError("hardblock neighbour scope planner returned an empty scope")
+        return response
+
     def detour_move_opportunities(
         self,
         *,

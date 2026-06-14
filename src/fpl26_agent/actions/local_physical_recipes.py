@@ -24,7 +24,11 @@ from fpl26_agent.recipes.hardblock_lut_ff_clone import (
     HARDBLOCK_LUT_FF_CLONE_SCOPES,
     HardblockLutFfCloneRecipe,
 )
+from fpl26_agent.recipes.hardblock_neighbour_repair import HardblockNeighbourRepairRecipe
 from fpl26_agent.recipes.local_physical_common import (
+    HARDBLOCK_NEIGHBOUR_PLACEMENT_DIRECTIVES,
+    HARDBLOCK_NEIGHBOUR_ROUTE_MODES,
+    HARDBLOCK_NEIGHBOUR_SCOPE_PROFILES,
     LOCAL_PLACEMENT_DIRECTIVES,
     LOCAL_REPLACE_CELL_SCOPES,
     LOCAL_REPLACE_SCOPE_PROFILES,
@@ -66,6 +70,8 @@ def build_local_physical_action_specs(
         specs.append(_load_split_spec(presets=presets))
     if ActionId.HARDBLOCK_LUT_FF_CLONE.value in presets:
         specs.append(_hardblock_lut_ff_clone_spec(presets=presets))
+    if ActionId.HARDBLOCK_NEIGHBOUR_REPAIR.value in presets:
+        specs.append(_hardblock_neighbour_repair_spec(presets=presets))
     return tuple(specs)
 
 
@@ -224,6 +230,25 @@ def _hardblock_lut_ff_clone_spec(*, presets: Mapping[str, Any]) -> ActionSpec:
     )
 
 
+def _hardblock_neighbour_repair_spec(*, presets: Mapping[str, Any]) -> ActionSpec:
+    preset = presets.get(ActionId.HARDBLOCK_NEIGHBOUR_REPAIR.value)
+    return ActionSpec(
+        action_id=ActionId.HARDBLOCK_NEIGHBOUR_REPAIR.value,
+        name="Hardblock Neighbour Repair",
+        description=(
+            "Locally unplace/re-place and reroute RapidWright-planned soft "
+            "interface logic around fixed hard blocks."
+        ),
+        params_schema=_hardblock_neighbour_repair_params_schema(),
+        tool_contract=_LOCAL_PHYSICAL_CONTRACT,
+        equivalence_mode=EquivalenceMode.RECIPE_CERTIFICATE,
+        estimated_runtime_sec=_preset_runtime_sec(preset),
+        tags=("vivado", "rapidwright", "hardblock", "placement", "routing"),
+        preset_ref=ActionId.HARDBLOCK_NEIGHBOUR_REPAIR.value,
+        executable=True,
+    )
+
+
 def _recipe_for_action(action_id: str) -> Any:
     if action_id == ActionId.LOCAL_REPLACE.value:
         return LocalReplaceRecipe()
@@ -231,6 +256,8 @@ def _recipe_for_action(action_id: str) -> Any:
         return LoadSplitRecipe()
     if action_id == ActionId.HARDBLOCK_LUT_FF_CLONE.value:
         return HardblockLutFfCloneRecipe()
+    if action_id == ActionId.HARDBLOCK_NEIGHBOUR_REPAIR.value:
+        return HardblockNeighbourRepairRecipe()
     raise ValueError(f"Unsupported local physical action: {action_id}")
 
 
@@ -360,6 +387,65 @@ def _hardblock_lut_ff_clone_params_schema() -> dict[str, Any]:
             "slack_window_ns": {"type": "number", "minimum": 0},
             "only_use_empty_sites": {"type": "boolean"},
             "allow_control_nets": {"type": "boolean"},
+        },
+    }
+
+
+def _hardblock_neighbour_repair_params_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": [
+            "target",
+            "scope_profile",
+            "placement_directive",
+            "route_mode",
+        ],
+        "properties": {
+            "target": _target_schema(),
+            "scope_profile": {
+                "type": "string",
+                "enum": list(HARDBLOCK_NEIGHBOUR_SCOPE_PROFILES),
+            },
+            "placement_directive": {
+                "type": "string",
+                "enum": list(HARDBLOCK_NEIGHBOUR_PLACEMENT_DIRECTIVES),
+            },
+            "route_mode": {
+                "type": "string",
+                "enum": list(HARDBLOCK_NEIGHBOUR_ROUTE_MODES),
+            },
+            "followup": {
+                "type": "object",
+                "additionalProperties": False,
+                "required": ["directive", "run_if_local_fmax_delta_mhz_at_least"],
+                "properties": {
+                    "directive": {
+                        "type": "string",
+                        "enum": list(PHYSOPT_ACCEPTED_DIRECTIVE_NAMES),
+                    },
+                    "run_if_local_fmax_delta_mhz_at_least": {
+                        "type": "number",
+                        "minimum": -1000.0,
+                        "maximum": 1000.0,
+                    },
+                },
+            },
+            "evidence_used": {
+                "type": "array",
+                "maxItems": 24,
+                "items": {"type": "string", "minLength": 1},
+            },
+            "expected_risks": {
+                "type": "array",
+                "maxItems": 12,
+                "items": {"type": "string", "minLength": 1},
+            },
+            "post_run_checks": {
+                "type": "array",
+                "maxItems": 12,
+                "items": {"type": "string", "minLength": 1},
+            },
         },
     }
 

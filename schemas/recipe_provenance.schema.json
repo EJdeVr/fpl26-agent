@@ -33,7 +33,8 @@
         "reroute.shared_subpath",
         "local.replace",
         "load.split",
-        "hardblock.lut_ff_clone"
+        "hardblock.lut_ff_clone",
+        "hardblock.neighbour_repair"
       ]
     },
     "preset_ref": { "type": ["string", "null"], "minLength": 1 },
@@ -48,7 +49,7 @@
     "recipe_name": { "type": "string", "minLength": 1 },
     "recipe_version": { "type": ["string", "null"], "minLength": 1 },
     "scope_kind": {
-      "enum": ["none", "physopt_design", "selective_reroute", "local_replace", "load_split", "hardblock_lut_ff_clone"]
+      "enum": ["none", "physopt_design", "selective_reroute", "local_replace", "load_split", "hardblock_lut_ff_clone", "hardblock_neighbour_repair"]
     },
     "scope_data": { "type": "object" },
     "scope_digest": {

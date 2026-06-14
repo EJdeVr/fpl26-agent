@@ -82,6 +82,51 @@ LOCAL_ROUTE_MODES = (
     "selected_nets_delay",
     "selected_nets_auto_delay",
 )
+HARDBLOCK_NEIGHBOUR_SCOPE_PROFILES = (
+    "compact_interface",
+    "normal_interface",
+    "wide_interface",
+)
+HARDBLOCK_NEIGHBOUR_PROFILE_LIMITS: dict[str, dict[str, int]] = {
+    "compact_interface": {
+        "max_accepted_sites": 8,
+        "route_halo_tiles": 0,
+        "max_move_cells": 64,
+        "max_ripup_nets": 256,
+        "max_net_loads": 128,
+    },
+    "normal_interface": {
+        "max_accepted_sites": 16,
+        "route_halo_tiles": 1,
+        "max_move_cells": 160,
+        "max_ripup_nets": 640,
+        "max_net_loads": 128,
+    },
+    "wide_interface": {
+        "max_accepted_sites": 32,
+        "route_halo_tiles": 1,
+        "max_move_cells": 256,
+        "max_ripup_nets": 1000,
+        "max_net_loads": 128,
+    },
+}
+HARDBLOCK_NEIGHBOUR_PLACEMENT_DIRECTIVES = (
+    "Default",
+    "Explore",
+    "ExtraTimingOpt",
+    "ExtraPostPlacementOpt",
+    "AltSpreadLogic_low",
+    "AltSpreadLogic_medium",
+    "ExtraNetDelay_low",
+    "ExtraNetDelay_medium",
+)
+HARDBLOCK_NEIGHBOUR_ROUTE_MODES = (
+    "eco_default",
+    "full_default",
+    "full_explore",
+    "full_no_timing_relaxation",
+    "full_higher_delay_cost",
+)
 TARGET_GROUP_ID_RE = re.compile(r"^(?:pg_[0-9a-f]{10}(?:[0-9a-f]{2})?|PG_AUTO_[0-9]+)$")
 LOCAL_REPLACE_RECORD_RE = re.compile(r"^(FPL26_LOCAL_REPLACE_[A-Z_]+)\s+(.*)$")
 

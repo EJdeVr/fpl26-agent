@@ -38,6 +38,8 @@ public final class RwWorkerServer {
             new DesignSizeFeatureService(dcpStore);
         LocalReplaceScopeService localReplaceScopeService =
             new LocalReplaceScopeService(dcpStore);
+        HardBlockNeighbourScopeService hardBlockNeighbourScopeService =
+            new HardBlockNeighbourScopeService(dcpStore);
         SimpleDetourMoveService simpleDetourMoveService =
             new SimpleDetourMoveService(dcpStore);
         FanoutSplitService fanoutSplitService =
@@ -61,6 +63,7 @@ public final class RwWorkerServer {
                     routePressureFeatureService,
                     designSizeFeatureService,
                     localReplaceScopeService,
+                    hardBlockNeighbourScopeService,
                     simpleDetourMoveService,
                     fanoutSplitService,
                     lutCloneService,
@@ -86,6 +89,7 @@ public final class RwWorkerServer {
         RoutePressureFeatureService routePressureFeatureService,
         DesignSizeFeatureService designSizeFeatureService,
         LocalReplaceScopeService localReplaceScopeService,
+        HardBlockNeighbourScopeService hardBlockNeighbourScopeService,
         SimpleDetourMoveService simpleDetourMoveService,
         FanoutSplitService fanoutSplitService,
         LutCloneService lutCloneService,
@@ -168,6 +172,13 @@ public final class RwWorkerServer {
                         writer,
                         request.id,
                         localReplaceScopeService.planLocalReplaceScope(request.paramsJson)
+                    );
+                    return false;
+                case "hardblock_neighbour_scope_plan":
+                    writeOk(
+                        writer,
+                        request.id,
+                        hardBlockNeighbourScopeService.planHardBlockNeighbourScope(request.paramsJson)
                     );
                     return false;
                 case "detour_move_opportunities":
