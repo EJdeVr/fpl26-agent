@@ -116,6 +116,10 @@ MOVEMENT_SCENARIOS = (
     ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE.value,
 )
 MOVEMENT_ACTION_IDS = set(MOVEMENT_SCENARIOS)
+RW_CANDIDATE_DCP_ACTION_IDS = {
+    ActionId.LOAD_SPLIT.value,
+    ActionId.HARDBLOCK_LUT_FF_CLONE.value,
+}
 DETOUR_MOVE_NO_SCOPE_REASONS = {
     "detour_move_no_candidate",
     "detour_move_planning_unavailable",
@@ -1949,12 +1953,19 @@ def classify_control_loop_safety(
     seed_pool_fallback_restart_count = int(
         event_counts.get("feature_seed_pool_fallback_restart_count") or 0
     )
+    rw_candidate_dcp_open_count = len(
+        [
+            c for c in candidate_records
+            if c.get("action_id") in RW_CANDIDATE_DCP_ACTION_IDS
+        ]
+    )
     expected_max_vivado_opens = (
         1
         + rejected_count
         + failed_recipe_count
         + route_repair_count
         + seed_pool_fallback_restart_count
+        + rw_candidate_dcp_open_count
     )
     if event_counts.get("vivado_open_checkpoint_count", 0) > expected_max_vivado_opens:
         failures.append(
