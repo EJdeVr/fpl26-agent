@@ -54,3 +54,5 @@ hardblock.neighbour_repair: local soft-logic neighbour repair around fixed URAM/
 load.split: RapidWright source/load split followed by Vivado route repair; request load_split opportunities first, then choose a candidate and split_factor
 hardblock.lut_ff_clone: clone/split soft LUT/FF hardblock-interface logic while keeping hard blocks fixed; request hardblock_lut_ff_clone opportunities first
 detour.move_menu: local RapidWright move of selected detour candidates followed by Vivado route repair; request detour_move opportunities first, then choose one or more move_id/profile pairs
+route.region_repair: pure route-region repair for selected path groups; use when the limiter is net-delay or detour dominated and you want RapidWright to choose exact ripup nets, then Vivado reroutes without moving cells
+hardblock.interface_reroute: pure hardblock-interface reroute for selected path groups; use when URAM/BRAM/DSP interface routing looks ugly but hard blocks and nearby soft logic should remain fixed

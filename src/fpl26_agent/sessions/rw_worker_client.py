@@ -1054,6 +1054,82 @@ class RwWorkerClient:
             raise RwWorkerClientError("hardblock LUT/FF clone apply missing candidate_dcp_path")
         return response
 
+    def plan_route_region_repair_scope(
+        self,
+        *,
+        feature_snapshot: Mapping[str, Any],
+        group_ids: Sequence[str],
+        ripup_mode: str,
+        max_paths_per_group: int,
+        max_ripup_nets: int = 256,
+        max_net_loads: int = 128,
+        route_halo_tiles: int = 1,
+    ) -> RwWorkerResponse:
+        response = self._request(
+            "route_region_repair_scope_plan",
+            params={
+                "feature_snapshot": feature_snapshot,
+                "group_ids": [str(value) for value in group_ids if str(value)],
+                "ripup_mode": str(ripup_mode),
+                "max_paths_per_group": int(max_paths_per_group),
+                "max_ripup_nets": int(max_ripup_nets),
+                "max_net_loads": int(max_net_loads),
+                "route_halo_tiles": int(route_halo_tiles),
+            },
+            timeout_sec=self.feature_timeout_sec,
+        )
+        result = response.result
+        if result.get("status") != "ok":
+            raise RwWorkerClientError("route region repair scope planner did not return ok")
+        ripup_nets = result.get("ripup_nets")
+        if not isinstance(ripup_nets, Sequence) or isinstance(
+            ripup_nets, (str, bytes, bytearray)
+        ):
+            raise RwWorkerClientError("route region repair scope missing ripup_nets array")
+        if not all(isinstance(item, str) and item for item in ripup_nets):
+            raise RwWorkerClientError("route region repair scope has invalid net names")
+        if not ripup_nets:
+            raise RwWorkerClientError("route region repair scope returned no ripup nets")
+        return response
+
+    def plan_hardblock_interface_reroute_scope(
+        self,
+        *,
+        feature_snapshot: Mapping[str, Any],
+        group_ids: Sequence[str],
+        max_paths_per_group: int,
+        max_ripup_nets: int = 512,
+        max_net_loads: int = 256,
+        soft_context_segments: int = 2,
+        route_halo_tiles: int = 1,
+    ) -> RwWorkerResponse:
+        response = self._request(
+            "hardblock_interface_reroute_scope_plan",
+            params={
+                "feature_snapshot": feature_snapshot,
+                "group_ids": [str(value) for value in group_ids if str(value)],
+                "max_paths_per_group": int(max_paths_per_group),
+                "max_ripup_nets": int(max_ripup_nets),
+                "max_net_loads": int(max_net_loads),
+                "soft_context_segments": int(soft_context_segments),
+                "route_halo_tiles": int(route_halo_tiles),
+            },
+            timeout_sec=self.feature_timeout_sec,
+        )
+        result = response.result
+        if result.get("status") != "ok":
+            raise RwWorkerClientError("hardblock interface reroute scope planner did not return ok")
+        ripup_nets = result.get("ripup_nets")
+        if not isinstance(ripup_nets, Sequence) or isinstance(
+            ripup_nets, (str, bytes, bytearray)
+        ):
+            raise RwWorkerClientError("hardblock interface reroute scope missing ripup_nets array")
+        if not all(isinstance(item, str) and item for item in ripup_nets):
+            raise RwWorkerClientError("hardblock interface reroute scope has invalid net names")
+        if not ripup_nets:
+            raise RwWorkerClientError("hardblock interface reroute scope returned no ripup nets")
+        return response
+
     def extract_path_group_seed_branches(
         self,
         *,

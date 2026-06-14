@@ -14,6 +14,7 @@ from fpl26_agent.recipes.base import (
     RecipeScopeKind,
 )
 from fpl26_agent.recipes.local_physical_common import (
+    CUSTOM_ROUTE_MODES,
     candidate_group_ids,
     resolve_target_group_ids,
     write_json,
@@ -28,12 +29,7 @@ LOAD_SPLIT_FAILED = "load_split_failed"
 LOAD_SPLIT_NOT_APPLICABLE = "load_split_not_applicable"
 
 LOAD_SPLIT_FAMILIES = ("high_fanout", "lut_spread", "critical_ff_fanout")
-LOAD_SPLIT_ROUTE_MODES = (
-    "targeted_nets_delay",
-    "targeted_nets_auto_delay",
-    "full_default",
-    "full_no_timing_relaxation",
-)
+LOAD_SPLIT_ROUTE_MODES = CUSTOM_ROUTE_MODES
 
 
 class LoadSplitRecipe(Recipe):
@@ -209,7 +205,11 @@ def normalize_load_split_params(
     candidate_id = _string(params.get("candidate_id"), "candidate_id")
     split_factor = _positive_int(params.get("split_factor"), "split_factor")
     families = _families(params.get("families"))
-    route_mode = _enum(params.get("route_mode", "targeted_nets_delay"), LOAD_SPLIT_ROUTE_MODES, "route_mode")
+    route_mode = _enum(
+        params.get("route_mode", "selected_nets_delay"),
+        LOAD_SPLIT_ROUTE_MODES,
+        "route_mode",
+    )
     return LoadSplitNormalizedParams(
         target_group_ids=resolve_target_group_ids(snapshot, target),
         candidate_id=candidate_id,
@@ -346,21 +346,22 @@ def _repair_load_split(
     repair_nets: Sequence[str],
     timeout_sec: int,
 ) -> str:
-    if route_mode == "targeted_nets_delay":
+    if route_mode == "selected_nets_delay":
         return vivado_session.run_route_repair(
             repair_mode="targeted_nets_delay",
             net_names=repair_nets,
             pin_names=(),
             timeout_sec=timeout_sec,
         ).stdout
-    if route_mode == "targeted_nets_auto_delay":
-        return vivado_session.run_route_repair(
-            repair_mode="targeted_nets_auto_delay",
-            net_names=repair_nets,
-            pin_names=(),
-            timeout_sec=timeout_sec,
-        ).stdout
-    directive = "Default" if route_mode == "full_default" else "NoTimingRelaxation"
+    directive_by_mode = {
+        "full_default": "Default",
+        "full_no_timing_relaxation": "NoTimingRelaxation",
+        "full_higher_delay_cost": "HigherDelayCost",
+        "full_explore": "Explore",
+    }
+    directive = directive_by_mode.get(route_mode)
+    if directive is None:
+        raise ValueError(f"invalid_load_split_route_mode: {route_mode}")
     script = f"route_design -directive {tcl_word(directive)}"
     return vivado_session.run_tcl(
         script,

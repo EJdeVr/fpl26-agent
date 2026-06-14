@@ -85,7 +85,7 @@ Registered recipe action:
   "rationale": "Try the selected detour move candidate from the opportunity menu."
 }
 Rules:
-action_id must be a registered executable action such as local.replace, load.split, hardblock.lut_ff_clone, hardblock.neighbour_repair, or detour.move_menu.
+action_id must be a registered executable action such as local.replace, load.split, hardblock.lut_ff_clone, hardblock.neighbour_repair, detour.move_menu, route.region_repair, or hardblock.interface_reroute.
 params must match that action's schema exactly.
 
 Stop:

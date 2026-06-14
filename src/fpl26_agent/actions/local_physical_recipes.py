@@ -29,6 +29,10 @@ from fpl26_agent.recipes.hardblock_lut_ff_clone import (
     HARDBLOCK_LUT_FF_CLONE_SCOPES,
     HardblockLutFfCloneRecipe,
 )
+from fpl26_agent.recipes.hardblock_interface_reroute import (
+    HARDBLOCK_INTERFACE_REROUTE_ROUTE_MODES,
+    HardblockInterfaceRerouteRecipe,
+)
 from fpl26_agent.recipes.hardblock_neighbour_repair import HardblockNeighbourRepairRecipe
 from fpl26_agent.recipes.local_physical_common import (
     HARDBLOCK_NEIGHBOUR_PLACEMENT_DIRECTIVES,
@@ -46,6 +50,11 @@ from fpl26_agent.recipes.load_split import (
     LoadSplitRecipe,
 )
 from fpl26_agent.recipes.physopt_directive import PHYSOPT_ACCEPTED_DIRECTIVE_NAMES
+from fpl26_agent.recipes.route_region_repair import (
+    ROUTE_REGION_RIPUP_MODES,
+    ROUTE_REGION_ROUTE_MODES,
+    RouteRegionRepairRecipe,
+)
 from fpl26_agent.types import ActionId, EquivalenceMode
 
 
@@ -79,6 +88,10 @@ def build_local_physical_action_specs(
         specs.append(_hardblock_neighbour_repair_spec(presets=presets))
     if ActionId.DETOUR_MOVE_MENU.value in presets:
         specs.append(_detour_move_menu_spec(presets=presets))
+    if ActionId.ROUTE_REGION_REPAIR.value in presets:
+        specs.append(_route_region_repair_spec(presets=presets))
+    if ActionId.HARDBLOCK_INTERFACE_REROUTE.value in presets:
+        specs.append(_hardblock_interface_reroute_spec(presets=presets))
     return tuple(specs)
 
 
@@ -275,6 +288,44 @@ def _detour_move_menu_spec(*, presets: Mapping[str, Any]) -> ActionSpec:
     )
 
 
+def _route_region_repair_spec(*, presets: Mapping[str, Any]) -> ActionSpec:
+    preset = presets.get(ActionId.ROUTE_REGION_REPAIR.value)
+    return ActionSpec(
+        action_id=ActionId.ROUTE_REGION_REPAIR.value,
+        name="Route Region Repair",
+        description=(
+            "Rip up RapidWright-planned critical route-region nets for one or "
+            "more path groups, then repair routing in Vivado."
+        ),
+        params_schema=_route_region_repair_params_schema(),
+        tool_contract=_LOCAL_PHYSICAL_CONTRACT,
+        equivalence_mode=EquivalenceMode.NOT_RUN,
+        estimated_runtime_sec=_preset_runtime_sec(preset),
+        tags=("vivado", "rapidwright", "routing", "route_region"),
+        preset_ref=ActionId.ROUTE_REGION_REPAIR.value,
+        executable=True,
+    )
+
+
+def _hardblock_interface_reroute_spec(*, presets: Mapping[str, Any]) -> ActionSpec:
+    preset = presets.get(ActionId.HARDBLOCK_INTERFACE_REROUTE.value)
+    return ActionSpec(
+        action_id=ActionId.HARDBLOCK_INTERFACE_REROUTE.value,
+        name="Hardblock Interface Reroute",
+        description=(
+            "Keep all cells fixed, rip up hardblock-interface and nearby "
+            "critical soft-logic nets, then repair routing in Vivado."
+        ),
+        params_schema=_hardblock_interface_reroute_params_schema(),
+        tool_contract=_LOCAL_PHYSICAL_CONTRACT,
+        equivalence_mode=EquivalenceMode.NOT_RUN,
+        estimated_runtime_sec=_preset_runtime_sec(preset),
+        tags=("vivado", "rapidwright", "routing", "hardblock"),
+        preset_ref=ActionId.HARDBLOCK_INTERFACE_REROUTE.value,
+        executable=True,
+    )
+
+
 def _recipe_for_action(action_id: str) -> Any:
     if action_id == ActionId.LOCAL_REPLACE.value:
         return LocalReplaceRecipe()
@@ -286,6 +337,10 @@ def _recipe_for_action(action_id: str) -> Any:
         return HardblockNeighbourRepairRecipe()
     if action_id == ActionId.DETOUR_MOVE_MENU.value:
         return DetourMoveMenuRecipe()
+    if action_id == ActionId.ROUTE_REGION_REPAIR.value:
+        return RouteRegionRepairRecipe()
+    if action_id == ActionId.HARDBLOCK_INTERFACE_REROUTE.value:
+        return HardblockInterfaceRerouteRecipe()
     raise ValueError(f"Unsupported local physical action: {action_id}")
 
 
@@ -510,6 +565,49 @@ def _detour_move_menu_params_schema() -> dict[str, Any]:
             "max_total_impacted_nets": {"type": "integer", "minimum": 1},
             "max_net_loads": {"type": "integer", "minimum": 1},
             "min_detour_ratio": {"type": "number", "exclusiveMinimum": 0.0},
+        },
+    }
+
+
+def _route_region_repair_params_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["target", "ripup_mode", "route_mode"],
+        "properties": {
+            "target": _target_schema(),
+            "ripup_mode": {
+                "type": "string",
+                "enum": list(ROUTE_REGION_RIPUP_MODES),
+            },
+            "route_mode": {
+                "type": "string",
+                "enum": list(ROUTE_REGION_ROUTE_MODES),
+            },
+            "max_paths_per_group": {"type": "integer", "minimum": 1},
+            "max_ripup_nets": {"type": "integer", "minimum": 1},
+            "max_net_loads": {"type": "integer", "minimum": 1},
+            "route_halo_tiles": {"type": "integer", "minimum": 0},
+        },
+    }
+
+
+def _hardblock_interface_reroute_params_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["target", "route_mode"],
+        "properties": {
+            "target": _target_schema(),
+            "route_mode": {
+                "type": "string",
+                "enum": list(HARDBLOCK_INTERFACE_REROUTE_ROUTE_MODES),
+            },
+            "max_paths_per_group": {"type": "integer", "minimum": 1},
+            "max_ripup_nets": {"type": "integer", "minimum": 1},
+            "max_net_loads": {"type": "integer", "minimum": 1},
+            "soft_context_segments": {"type": "integer", "minimum": 1},
+            "route_halo_tiles": {"type": "integer", "minimum": 0},
         },
     }
 

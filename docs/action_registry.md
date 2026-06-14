@@ -50,6 +50,13 @@ The runtime loop can execute:
 
 - `physopt.design`
 - `physopt.directive`
+- `local.replace`
+- `load.split`
+- `hardblock.lut_ff_clone`
+- `hardblock.neighbour_repair`
+- `detour.move_menu`
+- `route.region_repair`
+- `hardblock.interface_reroute`
 
 `physopt.design` is a Vivado-only physical-optimization action implemented by `PhysOptAction`. It wraps `PhysoptPortfolioRecipe` rather than duplicating Tcl behavior.
 
@@ -68,6 +75,8 @@ The external planner boundary accepts only `physopt.design` plus target modes of
 `physopt.directive` also accepts `temporary_setup_wns_target_ns`; the temporary clock wrapper is outside the directive command, so the Vivado command remains exactly `phys_opt_design -directive <Directive>` and does not mix directive mode with other Vivado args.
 
 The external planner boundary exposes `physopt.directive` through `propose_physopt_directive` / `BoundaryPhysoptDirectiveRequest`. `ActionGateway` validates the directive through `ActionRegistry` and returns a `PlannedAction` for the normal runtime loop. Directive requests have no target field because Vivado directive mode is intentionally not mixed with option or path-group arguments.
+
+The local physical custom actions are executable registry entries backed by deterministic recipe modules. They use RapidWright only for planning or bounded checkpoint edits according to each recipe contract, then let Vivado perform route/place repair and timing checks. `route.region_repair` and `hardblock.interface_reroute` are route-only recipes: RapidWright plans exact ripup nets from selected path groups, Vivado unroutes and reroutes them, and recipe provenance uses `EquivalenceMode.NOT_RUN` with `equivalence_required=false`.
 
 Other configured presets may exist as metadata-only entries when requested explicitly. They are not exposed to planners by default, and `registry.get_action(action_id)` raises for unsupported metadata-only actions.
 

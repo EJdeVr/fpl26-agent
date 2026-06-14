@@ -182,11 +182,7 @@ proc fpl26_lr_route_status_clean {route_status_file} {
 }
 
 proc fpl26_lr_route {route_mode ripup_nets} {
-    if {$route_mode eq "eco_default"} {
-        route_design -eco
-    } elseif {$route_mode eq "eco_quick"} {
-        route_design -eco -directive Quick
-    } elseif {$route_mode eq "full_default"} {
+    if {$route_mode eq "full_default"} {
         route_design -directive Default
     } elseif {$route_mode eq "full_explore"} {
         route_design -directive Explore
@@ -194,12 +190,6 @@ proc fpl26_lr_route {route_mode ripup_nets} {
         route_design -directive NoTimingRelaxation
     } elseif {$route_mode eq "full_higher_delay_cost"} {
         route_design -directive HigherDelayCost
-    } elseif {$route_mode eq "selected_nets_delay"} {
-        foreach net $ripup_nets {
-            route_design -nets $net -delay
-        }
-    } elseif {$route_mode eq "selected_nets_auto_delay"} {
-        route_design -nets $ripup_nets -auto_delay
     } else {
         error "unsupported local-replace route mode: $route_mode"
     }
@@ -223,10 +213,6 @@ proc fpl26_local_replace_apply_scope {output_dir clock_name move_cells_file ripu
     if {[llength $ripup_net_names] > $max_ripup_nets} {
         error "scope has too many ripup nets: [llength $ripup_net_names] > $max_ripup_nets"
     }
-    if {$route_mode eq "selected_nets_auto_delay" && [llength $ripup_net_names] >= 100} {
-        error "selected_nets_auto_delay requires fewer than 100 ripup nets"
-    }
-
     set move_cells [fpl26_lr_timed resolve_move_cells {
         fpl26_lr_resolve_exact_cells $move_cell_names
     }]

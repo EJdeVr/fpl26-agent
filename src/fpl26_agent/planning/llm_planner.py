@@ -1545,18 +1545,14 @@ def _recipe_opportunity_shape() -> dict[str, Any]:
 def _registered_action_shape() -> dict[str, Any]:
     return {
         "kind": "choose_action",
-        "action_id": "detour.move_menu",
+        "action_id": "route.region_repair",
         "params": {
             "target": {
                 "mode": "groups",
                 "group_ids": ["PG_AUTO_0"],
             },
-            "selected_moves": [
-                {
-                    "move_id": "cand_0_mid_0",
-                    "profile": "balanced_local",
-                }
-            ],
+            "ripup_mode": "path_nets",
+            "route_mode": "selected_nets_delay",
         },
         "rationale": "Brief evidence-based rationale.",
     }

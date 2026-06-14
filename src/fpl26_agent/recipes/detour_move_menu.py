@@ -13,7 +13,11 @@ from fpl26_agent.recipes.base import (
     RecipeProvenance,
     RecipeScopeKind,
 )
-from fpl26_agent.recipes.local_physical_common import resolve_target_group_ids, write_json
+from fpl26_agent.recipes.local_physical_common import (
+    CUSTOM_ROUTE_MODES,
+    resolve_target_group_ids,
+    write_json,
+)
 from fpl26_agent.sessions.vivado_session import tcl_word
 from fpl26_agent.types import ActionId, EquivalenceMode
 
@@ -29,14 +33,7 @@ DETOUR_MOVE_PROFILES = (
     "detour_aggressive",
     "incident_safe",
 )
-DETOUR_MOVE_ROUTE_MODES = (
-    "targeted_nets_delay",
-    "targeted_nets_auto_delay",
-    "full_default",
-    "full_explore",
-    "full_no_timing_relaxation",
-    "full_higher_delay_cost",
-)
+DETOUR_MOVE_ROUTE_MODES = CUSTOM_ROUTE_MODES
 
 
 class DetourMoveMenuRecipe(Recipe):
@@ -307,16 +304,9 @@ def _repair_detour_move(
     repair_nets: Sequence[str],
     timeout_sec: int,
 ) -> str:
-    if route_mode == "targeted_nets_delay":
+    if route_mode == "selected_nets_delay":
         return vivado_session.run_route_repair(
             repair_mode="targeted_nets_delay",
-            net_names=repair_nets,
-            pin_names=(),
-            timeout_sec=timeout_sec,
-        ).stdout
-    if route_mode == "targeted_nets_auto_delay":
-        return vivado_session.run_route_repair(
-            repair_mode="targeted_nets_auto_delay",
             net_names=repair_nets,
             pin_names=(),
             timeout_sec=timeout_sec,

@@ -13,7 +13,11 @@ from fpl26_agent.recipes.base import (
     RecipeProvenance,
     RecipeScopeKind,
 )
-from fpl26_agent.recipes.local_physical_common import resolve_target_group_ids, write_json
+from fpl26_agent.recipes.local_physical_common import (
+    CUSTOM_ROUTE_MODES,
+    resolve_target_group_ids,
+    write_json,
+)
 from fpl26_agent.sessions.vivado_session import tcl_word
 from fpl26_agent.types import ActionId, EquivalenceMode
 
@@ -25,12 +29,7 @@ HARDBLOCK_LUT_FF_CLONE_NOT_APPLICABLE = "hardblock_lut_ff_clone_not_applicable"
 
 HARDBLOCK_LUT_FF_CLONE_FAMILIES = ("hardblock_input_driver",)
 HARDBLOCK_LUT_FF_CLONE_SCOPES = ("rw_auto_split_hardblock_interface_net",)
-HARDBLOCK_LUT_FF_CLONE_ROUTE_MODES = (
-    "targeted_nets_delay",
-    "targeted_nets_auto_delay",
-    "full_default",
-    "full_no_timing_relaxation",
-)
+HARDBLOCK_LUT_FF_CLONE_ROUTE_MODES = CUSTOM_ROUTE_MODES
 
 
 class HardblockLutFfCloneRecipe(Recipe):
@@ -304,21 +303,22 @@ def _repair(
     repair_nets: Sequence[str],
     timeout_sec: int,
 ) -> str:
-    if route_mode == "targeted_nets_delay":
+    if route_mode == "selected_nets_delay":
         return vivado_session.run_route_repair(
             repair_mode="targeted_nets_delay",
             net_names=repair_nets,
             pin_names=(),
             timeout_sec=timeout_sec,
         ).stdout
-    if route_mode == "targeted_nets_auto_delay":
-        return vivado_session.run_route_repair(
-            repair_mode="targeted_nets_auto_delay",
-            net_names=repair_nets,
-            pin_names=(),
-            timeout_sec=timeout_sec,
-        ).stdout
-    directive = "Default" if route_mode == "full_default" else "NoTimingRelaxation"
+    directive_by_mode = {
+        "full_default": "Default",
+        "full_no_timing_relaxation": "NoTimingRelaxation",
+        "full_higher_delay_cost": "HigherDelayCost",
+        "full_explore": "Explore",
+    }
+    directive = directive_by_mode.get(route_mode)
+    if directive is None:
+        raise ValueError(f"invalid_hardblock_lut_ff_clone_route_mode: {route_mode}")
     return vivado_session.run_tcl(
         f"route_design -directive {tcl_word(directive)}",
         timeout_sec=timeout_sec,

@@ -61,27 +61,29 @@ LOCAL_REPLACE_PROFILE_LIMITS: dict[str, dict[str, dict[str, int]]] = {
     },
 }
 
-LOCAL_PLACEMENT_DIRECTIVES = (
-    "Quick",
+CUSTOM_PLACEMENT_DIRECTIVES = (
     "Default",
-    "Explore",
     "ExtraTimingOpt",
-    "ExtraPostPlacementOpt",
-    "AltSpreadLogic_low",
-    "AltSpreadLogic_medium",
     "ExtraNetDelay_low",
     "ExtraNetDelay_medium",
+    "AltSpreadLogic_low",
+    "Explore",
 )
-LOCAL_ROUTE_MODES = (
-    "eco_default",
-    "eco_quick",
+CUSTOM_ROUTE_MODES = (
+    "selected_nets_delay",
     "full_default",
-    "full_explore",
     "full_no_timing_relaxation",
     "full_higher_delay_cost",
-    "selected_nets_delay",
-    "selected_nets_auto_delay",
+    "full_explore",
 )
+CUSTOM_FULL_ROUTE_MODES = (
+    "full_default",
+    "full_no_timing_relaxation",
+    "full_higher_delay_cost",
+    "full_explore",
+)
+LOCAL_PLACEMENT_DIRECTIVES = CUSTOM_PLACEMENT_DIRECTIVES
+LOCAL_ROUTE_MODES = CUSTOM_FULL_ROUTE_MODES
 HARDBLOCK_NEIGHBOUR_SCOPE_PROFILES = (
     "compact_interface",
     "normal_interface",
@@ -110,25 +112,11 @@ HARDBLOCK_NEIGHBOUR_PROFILE_LIMITS: dict[str, dict[str, int]] = {
         "max_net_loads": 128,
     },
 }
-HARDBLOCK_NEIGHBOUR_PLACEMENT_DIRECTIVES = (
-    "Default",
-    "Explore",
-    "ExtraTimingOpt",
-    "ExtraPostPlacementOpt",
-    "AltSpreadLogic_low",
-    "AltSpreadLogic_medium",
-    "ExtraNetDelay_low",
-    "ExtraNetDelay_medium",
-)
-HARDBLOCK_NEIGHBOUR_ROUTE_MODES = (
-    "eco_default",
-    "full_default",
-    "full_explore",
-    "full_no_timing_relaxation",
-    "full_higher_delay_cost",
-)
+HARDBLOCK_NEIGHBOUR_PLACEMENT_DIRECTIVES = CUSTOM_PLACEMENT_DIRECTIVES
+HARDBLOCK_NEIGHBOUR_ROUTE_MODES = CUSTOM_FULL_ROUTE_MODES
 TARGET_GROUP_ID_RE = re.compile(r"^(?:pg_[0-9a-f]{10}(?:[0-9a-f]{2})?|PG_AUTO_[0-9]+)$")
 LOCAL_REPLACE_RECORD_RE = re.compile(r"^(FPL26_LOCAL_REPLACE_[A-Z_]+)\s+(.*)$")
+RIPUP_ROUTE_REPAIR_RECORD_RE = re.compile(r"^(FPL26_RIPUP_ROUTE_REPAIR_[A-Z_]+)\s+(.*)$")
 
 
 def resolve_target_group_ids(snapshot_source: Any, target: Mapping[str, Any]) -> tuple[str, ...]:
@@ -210,6 +198,46 @@ def parse_local_replace_records(stdout: str) -> dict[str, list[dict[str, str]]]:
         name, payload = match.groups()
         records.setdefault(name, []).append(_parse_record_fields(payload))
     return records
+
+
+def parse_ripup_route_repair_records(stdout: str) -> dict[str, list[dict[str, str]]]:
+    records: dict[str, list[dict[str, str]]] = {}
+    for line in stdout.splitlines():
+        match = RIPUP_ROUTE_REPAIR_RECORD_RE.match(line.strip())
+        if not match:
+            continue
+        name, payload = match.groups()
+        records.setdefault(name, []).append(_parse_record_fields(payload))
+    return records
+
+
+def run_ripup_route_repair(
+    *,
+    vivado_session: Any,
+    route_mode: str,
+    net_names: Sequence[str],
+    timeout_sec: int,
+) -> str:
+    script = "\n".join(
+        [
+            f"source {tcl_word(repo_root() / 'tcl' / 'ripup_route_repair.tcl')}",
+            (
+                "fpl26_ripup_route_repair "
+                f"{tcl_word(route_mode)} "
+                f"{_tcl_list_word(net_names)}"
+            ),
+        ]
+    )
+    stdout = vivado_session.run_tcl(
+        script,
+        timeout_sec=timeout_sec,
+        operation="ripup_route_repair",
+    ).stdout
+    records = parse_ripup_route_repair_records(stdout)
+    done = records.get("FPL26_RIPUP_ROUTE_REPAIR_DONE", [])
+    if not done or done[-1].get("status") != "ok":
+        raise RuntimeError("ripup_route_repair_tcl_failed")
+    return stdout
 
 
 def apply_local_replace_tcl(
@@ -349,6 +377,10 @@ def _unescape_value(value: str) -> str:
         return chr(int(match.group(1), 16))
 
     return re.sub(r"%([0-9A-Fa-f]{2})", repl, value)
+
+
+def _tcl_list_word(values: Sequence[str]) -> str:
+    return "[list " + " ".join(tcl_word(str(value)) for value in values) + "]"
 
 
 def _json_ready(value: Any) -> Any:

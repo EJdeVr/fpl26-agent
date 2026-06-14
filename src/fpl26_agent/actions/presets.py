@@ -137,6 +137,8 @@ def _metadata_for(action: ActionId) -> dict[str, Any]:
         ActionId.HARDBLOCK_LUT_FF_CLONE,
         ActionId.HARDBLOCK_NEIGHBOUR_REPAIR,
         ActionId.DETOUR_MOVE_MENU,
+        ActionId.ROUTE_REGION_REPAIR,
+        ActionId.HARDBLOCK_INTERFACE_REROUTE,
     }:
         return _metadata(mode=EquivalenceMode.NOT_RUN)
     if action in {

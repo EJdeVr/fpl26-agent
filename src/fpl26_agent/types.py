@@ -20,6 +20,8 @@ class ActionId(str, Enum):
     HARDBLOCK_LUT_FF_CLONE = "hardblock.lut_ff_clone"
     HARDBLOCK_NEIGHBOUR_REPAIR = "hardblock.neighbour_repair"
     DETOUR_MOVE_MENU = "detour.move_menu"
+    ROUTE_REGION_REPAIR = "route.region_repair"
+    HARDBLOCK_INTERFACE_REROUTE = "hardblock.interface_reroute"
     REROUTE_HOT_BRANCH = "reroute.hot_branch"
     REROUTE_SHARED_SUBPATH = "reroute.shared_subpath"
     REPLICATE_CLUSTERED_SMALL = "replicate.clustered.small"

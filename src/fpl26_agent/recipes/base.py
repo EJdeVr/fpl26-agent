@@ -34,6 +34,8 @@ class RecipeScopeKind(str, Enum):
     HARDBLOCK_LUT_FF_CLONE = "hardblock_lut_ff_clone"
     HARDBLOCK_NEIGHBOUR_REPAIR = "hardblock_neighbour_repair"
     DETOUR_MOVE_MENU = "detour_move_menu"
+    ROUTE_REGION_REPAIR = "route_region_repair"
+    HARDBLOCK_INTERFACE_REROUTE = "hardblock_interface_reroute"
 
 
 @dataclass(frozen=True)

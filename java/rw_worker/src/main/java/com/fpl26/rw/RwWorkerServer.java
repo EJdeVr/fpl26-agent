@@ -48,6 +48,10 @@ public final class RwWorkerServer {
             new LutCloneService(dcpStore);
         HardblockInterfaceCloneService hardblockInterfaceCloneService =
             new HardblockInterfaceCloneService(dcpStore);
+        RouteRegionRepairScopeService routeRegionRepairScopeService =
+            new RouteRegionRepairScopeService(dcpStore);
+        HardblockInterfaceRerouteScopeService hardblockInterfaceRerouteScopeService =
+            new HardblockInterfaceRerouteScopeService(dcpStore);
         EditService editService = new EditService(dcpStore);
 
         String line;
@@ -68,6 +72,8 @@ public final class RwWorkerServer {
                     fanoutSplitService,
                     lutCloneService,
                     hardblockInterfaceCloneService,
+                    routeRegionRepairScopeService,
+                    hardblockInterfaceRerouteScopeService,
                     editService,
                     writer
                 );
@@ -94,6 +100,8 @@ public final class RwWorkerServer {
         FanoutSplitService fanoutSplitService,
         LutCloneService lutCloneService,
         HardblockInterfaceCloneService hardblockInterfaceCloneService,
+        RouteRegionRepairScopeService routeRegionRepairScopeService,
+        HardblockInterfaceRerouteScopeService hardblockInterfaceRerouteScopeService,
         EditService editService,
         BufferedWriter writer
     ) throws IOException {
@@ -242,6 +250,20 @@ public final class RwWorkerServer {
                         writer,
                         request.id,
                         hardblockInterfaceCloneService.applyHardblockLutFfClone(request.paramsJson)
+                    );
+                    return false;
+                case "route_region_repair_scope_plan":
+                    writeOk(
+                        writer,
+                        request.id,
+                        routeRegionRepairScopeService.planRouteRegionRepairScope(request.paramsJson)
+                    );
+                    return false;
+                case "hardblock_interface_reroute_scope_plan":
+                    writeOk(
+                        writer,
+                        request.id,
+                        hardblockInterfaceRerouteScopeService.planHardblockInterfaceRerouteScope(request.paramsJson)
                     );
                     return false;
                 case "selective_reroute_localize_unroute":
