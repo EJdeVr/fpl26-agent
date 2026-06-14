@@ -331,7 +331,9 @@ def _execution_result(
         "failure_reason_code": recipe_result.failure_reason_code,
     }
     if recipe_result.fast_gate_evidence is not None:
-        evidence["fast_gate_evidence"] = recipe_result.fast_gate_evidence
+        evidence["fast_gate_evidence"] = _fast_gate_evidence_to_dict(
+            recipe_result.fast_gate_evidence
+        )
     scope_data = recipe_result.provenance.scope_data
     if isinstance(scope_data, Mapping):
         for key in (
@@ -360,3 +362,18 @@ def _execution_result(
         failure_reason=recipe_result.failure_reason_code,
         raw_result=recipe_result,
     )
+
+
+def _fast_gate_evidence_to_dict(value: Any) -> Mapping[str, Any]:
+    if isinstance(value, Mapping):
+        return dict(value)
+    hold_pulse = getattr(value, "hold_pulse", None)
+    return {
+        "route_ok": getattr(value, "route_ok", None),
+        "hold_ok": getattr(value, "hold_ok", None),
+        "pulse_width_ok": getattr(value, "pulse_width_ok", None),
+        "hold_wns_ns": getattr(hold_pulse, "hold_wns_ns", None),
+        "pulse_width_violations": getattr(hold_pulse, "pulse_width_violations", None),
+        "ok": getattr(value, "ok", None),
+        "raw_line": getattr(value, "raw_line", None),
+    }

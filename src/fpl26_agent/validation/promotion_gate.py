@@ -386,15 +386,36 @@ def _fast_gate_decision(
     request: PromotionGateRequest,
     vivado_session: PromotionVivadoSession,
 ) -> FastGateDecision:
-    if request.fast_gate_evidence is None:
+    fast_gate_evidence = _coerce_fast_gate_evidence(request.fast_gate_evidence)
+    if fast_gate_evidence is None:
         return evaluate_fast_gate(vivado_session)
-    reason = fast_gate_rejection_reason(request.fast_gate_evidence)
+    reason = fast_gate_rejection_reason(fast_gate_evidence)
     if reason is None:
         return evaluate_fast_gate(vivado_session)
     return FastGateDecision(
-        fast_gate=request.fast_gate_evidence,
+        fast_gate=fast_gate_evidence,
         ok=False,
         rejection_reason=reason,
+    )
+
+
+def _coerce_fast_gate_evidence(value: Any) -> FastGateResult | None:
+    if value is None:
+        return None
+    if isinstance(value, FastGateResult):
+        return value
+    if not isinstance(value, Mapping):
+        raise TypeError("fast_gate_evidence must be a FastGateResult or mapping")
+    hold_pulse = HoldPulseResult(
+        hold_ok=bool(value.get("hold_ok")),
+        pulse_width_ok=bool(value.get("pulse_width_ok")),
+        hold_wns_ns=value.get("hold_wns_ns"),
+        pulse_width_violations=value.get("pulse_width_violations"),
+    )
+    return FastGateResult(
+        route_ok=bool(value.get("route_ok")),
+        hold_pulse=hold_pulse,
+        raw_line=str(value.get("raw_line") or ""),
     )
 
 
@@ -524,6 +545,13 @@ def _previous_attempt_record(
     if not isinstance(basis, Mapping):
         raise ValueError("previous_attempt_basis must be an object")
     if basis.get("path_group_source") in {"none", "vivado_existing"}:
+        return None
+    if "physopt_command" not in basis:
+        # The feature-overlay previous-attempt schema is currently physopt-shaped:
+        # it records the exact phys_opt_design command plus per-group before/after
+        # timing.  Other recipe families still appear in prompt history through
+        # candidate/provenance summaries, but they should not be forced through a
+        # physopt-only overlay contract.
         return None
     target_ids = _required_string_list(
         basis.get("target_candidate_group_ids"),

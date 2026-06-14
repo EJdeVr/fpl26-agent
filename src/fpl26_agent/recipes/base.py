@@ -30,6 +30,7 @@ class RecipeScopeKind(str, Enum):
     PHYSOPT_DESIGN = "physopt_design"
     SELECTIVE_REROUTE = "selective_reroute"
     LOCAL_REPLACE = "local_replace"
+    LOAD_SPLIT = "load_split"
 
 
 @dataclass(frozen=True)
@@ -76,8 +77,6 @@ class RecipeProvenance:
     schema_version: int = RECIPE_PROVENANCE_SCHEMA_VERSION
 
     def __post_init__(self) -> None:
-        if self.equivalence_mode != PHYSICAL_ONLY_RECIPE_EQUIVALENCE:
-            raise ValueError("Physical-only recipe provenance must use RECIPE_CERTIFICATE")
         if self.mutation_status == RecipeMutationStatus.FAILED and not self.failure_reason_code:
             raise ValueError("Failed recipe provenance requires a failure reason code")
         if (
@@ -122,8 +121,6 @@ class RecipeExecutionResult:
     provenance_artifact_path: Path | None = None
 
     def __post_init__(self) -> None:
-        if self.equivalence_mode != PHYSICAL_ONLY_RECIPE_EQUIVALENCE:
-            raise ValueError("Physical-only recipe results must use RECIPE_CERTIFICATE")
         if self.mutated and self.failure_reason_code is not None:
             raise ValueError("Mutated recipe result cannot carry a failure reason code")
         if not self.mutated and self.failure_reason_code is None:
@@ -148,6 +145,7 @@ class RecipeExecutionResult:
             provenance=provenance,
             mutated=True,
             failure_reason_code=None,
+            equivalence_mode=provenance.equivalence_mode,
             fast_gate_evidence=fast_gate_evidence,
         )
 
@@ -170,6 +168,7 @@ class RecipeExecutionResult:
             provenance=provenance,
             mutated=False,
             failure_reason_code=failure_reason_code,
+            equivalence_mode=provenance.equivalence_mode,
         )
 
 

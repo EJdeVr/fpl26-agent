@@ -25,6 +25,11 @@ from fpl26_agent.recipes.local_physical_common import (
     LOCAL_ROUTE_MODES,
 )
 from fpl26_agent.recipes.local_replace import LocalReplaceRecipe
+from fpl26_agent.recipes.load_split import (
+    LOAD_SPLIT_FAMILIES,
+    LOAD_SPLIT_ROUTE_MODES,
+    LoadSplitRecipe,
+)
 from fpl26_agent.recipes.physopt_directive import PHYSOPT_ACCEPTED_DIRECTIVE_NAMES
 from fpl26_agent.types import ActionId, EquivalenceMode
 
@@ -37,14 +42,23 @@ _LOCAL_PHYSICAL_CONTRACT = ActionToolContract(
     candidate_source="vivado",
 )
 
+_LOAD_SPLIT_CONTRACT = ActionToolContract(
+    requires_vivado=True,
+    requires_rapidwright=True,
+    mutates_vivado=True,
+    mutates_rapidwright=True,
+    candidate_source="vivado",
+)
+
 
 def build_local_physical_action_specs(
     presets: Mapping[str, Any] | None = None,
 ) -> tuple[ActionSpec, ...]:
     presets = presets or {}
-    return (
-        _local_replace_spec(presets=presets),
-    )
+    specs = [_local_replace_spec(presets=presets)]
+    if ActionId.LOAD_SPLIT.value in presets:
+        specs.append(_load_split_spec(presets=presets))
+    return tuple(specs)
 
 
 def build_local_physical_actions(
@@ -60,7 +74,7 @@ def build_local_physical_actions(
             LocalPhysicalAction(
                 spec=spec,
                 action_preset=preset,
-                recipe=LocalReplaceRecipe(),
+                recipe=_recipe_for_action(spec.action_id),
             )
         )
     return tuple(actions)
@@ -72,7 +86,7 @@ class LocalPhysicalAction:
         *,
         spec: ActionSpec,
         action_preset: ActionPreset,
-        recipe: LocalReplaceRecipe,
+        recipe: Any,
     ) -> None:
         if spec.action_id != action_preset.action_id:
             raise ValueError("LocalPhysicalAction spec and action preset must match")
@@ -164,6 +178,33 @@ def _local_replace_spec(*, presets: Mapping[str, Any]) -> ActionSpec:
     )
 
 
+def _load_split_spec(*, presets: Mapping[str, Any]) -> ActionSpec:
+    preset = presets.get(ActionId.LOAD_SPLIT.value)
+    return ActionSpec(
+        action_id=ActionId.LOAD_SPLIT.value,
+        name="Load Split",
+        description=(
+            "Apply a RapidWright source/load split selected from the current "
+            "candidate menu, then repair routing in Vivado."
+        ),
+        params_schema=_load_split_params_schema(),
+        tool_contract=_LOAD_SPLIT_CONTRACT,
+        equivalence_mode=EquivalenceMode.NOT_RUN,
+        estimated_runtime_sec=_preset_runtime_sec(preset),
+        tags=("rapidwright", "load_split", "replication", "routing"),
+        preset_ref=ActionId.LOAD_SPLIT.value,
+        executable=True,
+    )
+
+
+def _recipe_for_action(action_id: str) -> Any:
+    if action_id == ActionId.LOCAL_REPLACE.value:
+        return LocalReplaceRecipe()
+    if action_id == ActionId.LOAD_SPLIT.value:
+        return LoadSplitRecipe()
+    raise ValueError(f"Unsupported local physical action: {action_id}")
+
+
 def _local_replace_params_schema() -> dict[str, Any]:
     return {
         "type": "object",
@@ -176,33 +217,7 @@ def _local_replace_params_schema() -> dict[str, Any]:
             "route_mode",
         ],
         "properties": {
-            "target": {
-                "type": "object",
-                "additionalProperties": False,
-                "required": ["mode"],
-                "properties": {
-                    "mode": {"type": "string", "enum": ["most_critical_group", "groups"]},
-                    "group_ids": {
-                        "type": "array",
-                        "minItems": 1,
-                        "uniqueItems": True,
-                        "items": {
-                            "type": "string",
-                            "pattern": "^(pg_[0-9a-f]{10}([0-9a-f]{2})?|PG_AUTO_[0-9]+)$",
-                        },
-                    },
-                },
-                "allOf": [
-                    {
-                        "if": {"properties": {"mode": {"const": "groups"}}},
-                        "then": {"required": ["group_ids"]},
-                    },
-                    {
-                        "if": {"properties": {"mode": {"const": "most_critical_group"}}},
-                        "then": {"not": {"required": ["group_ids"]}},
-                    },
-                ],
-            },
+            "target": _target_schema(),
             "scope_profile": {
                 "type": "string",
                 "enum": list(LOCAL_REPLACE_SCOPE_PROFILES),
@@ -254,6 +269,69 @@ def _local_replace_params_schema() -> dict[str, Any]:
     }
 
 
+def _load_split_params_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["target", "candidate_id", "split_factor"],
+        "properties": {
+            "target": _target_schema(),
+            "candidate_id": {"type": "string", "minLength": 1},
+            "split_factor": {"type": "integer", "minimum": 2},
+            "families": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": True,
+                "items": {"type": "string", "enum": list(LOAD_SPLIT_FAMILIES)},
+            },
+            "route_mode": {"type": "string", "enum": list(LOAD_SPLIT_ROUTE_MODES)},
+            "max_candidates_per_group": {"type": "integer", "minimum": 1},
+            "max_paths_per_group": {"type": "integer", "minimum": 1},
+            "slack_window_ns": {"type": "number", "minimum": 0},
+            "high_fanout_min": {"type": "integer", "minimum": 1},
+            "lut_spread_min_fanout": {"type": "integer", "minimum": 1},
+            "lut_spread_max_fanout": {"type": "integer", "minimum": 1},
+            "lut_spread_min_tiles": {"type": "integer", "minimum": 1},
+            "critical_ff_min_fanout": {"type": "integer", "minimum": 1},
+            "max_split_factor": {"type": "integer", "minimum": 2},
+            "lut_max_split_factor": {"type": "integer", "minimum": 2},
+            "critical_ff_max_split_factor": {"type": "integer", "minimum": 2},
+            "only_use_empty_sites": {"type": "boolean"},
+            "allow_control_nets": {"type": "boolean"},
+        },
+    }
+
+
+def _target_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["mode"],
+        "properties": {
+            "mode": {"type": "string", "enum": ["most_critical_group", "groups"]},
+            "group_ids": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": True,
+                "items": {
+                    "type": "string",
+                    "pattern": "^(pg_[0-9a-f]{10}([0-9a-f]{2})?|PG_AUTO_[0-9]+)$",
+                },
+            },
+        },
+        "allOf": [
+            {
+                "if": {"properties": {"mode": {"const": "groups"}}},
+                "then": {"required": ["group_ids"]},
+            },
+            {
+                "if": {"properties": {"mode": {"const": "most_critical_group"}}},
+                "then": {"not": {"required": ["group_ids"]}},
+            },
+        ],
+    }
+
+
 def _validate_params(spec: ActionSpec, params: Mapping[str, Any]) -> None:
     try:
         Draft202012Validator(dict(spec.params_schema)).validate(dict(params))
@@ -295,7 +373,9 @@ def _execution_result(
         "failure_reason_code": recipe_result.failure_reason_code,
     }
     if recipe_result.fast_gate_evidence is not None:
-        evidence["fast_gate_evidence"] = recipe_result.fast_gate_evidence
+        evidence["fast_gate_evidence"] = _fast_gate_evidence_to_dict(
+            recipe_result.fast_gate_evidence
+        )
     scope_data = recipe_result.provenance.scope_data
     if isinstance(scope_data, Mapping):
         for key in (
@@ -332,3 +412,18 @@ def _preset_runtime_sec(preset: Any) -> int | None:
     if isinstance(value, int) and not isinstance(value, bool) and value > 0:
         return value
     return None
+
+
+def _fast_gate_evidence_to_dict(value: Any) -> Mapping[str, Any]:
+    if isinstance(value, Mapping):
+        return dict(value)
+    hold_pulse = getattr(value, "hold_pulse", None)
+    return {
+        "route_ok": getattr(value, "route_ok", None),
+        "hold_ok": getattr(value, "hold_ok", None),
+        "pulse_width_ok": getattr(value, "pulse_width_ok", None),
+        "hold_wns_ns": getattr(hold_pulse, "hold_wns_ns", None),
+        "pulse_width_violations": getattr(hold_pulse, "pulse_width_violations", None),
+        "ok": getattr(value, "ok", None),
+        "raw_line": getattr(value, "raw_line", None),
+    }

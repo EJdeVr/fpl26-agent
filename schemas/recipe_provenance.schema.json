@@ -31,11 +31,14 @@
         "physopt.directive",
         "reroute.hot_branch",
         "reroute.shared_subpath",
-        "local.replace"
+        "local.replace",
+        "load.split"
       ]
     },
     "preset_ref": { "type": ["string", "null"], "minLength": 1 },
-    "equivalence_mode": { "const": "RECIPE_CERTIFICATE" },
+    "equivalence_mode": {
+      "enum": ["NOT_RUN", "EXACT_LOGICAL_HASH", "RECIPE_CERTIFICATE"]
+    },
     "action_params": { "type": "object" },
     "scratch_checkpoint_path": { "type": "string", "minLength": 1 },
     "mutation_status": {
@@ -44,7 +47,7 @@
     "recipe_name": { "type": "string", "minLength": 1 },
     "recipe_version": { "type": ["string", "null"], "minLength": 1 },
     "scope_kind": {
-      "enum": ["none", "physopt_design", "selective_reroute", "local_replace"]
+      "enum": ["none", "physopt_design", "selective_reroute", "local_replace", "load_split"]
     },
     "scope_data": { "type": "object" },
     "scope_digest": {

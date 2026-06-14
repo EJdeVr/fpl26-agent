@@ -133,6 +133,10 @@ def _metadata_for(action: ActionId) -> dict[str, Any]:
     }:
         return _metadata(mode=EquivalenceMode.RECIPE_CERTIFICATE)
     if action in {
+        ActionId.LOAD_SPLIT,
+    }:
+        return _metadata(mode=EquivalenceMode.NOT_RUN)
+    if action in {
         ActionId.MOVE_DETOUR_GUIDED,
         ActionId.MOVE_DETOUR_GUIDED_FENCE_AWARE,
         ActionId.PBLOCK_LOCAL_REPACK,
