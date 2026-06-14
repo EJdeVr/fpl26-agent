@@ -31,6 +31,7 @@ class RecipeScopeKind(str, Enum):
     SELECTIVE_REROUTE = "selective_reroute"
     LOCAL_REPLACE = "local_replace"
     LOAD_SPLIT = "load_split"
+    HARDBLOCK_LUT_FF_CLONE = "hardblock_lut_ff_clone"
 
 
 @dataclass(frozen=True)

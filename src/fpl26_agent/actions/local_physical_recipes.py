@@ -18,6 +18,12 @@ from fpl26_agent.actions.base import (
 )
 from fpl26_agent.actions.presets import ActionPreset
 from fpl26_agent.recipes.base import RecipeExecutionRequest, RecipeExecutionResult
+from fpl26_agent.recipes.hardblock_lut_ff_clone import (
+    HARDBLOCK_LUT_FF_CLONE_FAMILIES,
+    HARDBLOCK_LUT_FF_CLONE_ROUTE_MODES,
+    HARDBLOCK_LUT_FF_CLONE_SCOPES,
+    HardblockLutFfCloneRecipe,
+)
 from fpl26_agent.recipes.local_physical_common import (
     LOCAL_PLACEMENT_DIRECTIVES,
     LOCAL_REPLACE_CELL_SCOPES,
@@ -58,6 +64,8 @@ def build_local_physical_action_specs(
     specs = [_local_replace_spec(presets=presets)]
     if ActionId.LOAD_SPLIT.value in presets:
         specs.append(_load_split_spec(presets=presets))
+    if ActionId.HARDBLOCK_LUT_FF_CLONE.value in presets:
+        specs.append(_hardblock_lut_ff_clone_spec(presets=presets))
     return tuple(specs)
 
 
@@ -197,11 +205,32 @@ def _load_split_spec(*, presets: Mapping[str, Any]) -> ActionSpec:
     )
 
 
+def _hardblock_lut_ff_clone_spec(*, presets: Mapping[str, Any]) -> ActionSpec:
+    preset = presets.get(ActionId.HARDBLOCK_LUT_FF_CLONE.value)
+    return ActionSpec(
+        action_id=ActionId.HARDBLOCK_LUT_FF_CLONE.value,
+        name="Hardblock LUT/FF Clone",
+        description=(
+            "Clone a RapidWright-selected soft LUT/FF interface driver near a "
+            "fixed hardblock, then repair routing in Vivado."
+        ),
+        params_schema=_hardblock_lut_ff_clone_params_schema(),
+        tool_contract=_LOAD_SPLIT_CONTRACT,
+        equivalence_mode=EquivalenceMode.NOT_RUN,
+        estimated_runtime_sec=_preset_runtime_sec(preset),
+        tags=("rapidwright", "hardblock", "replication", "routing"),
+        preset_ref=ActionId.HARDBLOCK_LUT_FF_CLONE.value,
+        executable=True,
+    )
+
+
 def _recipe_for_action(action_id: str) -> Any:
     if action_id == ActionId.LOCAL_REPLACE.value:
         return LocalReplaceRecipe()
     if action_id == ActionId.LOAD_SPLIT.value:
         return LoadSplitRecipe()
+    if action_id == ActionId.HARDBLOCK_LUT_FF_CLONE.value:
+        return HardblockLutFfCloneRecipe()
     raise ValueError(f"Unsupported local physical action: {action_id}")
 
 
@@ -296,6 +325,39 @@ def _load_split_params_schema() -> dict[str, Any]:
             "max_split_factor": {"type": "integer", "minimum": 2},
             "lut_max_split_factor": {"type": "integer", "minimum": 2},
             "critical_ff_max_split_factor": {"type": "integer", "minimum": 2},
+            "only_use_empty_sites": {"type": "boolean"},
+            "allow_control_nets": {"type": "boolean"},
+        },
+    }
+
+
+def _hardblock_lut_ff_clone_params_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["target", "candidate_id", "clone_scope"],
+        "properties": {
+            "target": _target_schema(),
+            "candidate_id": {"type": "string", "minLength": 1},
+            "clone_scope": {
+                "type": "string",
+                "enum": list(HARDBLOCK_LUT_FF_CLONE_SCOPES),
+            },
+            "families": {
+                "type": "array",
+                "minItems": 1,
+                "uniqueItems": True,
+                "items": {"type": "string", "enum": list(HARDBLOCK_LUT_FF_CLONE_FAMILIES)},
+            },
+            "route_mode": {
+                "type": "string",
+                "enum": list(HARDBLOCK_LUT_FF_CLONE_ROUTE_MODES),
+            },
+            "max_paths_per_group": {"type": "integer", "minimum": 1},
+            "max_candidates_per_group": {"type": "integer", "minimum": 1},
+            "min_fanout": {"type": "integer", "minimum": 1},
+            "max_fanout": {"type": "integer", "minimum": 1},
+            "slack_window_ns": {"type": "number", "minimum": 0},
             "only_use_empty_sites": {"type": "boolean"},
             "allow_control_nets": {"type": "boolean"},
         },

@@ -17,6 +17,7 @@ class ActionId(str, Enum):
     PHYSOPT_DIRECTIVE = "physopt.directive"
     LOCAL_REPLACE = "local.replace"
     LOAD_SPLIT = "load.split"
+    HARDBLOCK_LUT_FF_CLONE = "hardblock.lut_ff_clone"
     REROUTE_HOT_BRANCH = "reroute.hot_branch"
     REROUTE_SHARED_SUBPATH = "reroute.shared_subpath"
     REPLICATE_CLUSTERED_SMALL = "replicate.clustered.small"

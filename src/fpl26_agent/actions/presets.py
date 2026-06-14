@@ -134,6 +134,7 @@ def _metadata_for(action: ActionId) -> dict[str, Any]:
         return _metadata(mode=EquivalenceMode.RECIPE_CERTIFICATE)
     if action in {
         ActionId.LOAD_SPLIT,
+        ActionId.HARDBLOCK_LUT_FF_CLONE,
     }:
         return _metadata(mode=EquivalenceMode.NOT_RUN)
     if action in {
