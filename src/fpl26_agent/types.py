@@ -19,6 +19,7 @@ class ActionId(str, Enum):
     LOAD_SPLIT = "load.split"
     HARDBLOCK_LUT_FF_CLONE = "hardblock.lut_ff_clone"
     HARDBLOCK_NEIGHBOUR_REPAIR = "hardblock.neighbour_repair"
+    DETOUR_MOVE_MENU = "detour.move_menu"
     REROUTE_HOT_BRANCH = "reroute.hot_branch"
     REROUTE_SHARED_SUBPATH = "reroute.shared_subpath"
     REPLICATE_CLUSTERED_SMALL = "replicate.clustered.small"

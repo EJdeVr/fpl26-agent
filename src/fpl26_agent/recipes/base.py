@@ -33,6 +33,7 @@ class RecipeScopeKind(str, Enum):
     LOAD_SPLIT = "load_split"
     HARDBLOCK_LUT_FF_CLONE = "hardblock_lut_ff_clone"
     HARDBLOCK_NEIGHBOUR_REPAIR = "hardblock_neighbour_repair"
+    DETOUR_MOVE_MENU = "detour_move_menu"
 
 
 @dataclass(frozen=True)

@@ -119,6 +119,7 @@ MOVEMENT_ACTION_IDS = set(MOVEMENT_SCENARIOS)
 RW_CANDIDATE_DCP_ACTION_IDS = {
     ActionId.LOAD_SPLIT.value,
     ActionId.HARDBLOCK_LUT_FF_CLONE.value,
+    ActionId.DETOUR_MOVE_MENU.value,
 }
 DETOUR_MOVE_NO_SCOPE_REASONS = {
     "detour_move_no_candidate",

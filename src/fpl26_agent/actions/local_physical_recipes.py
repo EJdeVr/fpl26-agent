@@ -18,6 +18,11 @@ from fpl26_agent.actions.base import (
 )
 from fpl26_agent.actions.presets import ActionPreset
 from fpl26_agent.recipes.base import RecipeExecutionRequest, RecipeExecutionResult
+from fpl26_agent.recipes.detour_move_menu import (
+    DETOUR_MOVE_PROFILES,
+    DETOUR_MOVE_ROUTE_MODES,
+    DetourMoveMenuRecipe,
+)
 from fpl26_agent.recipes.hardblock_lut_ff_clone import (
     HARDBLOCK_LUT_FF_CLONE_FAMILIES,
     HARDBLOCK_LUT_FF_CLONE_ROUTE_MODES,
@@ -72,6 +77,8 @@ def build_local_physical_action_specs(
         specs.append(_hardblock_lut_ff_clone_spec(presets=presets))
     if ActionId.HARDBLOCK_NEIGHBOUR_REPAIR.value in presets:
         specs.append(_hardblock_neighbour_repair_spec(presets=presets))
+    if ActionId.DETOUR_MOVE_MENU.value in presets:
+        specs.append(_detour_move_menu_spec(presets=presets))
     return tuple(specs)
 
 
@@ -249,6 +256,25 @@ def _hardblock_neighbour_repair_spec(*, presets: Mapping[str, Any]) -> ActionSpe
     )
 
 
+def _detour_move_menu_spec(*, presets: Mapping[str, Any]) -> ActionSpec:
+    preset = presets.get(ActionId.DETOUR_MOVE_MENU.value)
+    return ActionSpec(
+        action_id=ActionId.DETOUR_MOVE_MENU.value,
+        name="Detour Move Menu",
+        description=(
+            "Apply one or more RapidWright-selected local detour moves from the "
+            "current opportunity menu, then repair routing in Vivado."
+        ),
+        params_schema=_detour_move_menu_params_schema(),
+        tool_contract=_LOAD_SPLIT_CONTRACT,
+        equivalence_mode=EquivalenceMode.NOT_RUN,
+        estimated_runtime_sec=_preset_runtime_sec(preset),
+        tags=("rapidwright", "detour", "placement", "routing"),
+        preset_ref=ActionId.DETOUR_MOVE_MENU.value,
+        executable=True,
+    )
+
+
 def _recipe_for_action(action_id: str) -> Any:
     if action_id == ActionId.LOCAL_REPLACE.value:
         return LocalReplaceRecipe()
@@ -258,6 +284,8 @@ def _recipe_for_action(action_id: str) -> Any:
         return HardblockLutFfCloneRecipe()
     if action_id == ActionId.HARDBLOCK_NEIGHBOUR_REPAIR.value:
         return HardblockNeighbourRepairRecipe()
+    if action_id == ActionId.DETOUR_MOVE_MENU.value:
+        return DetourMoveMenuRecipe()
     raise ValueError(f"Unsupported local physical action: {action_id}")
 
 
@@ -446,6 +474,42 @@ def _hardblock_neighbour_repair_params_schema() -> dict[str, Any]:
                 "maxItems": 12,
                 "items": {"type": "string", "minLength": 1},
             },
+        },
+    }
+
+
+def _detour_move_menu_params_schema() -> dict[str, Any]:
+    return {
+        "type": "object",
+        "additionalProperties": False,
+        "required": ["target", "selected_moves"],
+        "properties": {
+            "target": _target_schema(),
+            "selected_moves": {
+                "type": "array",
+                "minItems": 1,
+                "maxItems": 8,
+                "items": {
+                    "type": "object",
+                    "additionalProperties": False,
+                    "required": ["move_id", "profile"],
+                    "properties": {
+                        "move_id": {"type": "string", "minLength": 1},
+                        "profile": {"type": "string", "enum": list(DETOUR_MOVE_PROFILES)},
+                    },
+                },
+            },
+            "route_mode": {
+                "type": "string",
+                "enum": list(DETOUR_MOVE_ROUTE_MODES),
+            },
+            "max_paths_per_group": {"type": "integer", "minimum": 1},
+            "max_candidates_per_group": {"type": "integer", "minimum": 1},
+            "max_moves_to_apply": {"type": "integer", "minimum": 1, "maximum": 8},
+            "max_impacted_nets_per_cell": {"type": "integer", "minimum": 1},
+            "max_total_impacted_nets": {"type": "integer", "minimum": 1},
+            "max_net_loads": {"type": "integer", "minimum": 1},
+            "min_detour_ratio": {"type": "number", "exclusiveMinimum": 0.0},
         },
     }
 
