@@ -189,7 +189,7 @@ def normalize_hardblock_interface_reroute_params(
         ),
         followup=normalize_custom_followup(
             params.get("followup"),
-            default_required_local_delta_fmax_mhz=-3.0,
+            default_max_local_fmax_loss_mhz=3.0,
             error_prefix="hardblock_interface_reroute",
         ),
         timeout_sec=_runtime_value(estimated_runtime_sec),

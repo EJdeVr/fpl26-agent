@@ -123,6 +123,7 @@ HARDBLOCK_NEIGHBOUR_ROUTE_MODES = CUSTOM_FULL_ROUTE_MODES
 TARGET_GROUP_ID_RE = re.compile(r"^(?:pg_[0-9a-f]{10}(?:[0-9a-f]{2})?|PG_AUTO_[0-9]+)$")
 LOCAL_REPLACE_RECORD_RE = re.compile(r"^(FPL26_LOCAL_REPLACE_[A-Z_]+)\s+(.*)$")
 RIPUP_ROUTE_REPAIR_RECORD_RE = re.compile(r"^(FPL26_RIPUP_ROUTE_REPAIR_[A-Z_]+)\s+(.*)$")
+FOLLOWUP_MAX_LOCAL_FMAX_LOSS_FIELD = "max_local_fmax_loss_mhz"
 FOLLOWUP_REQUIRED_LOCAL_DELTA_FIELD = "required_local_delta_fmax_mhz_at_least"
 FOLLOWUP_LEGACY_LOCAL_DELTA_FIELD = "run_if_local_fmax_delta_mhz_at_least"
 
@@ -130,12 +131,12 @@ FOLLOWUP_LEGACY_LOCAL_DELTA_FIELD = "run_if_local_fmax_delta_mhz_at_least"
 @dataclass(frozen=True)
 class CustomRecipeFollowup:
     directive: str
-    required_local_delta_fmax_mhz_at_least: float
+    max_local_fmax_loss_mhz: float
 
     def to_dict(self) -> dict[str, Any]:
         return {
             "directive": self.directive,
-            FOLLOWUP_REQUIRED_LOCAL_DELTA_FIELD: self.required_local_delta_fmax_mhz_at_least,
+            FOLLOWUP_MAX_LOCAL_FMAX_LOSS_FIELD: self.max_local_fmax_loss_mhz,
         }
 
 
@@ -219,7 +220,7 @@ def write_json(path: Path, value: Any) -> None:
 def normalize_custom_followup(
     value: Any,
     *,
-    default_required_local_delta_fmax_mhz: float,
+    default_max_local_fmax_loss_mhz: float,
     error_prefix: str,
 ) -> CustomRecipeFollowup | None:
     if value is None:
@@ -229,15 +230,21 @@ def normalize_custom_followup(
     directive = value.get("directive")
     if not isinstance(directive, str) or directive not in PHYSOPT_ACCEPTED_DIRECTIVE_NAMES:
         raise ValueError(f"invalid_{error_prefix}_followup_directive")
-    threshold = value.get(
-        FOLLOWUP_REQUIRED_LOCAL_DELTA_FIELD,
-        value.get(FOLLOWUP_LEGACY_LOCAL_DELTA_FIELD, default_required_local_delta_fmax_mhz),
-    )
-    if not isinstance(threshold, (int, float)) or isinstance(threshold, bool):
+    loss = value.get(FOLLOWUP_MAX_LOCAL_FMAX_LOSS_FIELD)
+    if loss is None:
+        legacy_threshold = value.get(
+            FOLLOWUP_REQUIRED_LOCAL_DELTA_FIELD,
+            value.get(FOLLOWUP_LEGACY_LOCAL_DELTA_FIELD, None),
+        )
+        if isinstance(legacy_threshold, (int, float)) and not isinstance(legacy_threshold, bool):
+            loss = max(0.0, -float(legacy_threshold))
+        else:
+            loss = default_max_local_fmax_loss_mhz
+    if not isinstance(loss, (int, float)) or isinstance(loss, bool) or float(loss) < 0.0:
         raise ValueError(f"invalid_{error_prefix}_followup_threshold")
     return CustomRecipeFollowup(
         directive=directive,
-        required_local_delta_fmax_mhz_at_least=float(threshold),
+        max_local_fmax_loss_mhz=float(loss),
     )
 
 
@@ -256,13 +263,25 @@ def run_custom_followup_if_allowed(
             followup_ran=False,
             followup_metrics=None,
         )
-    threshold = followup.required_local_delta_fmax_mhz_at_least
-    if local_delta is None or local_delta < threshold:
+    max_loss = followup.max_local_fmax_loss_mhz
+    if local_delta is None:
+        raise RuntimeError(
+            "custom_followup_local_delta_unknown: "
+            f"max_local_fmax_loss_mhz={max_loss:.6f} "
+            f"followup_directive={followup.directive}"
+        )
+    if local_delta >= 0.0:
+        return CustomRecipeFollowupOutcome(
+            local_delta_fmax_mhz=local_delta,
+            followup_ran=False,
+            followup_metrics=None,
+        )
+    if local_delta < -max_loss:
         observed = "unknown" if local_delta is None else f"{local_delta:.6f}"
         raise RuntimeError(
-            "custom_followup_local_delta_gate_not_met: "
+            "custom_followup_local_loss_too_large: "
             f"observed_local_delta_fmax_mhz={observed} "
-            f"required_local_delta_fmax_mhz_at_least={threshold:.6f} "
+            f"max_local_fmax_loss_mhz={max_loss:.6f} "
             f"followup_directive={followup.directive}"
         )
     physopt_run = _run_followup_physopt(

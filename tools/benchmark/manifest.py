@@ -33,7 +33,7 @@ SMOKE_ACTION_SCENARIOS = (
     "physopt.design",
     "physopt.directive",
 )
-LLM_PLANNERS = frozenset(("llm-manual", "llm-codex"))
+LLM_PLANNERS = frozenset(("llm-manual", "llm-codex", "llm-openrouter"))
 PLANNER_MODES = frozenset(
     ("current-policy", "scripted", "null", BOUNDARY_PLANNER, *LLM_PLANNERS)
 )
@@ -79,6 +79,10 @@ class RunSettings:
     llm_prompt_timeout_sec: int | None = None
     llm_codex_cli_executable: str | None = None
     llm_codex_reasoning_effort: str | None = None
+    llm_openrouter_api_key: str | None = None
+    llm_openrouter_model: str | None = None
+    llm_openrouter_reasoning_effort: str | None = None
+    llm_openrouter_api_url: str | None = None
     llm_max_feature_request_rounds_per_iteration: int | None = None
     llm_print_conversation: bool | None = None
     llm_print_previous_attempts: bool | None = None
@@ -200,6 +204,26 @@ def run_settings_from_inputs(
             llm_options.get("codex_reasoning_effort"),
             default=getattr(args, "codex_reasoning_effort", None),
             field_name="llm.codex_reasoning_effort",
+        ),
+        llm_openrouter_api_key=manifest_optional_nonempty_str(
+            llm_options.get("openrouter_api_key"),
+            default=getattr(args, "openrouter_api_key", None),
+            field_name="llm.openrouter_api_key",
+        ),
+        llm_openrouter_model=manifest_optional_nonempty_str(
+            llm_options.get("openrouter_model"),
+            default=getattr(args, "openrouter_model", None),
+            field_name="llm.openrouter_model",
+        ),
+        llm_openrouter_reasoning_effort=manifest_optional_nonempty_str(
+            llm_options.get("openrouter_reasoning_effort"),
+            default=getattr(args, "openrouter_reasoning_effort", None),
+            field_name="llm.openrouter_reasoning_effort",
+        ),
+        llm_openrouter_api_url=manifest_optional_nonempty_str(
+            llm_options.get("openrouter_api_url"),
+            default=getattr(args, "openrouter_api_url", None),
+            field_name="llm.openrouter_api_url",
         ),
         llm_max_feature_request_rounds_per_iteration=manifest_positive_int_or_none(
             llm_options.get("max_feature_request_rounds_per_iteration"),

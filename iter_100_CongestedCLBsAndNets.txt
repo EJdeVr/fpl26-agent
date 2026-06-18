@@ -1,0 +1,13 @@
+List of CLB Tiles
+CLEL_R_X38Y85
+CLEM_X35Y102
+CLEL_R_X35Y102
+CLEM_X35Y104
+CLEL_R_X35Y104
+
+List of Congested Nets
+u_calc/dropSpin/scattererReflector/squareRoot1_6/op__121
+u_calc/dropSpin/scattererReflector/squareRoot1_6/op__120[36]
+u_calc/dropSpin/scattererReflector/squareRoot1_6/op__11_q[31]_i_83__0_n_0
+u_calc/dropSpin/scattererReflector/squareRoot1_6/op__92[27]
+

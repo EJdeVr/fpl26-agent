@@ -145,6 +145,12 @@ def run_benchmark(args: argparse.Namespace) -> BenchmarkRunResult:
                 llm_prompt_timeout_sec=run_settings.llm_prompt_timeout_sec,
                 llm_codex_cli_executable=run_settings.llm_codex_cli_executable,
                 llm_codex_reasoning_effort=run_settings.llm_codex_reasoning_effort,
+                llm_openrouter_api_key=run_settings.llm_openrouter_api_key,
+                llm_openrouter_model=run_settings.llm_openrouter_model,
+                llm_openrouter_reasoning_effort=(
+                    run_settings.llm_openrouter_reasoning_effort
+                ),
+                llm_openrouter_api_url=run_settings.llm_openrouter_api_url,
                 llm_max_feature_request_rounds_per_iteration=(
                     run_settings.llm_max_feature_request_rounds_per_iteration
                 ),
@@ -227,8 +233,8 @@ def print_scenario_record(record: dict[str, Any]) -> None:
     print(f"Stop reason: {record['stop_reason'] or ''}")
     print(f"Vivado opens: {record['event_counts']['vivado_open_checkpoint_count']}")
     print(f"RW reloads: {record['event_counts']['rw_reload_count']}")
-    print(f"Detour plan calls: {record['event_counts']['rw_detour_move_plan_call_count']}")
-    print(f"Detour apply calls: {record['event_counts']['rw_detour_move_apply_call_count']}")
+    print(f"Legacy detour worker plan calls: {record['event_counts']['rw_detour_move_plan_call_count']}")
+    print(f"Legacy detour worker apply calls: {record['event_counts']['rw_detour_move_apply_call_count']}")
     print(f"Timeline: {record['timeline_md']}")
     if record["failures"]:
         print(f"Failures: {'; '.join(record['failures'])}")

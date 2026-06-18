@@ -4,6 +4,7 @@ from fpl26_agent.llm.clients import (
     LlmRequest,
     LlmResponse,
     ManualTerminalBackend,
+    OpenRouterChatBackend,
 )
 from fpl26_agent.llm.prompt_builder import (
     LLM_PROMPT_SCHEMA_VERSION,
@@ -43,6 +44,7 @@ __all__ = [
     "LlmRequest",
     "LlmResponse",
     "ManualTerminalBackend",
+    "OpenRouterChatBackend",
     "RequestMoreFeaturesIntent",
     "RequestRecipeOpportunitiesIntent",
     "StopIntent",

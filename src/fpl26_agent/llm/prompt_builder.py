@@ -40,6 +40,7 @@ class LlmPromptContext:
     enable_path_group_targeting: bool = True
     enable_choose_physopt: bool = True
     prompt_history: tuple[Mapping[str, Any], ...] = ()
+    prompt_history_trim_notice: str | None = None
 
     def __post_init__(self) -> None:
         if not isinstance(self.iteration_index, int) or isinstance(
@@ -85,6 +86,11 @@ class LlmPromptContext:
             "prompt_history",
             _mapping_tuple(self.prompt_history, "prompt_history"),
         )
+        if self.prompt_history_trim_notice is not None and not isinstance(
+            self.prompt_history_trim_notice,
+            str,
+        ):
+            raise ValueError("prompt_history_trim_notice must be a string when provided")
 
 
 def render_llm_prompt(context: LlmPromptContext) -> str:
@@ -158,16 +164,6 @@ def _iteration_history_text(context: LlmPromptContext) -> str:
         if isinstance(entry, Mapping)
     ]
     current_entry = build_prompt_history_entry(context, ())
-    reuse_note = _current_feature_snapshot_reuse_note(
-        entries,
-        current_entry.get("iteration_index"),
-    )
-    if reuse_note is not None:
-        current_entry = dict(current_entry)
-        current_entry["feature_snapshot_reuse_note"] = reuse_note
-        current_entry["most_critical_group_features"] = None
-        current_entry["most_critical_route_pressure"] = None
-        current_entry["overlap_summary_with_group_context"] = None
     if not any(
         entry.get("iteration_index") == current_entry["iteration_index"]
         for entry in entries
@@ -176,10 +172,20 @@ def _iteration_history_text(context: LlmPromptContext) -> str:
     if not entries:
         return "No iteration history is available yet."
     parts: list[str] = []
-    for entry in entries:
+    trim_notice = _string_or_none(context.prompt_history_trim_notice)
+    if trim_notice is not None:
+        parts.extend(("#### Rolling Context Window", "", trim_notice, ""))
+    previous_entry: Mapping[str, Any] | None = None
+    last_feature_iteration: Any | None = None
+    render_recipe_opportunities = _recipe_opportunity_render_flags(entries)
+    for entry_index, entry in enumerate(entries):
         iteration = _iteration_label(entry.get("iteration_index"))
         parts.extend((f"### Iteration {iteration}", ""))
-        reuse_note = entry.get("feature_snapshot_reuse_note")
+        reuse_note = _feature_snapshot_reuse_note(
+            entry,
+            previous_entry=previous_entry,
+            last_feature_iteration=last_feature_iteration,
+        )
         if isinstance(reuse_note, str) and reuse_note.strip():
             parts.extend(
                 (
@@ -204,9 +210,17 @@ def _iteration_history_text(context: LlmPromptContext) -> str:
                     _json_block(entry.get("overlap_summary_with_group_context")),
                 )
             )
+            last_feature_iteration = entry.get("iteration_index")
         events = _events_from_entry(entry)
         for index, event in enumerate(events):
             next_event = events[index + 1] if index + 1 < len(events) else None
+            if _should_omit_history_event(event, next_event):
+                continue
+            if (
+                _is_recipe_opportunity_event(event)
+                and not render_recipe_opportunities[entry_index]
+            ):
+                continue
             label = _event_label(event, iteration, next_event=next_event)
             content = str(event.get("content") or "").rstrip()
             if not content:
@@ -223,7 +237,49 @@ def _iteration_history_text(context: LlmPromptContext) -> str:
                 )
             )
         parts.append("")
+        previous_entry = entry
     return "\n".join(parts).strip()
+
+
+def _recipe_opportunity_render_flags(
+    entries: Sequence[Mapping[str, Any]],
+) -> list[bool]:
+    flags = [True] * len(entries)
+    later_or_same_design_change = False
+    for index in range(len(entries) - 1, -1, -1):
+        if _entry_changes_design_state(entries[index]):
+            later_or_same_design_change = True
+        flags[index] = not later_or_same_design_change
+    return flags
+
+
+def _entry_changes_design_state(entry: Mapping[str, Any]) -> bool:
+    return _controller_result_changed_design_state(_controller_action_result(entry))
+
+
+def _should_omit_history_event(
+    event: Mapping[str, Any],
+    next_event: Mapping[str, Any] | None,
+) -> bool:
+    if str(event.get("role") or "") != "assistant":
+        return False
+    next_role = "" if next_event is None else str(next_event.get("role") or "")
+    next_kind = "" if next_event is None else str(next_event.get("kind") or "")
+    return next_role == "controller" and next_kind in {
+        "decode_correction",
+        "action_validation_error",
+    }
+
+
+def _is_recipe_opportunity_event(event: Mapping[str, Any]) -> bool:
+    role = str(event.get("role") or "")
+    kind = str(event.get("kind") or "")
+    content = str(event.get("content") or "")
+    if role == "assistant":
+        return _response_kind(content) == "request_recipe_opportunities"
+    if role == "controller" and kind == "feature_result":
+        return "fresh_recipe_opportunity_response" in content
+    return False
 
 
 def _history_events(
@@ -245,8 +301,6 @@ def _history_events(
         content = message.get("content")
         if not isinstance(content, str) or not content.strip():
             continue
-        if _is_transient_recipe_opportunity_history_event(role, kind, content):
-            continue
         result.append(
             {
                 "role": role if isinstance(role, str) else "",
@@ -255,19 +309,6 @@ def _history_events(
             }
         )
     return result
-
-
-def _is_transient_recipe_opportunity_history_event(
-    role: object,
-    kind: object,
-    content: str,
-) -> bool:
-    """Recipe menus are useful in-chat evidence, not cross-iteration history."""
-    if role == "assistant":
-        return _response_kind(content) == "request_recipe_opportunities"
-    if role == "controller" and kind == "feature_result":
-        return "fresh_recipe_opportunity_response" in content
-    return False
 
 
 def _event_label(
@@ -301,6 +342,8 @@ def _event_label(
         response_kind = _response_kind(content)
         if response_kind == "request_more_features":
             return f"Extra Data Request of iter {iteration}"
+        if response_kind == "request_recipe_opportunities":
+            return f"Recipe Opportunity Request of iter {iteration}"
         return f"Action Response of iter {iteration}"
     return f"Conversation Message of iter {iteration}"
 
@@ -308,13 +351,16 @@ def _event_label(
 def render_conversation_prompt(messages: Sequence[Mapping[str, Any]]) -> str:
     if not messages:
         return ""
-    parts = [
-        "This is a continuing planner conversation for one control-loop iteration.",
-        "Use the original prompt and all later assistant/controller messages as one chat context.",
-        "Return exactly one JSON object for the next assistant response. No markdown. No prose.",
-    ]
+    parts: list[str] = []
     for index, message in enumerate(messages):
         if not isinstance(message, Mapping):
+            continue
+        next_message = None
+        if index + 1 < len(messages):
+            candidate = messages[index + 1]
+            if isinstance(candidate, Mapping):
+                next_message = candidate
+        if _should_omit_history_event(message, next_message):
             continue
         role = str(message.get("role") or "")
         kind = str(message.get("kind") or "")
@@ -322,13 +368,9 @@ def render_conversation_prompt(messages: Sequence[Mapping[str, Any]]) -> str:
         if not content:
             continue
         if index == 0 and role == "user" and kind == "initial_prompt":
-            title = "Original Prompt"
+            parts.append(content)
+            continue
         else:
-            next_message = None
-            if index + 1 < len(messages):
-                candidate = messages[index + 1]
-                if isinstance(candidate, Mapping):
-                    next_message = candidate
             title = _event_label(message, "current", next_event=next_message)
         parts.extend(("", f"## {title}", "", content))
     return "\n".join(parts).strip() + "\n"
@@ -438,6 +480,7 @@ def _controller_action_result(entry: Mapping[str, Any]) -> dict[str, Any]:
         "post_action_note",
         "tool_failure_detail",
         "tool_failure_note",
+        "custom_followup_result",
         "physopt_report_summary",
         "target_group_results",
         "critical_region_summary",
@@ -449,36 +492,87 @@ def _controller_action_result(entry: Mapping[str, Any]) -> dict[str, Any]:
     return result
 
 
-def _current_feature_snapshot_reuse_note(
-    entries: Sequence[Mapping[str, Any]],
-    current_iteration: Any,
+def _feature_snapshot_reuse_note(
+    entry: Mapping[str, Any],
+    *,
+    previous_entry: Mapping[str, Any] | None,
+    last_feature_iteration: Any | None,
 ) -> str | None:
-    current = _iteration_number(current_iteration)
-    previous_entries: list[Mapping[str, Any]] = []
-    for entry in entries:
-        iteration = _iteration_number(entry.get("iteration_index"))
-        if current is not None and iteration is not None and iteration >= current:
-            continue
-        previous_entries.append(entry)
-    if not previous_entries:
+    explicit = entry.get("feature_snapshot_reuse_note")
+    if isinstance(explicit, str) and explicit.strip():
+        return explicit.strip()
+    if previous_entry is None:
         return None
-    previous = max(
-        previous_entries,
-        key=lambda entry: (
-            _iteration_number(entry.get("iteration_index")) is not None,
-            _iteration_number(entry.get("iteration_index")) or -1,
-        ),
+    previous_result = _controller_action_result(previous_entry)
+    if not _controller_result_kept_design_state(previous_result):
+        return None
+    previous_iteration = _iteration_label(previous_entry.get("iteration_index"))
+    source_iteration = _iteration_label(
+        last_feature_iteration
+        if last_feature_iteration is not None
+        else previous_entry.get("iteration_index")
     )
-    action_result = _controller_action_result(previous)
-    if action_result.get("rejection_reason") != "physopt_no_design_change":
-        return None
-    previous_iteration = _iteration_label(previous.get("iteration_index"))
+    if previous_result.get("rejection_reason") == "physopt_no_design_change":
+        return (
+            "Previous Vivado phys_opt_design action reported zero physical edits and "
+            "no meaningful Fmax change. "
+            f"Use the feature snapshot from iteration {source_iteration} for "
+            "physical analysis; the unchanged snapshot is not repeated here."
+        )
+    rejection_reason = _string_or_none(previous_result.get("rejection_reason"))
+    if rejection_reason:
+        return (
+            f"Previous action in iteration {previous_iteration} was rejected and "
+            "the design state was rolled back. "
+            f"Use the feature snapshot from iteration {source_iteration} for "
+            "physical analysis; the unchanged snapshot is not repeated here."
+        )
     return (
-        "Previous Vivado phys_opt_design action reported zero physical edits and "
-        "no meaningful Fmax change. "
-        f"Use the feature snapshot from iteration {previous_iteration} for "
+        f"Previous action in iteration {previous_iteration} did not meaningfully "
+        "change the accepted design state. "
+        f"Use the feature snapshot from iteration {source_iteration} for "
         "physical analysis; the unchanged snapshot is not repeated here."
     )
+
+
+def _controller_result_kept_design_state(action_result: Mapping[str, Any]) -> bool:
+    if not action_result:
+        return False
+    rejection_reason = _string_or_none(action_result.get("rejection_reason"))
+    if rejection_reason:
+        return True
+    physopt_summary = action_result.get("physopt_report_summary")
+    if (
+        isinstance(physopt_summary, Mapping)
+        and physopt_summary.get("did_mutate") is False
+        and _near_zero(action_result.get("delta_fmax_mhz"), tolerance=0.001)
+    ):
+        return True
+    return False
+
+
+def _controller_result_changed_design_state(action_result: Mapping[str, Any]) -> bool:
+    if not action_result:
+        return False
+    outcome = _string_or_none(action_result.get("outcome"))
+    if outcome == "PROMOTED":
+        return True
+    if outcome != "ACCEPTED_NEUTRAL":
+        return False
+    physopt_summary = action_result.get("physopt_report_summary")
+    if (
+        isinstance(physopt_summary, Mapping)
+        and physopt_summary.get("did_mutate") is False
+        and _near_zero(action_result.get("delta_fmax_mhz"), tolerance=0.001)
+    ):
+        return False
+    return True
+
+
+def _near_zero(value: Any, *, tolerance: float) -> bool:
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        return False
+    return math.isfinite(float(value)) and abs(float(value)) <= tolerance
 
 
 def _iteration_number(value: Any) -> int | None:

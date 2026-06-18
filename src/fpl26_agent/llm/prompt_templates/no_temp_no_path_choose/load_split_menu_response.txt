@@ -12,8 +12,8 @@ Useful fields in the returned menu:
 LLM choices after this menu:
 - candidate_id: choose one shown candidate.
 - split_factor: choose the number of fanout partitions/copies to try. Prefer small factors for moderate fanout or only a few critical sinks; use larger factors when fanout and spatial spread are both strong.
-- route_mode: selected_nets_delay is the local default for changed nets; a full route mode gives Vivado more freedom after a more disruptive split.
-- followup: optional phys_opt_design directive cleanup only. ComprehensivePhysOpt is the usual cleanup choice after a custom structural edit. required_local_delta_fmax_mhz_at_least is the local-edit Fmax delta gate before cleanup: -3.0 means run the follow-up only if the split lost at most 3 MHz locally or improved.
+- route_mode: use a full route mode. full_no_timing_relaxation applies stronger setup pressure, full_higher_delay_cost is useful for net-delay/load-spread symptoms, full_explore gives Vivado broader routing search, and full_default is the neutral baseline.
+- followup: optional phys_opt_design directive cleanup only. ComprehensivePhysOpt is the usual cleanup choice after a custom structural edit. max_local_fmax_loss_mhz is a positive loss allowance: 3.0 means run the follow-up only if the split lost between 0 and 3 MHz locally. If the split is already non-negative, cleanup is skipped; if it loses more than the allowance, the candidate is rejected before cleanup.
 
 Expected follow-up if you choose a load_split candidate:
 {example_json}

@@ -854,6 +854,7 @@ class VivadoSession:
         net_names: Sequence[str] = (),
         pin_names: Sequence[str] = (),
         timeout_sec: int | float,
+        recipe_family: str | None = None,
     ) -> TclRunResult:
         script = "\n".join(
             [

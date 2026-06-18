@@ -169,8 +169,8 @@ def write_scenario_summary(
         handle.write(f"- Custom action failures JSONL: `{record.get('custom_action_failures_jsonl')}`\n")
         handle.write(f"- Promoted: `{record['promoted_count'] if record['promoted_count'] is not None else ''}`\n")
         handle.write(f"- Accepted neutral: `{record.get('accepted_neutral_count') if record.get('accepted_neutral_count') is not None else ''}`\n")
-        handle.write(f"- Detour plan calls: `{record['event_counts']['rw_detour_move_plan_call_count']}`\n")
-        handle.write(f"- Detour apply calls: `{record['event_counts']['rw_detour_move_apply_call_count']}`\n")
+        handle.write(f"- Legacy detour worker plan calls: `{record['event_counts']['rw_detour_move_plan_call_count']}`\n")
+        handle.write(f"- Legacy detour worker apply calls: `{record['event_counts']['rw_detour_move_apply_call_count']}`\n")
         if record["failures"]:
             handle.write(f"- Failures: `{'; '.join(record['failures'])}`\n")
         if record["warnings"]:
@@ -240,14 +240,14 @@ def write_scenario_summary(
                     f"`{failure.get('action_id') or ''}` | "
                     f"{compact_error(failure.get('failure_reason') or '')} |\n"
                 )
-        handle.write("\n## Detour Movement Calls\n\n")
+        handle.write("\n## Legacy Detour Worker Calls\n\n")
         plan_calls = record["event_counts"]["rw_detour_move_plan_calls"]
         apply_calls = record["event_counts"]["rw_detour_move_apply_calls"]
         if not diagnostics_policy.benchmark.include_per_call_artifacts:
             plan_calls = []
             apply_calls = []
         if not plan_calls and not apply_calls:
-            handle.write("No detour movement worker calls were issued.\n")
+            handle.write("No legacy detour worker calls were issued. New detour.move_menu recipe executions are listed in Candidate Outcomes.\n")
         else:
             handle.write("| Kind | Status | Plan Digest | Scope Digest | Moved | Impacted Nets | Repair Nets | Target | Reason | Evidence | Artifact |\n")
             handle.write("|---|---|---|---|---:|---:|---:|---|---|---|---|\n")

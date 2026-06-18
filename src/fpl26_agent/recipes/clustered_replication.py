@@ -1103,6 +1103,7 @@ class ClusteredReplicationRecipe:
                 net_names=repair_nets,
                 pin_names=repair_pins,
                 timeout_sec=normalized.timeout_sec,
+                recipe_family="clustered_replication",
             )
         except Exception:
             return _restore_and_fail_after_rw_apply(

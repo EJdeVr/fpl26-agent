@@ -233,7 +233,7 @@ def normalize_hardblock_lut_ff_clone_params(
         allow_control_nets=bool(params.get("allow_control_nets", False)),
         followup=normalize_custom_followup(
             params.get("followup"),
-            default_required_local_delta_fmax_mhz=-3.0,
+            default_max_local_fmax_loss_mhz=3.0,
             error_prefix="hardblock_lut_ff_clone",
         ),
         timeout_sec=estimated_runtime_sec,
@@ -341,6 +341,7 @@ def _repair(
             net_names=repair_nets,
             pin_names=(),
             timeout_sec=timeout_sec,
+            recipe_family="hardblock_lut_ff_clone",
         ).stdout
     directive_by_mode = {
         "full_default": "Default",

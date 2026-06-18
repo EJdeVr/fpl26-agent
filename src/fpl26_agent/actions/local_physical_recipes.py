@@ -348,25 +348,16 @@ def _followup_schema() -> dict[str, Any]:
     return {
         "type": "object",
         "additionalProperties": False,
-        "required": ["directive"],
-        "anyOf": [
-            {"required": ["required_local_delta_fmax_mhz_at_least"]},
-            {"required": ["run_if_local_fmax_delta_mhz_at_least"]},
-        ],
+        "required": ["directive", "max_local_fmax_loss_mhz"],
         "properties": {
             "directive": {
                 "type": "string",
                 "enum": list(PHYSOPT_ACCEPTED_DIRECTIVE_NAMES),
             },
-            "required_local_delta_fmax_mhz_at_least": {
+            "max_local_fmax_loss_mhz": {
                 "type": "number",
-                "minimum": -1000.0,
-                "maximum": 1000000.0,
-            },
-            "run_if_local_fmax_delta_mhz_at_least": {
-                "type": "number",
-                "minimum": -1000.0,
-                "maximum": 1000000.0,
+                "minimum": 0.0,
+                "maximum": 1000.0,
             },
         },
     }
@@ -678,18 +669,24 @@ def _execution_result(
     spec: ActionSpec,
     recipe_result: RecipeExecutionResult,
 ) -> ActionExecutionResult:
+    scope_data = recipe_result.provenance.scope_data
+    failure_reason = recipe_result.failure_reason_code
+    if isinstance(scope_data, Mapping):
+        failure_reason = _custom_recipe_failure_reason(
+            failure_reason=failure_reason,
+            scope_data=scope_data,
+        )
     evidence: dict[str, Any] = {
         "recipe_name": recipe_result.provenance.recipe_name,
         "recipe_version": recipe_result.provenance.recipe_version,
         "mutation_status": recipe_result.provenance.mutation_status.value,
         "equivalence_mode": recipe_result.equivalence_mode.value,
-        "failure_reason_code": recipe_result.failure_reason_code,
+        "failure_reason_code": failure_reason,
     }
     if recipe_result.fast_gate_evidence is not None:
         evidence["fast_gate_evidence"] = _fast_gate_evidence_to_dict(
             recipe_result.fast_gate_evidence
         )
-    scope_data = recipe_result.provenance.scope_data
     if isinstance(scope_data, Mapping):
         for key in (
             "target_candidate_group_ids",
@@ -715,9 +712,27 @@ def _execution_result(
         provenance=recipe_result.provenance,
         evidence=evidence,
         action_params=dict(recipe_result.action_params),
-        failure_reason=recipe_result.failure_reason_code,
+        failure_reason=failure_reason,
         raw_result=recipe_result,
     )
+
+
+def _custom_recipe_failure_reason(
+    *,
+    failure_reason: str | None,
+    scope_data: Mapping[str, Any],
+) -> str | None:
+    detail = scope_data.get("failure_detail")
+    if not isinstance(detail, str):
+        return failure_reason
+    if (
+        "custom_followup_local_loss_too_large" in detail
+        or "custom_followup_local_delta_gate_not_met" in detail
+    ):
+        return "custom_followup_loss_too_large"
+    if "custom_followup_local_delta_unknown" in detail:
+        return "custom_followup_local_delta_unknown"
+    return failure_reason
 
 
 def _preset_runtime_sec(preset: Any) -> int | None:

@@ -117,6 +117,7 @@ class RequestMoreFeaturesIntent:
 class RequestRecipeOpportunitiesIntent:
     recipe: Literal["load_split", "detour_move", "hardblock_lut_ff_clone"]
     group_ids: tuple[str, ...]
+    rationale: str = ""
     debug: str = ""
     kind: ClassVar[str] = "request_recipe_opportunities"
 
@@ -126,6 +127,8 @@ class RequestRecipeOpportunitiesIntent:
             "recipe": self.recipe,
             "group_ids": list(self.group_ids),
         }
+        if self.rationale:
+            payload["rationale"] = self.rationale
         if self.debug:
             payload["debug"] = self.debug
         return payload
@@ -340,7 +343,7 @@ def _decode_request_recipe_opportunities(
 ) -> RequestRecipeOpportunitiesIntent:
     _reject_unknown_fields(
         payload,
-        {"kind", "recipe", "group_ids"},
+        {"kind", "recipe", "group_ids", "rationale"},
         debug=debug,
     )
     recipe = _required_string(payload, "recipe")
@@ -351,6 +354,7 @@ def _decode_request_recipe_opportunities(
     return RequestRecipeOpportunitiesIntent(
         recipe=recipe,  # type: ignore[arg-type]
         group_ids=_group_ids(payload.get("group_ids", ()), field="group_ids"),
+        rationale=_optional_string(payload, "rationale"),
         debug=_debug_text(payload, debug=debug),
     )
 

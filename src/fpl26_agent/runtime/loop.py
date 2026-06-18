@@ -835,6 +835,7 @@ def _prompt_history_action_result(
         "post_action_note",
         "tool_failure_detail",
         "tool_failure_note",
+        "custom_followup_result",
         "physopt_report_summary",
         "target_group_results",
         "critical_region_summary",

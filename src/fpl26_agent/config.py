@@ -309,8 +309,14 @@ class LlmConfig:
     backend: str
     debug: bool
     prompt_timeout_sec: int
+    prompt_rolling_window_max_tokens: int
+    prompt_rolling_window_chars_per_token: float
     codex_cli_executable: str
     codex_reasoning_effort: str
+    openrouter_api_key: str | None
+    openrouter_model: str
+    openrouter_reasoning_effort: str
+    openrouter_api_url: str
     max_feature_request_rounds_per_iteration: int
     prompt_mode: str
 
@@ -705,13 +711,23 @@ def load_config(
                 llm_raw,
                 "backend",
                 default="manual",
-                allowed={"manual", "codex"},
+                allowed={"manual", "codex", "openrouter"},
             ),
             debug=_optional_bool(llm_raw, "debug", default=False),
             prompt_timeout_sec=_optional_positive_int(
                 llm_raw,
                 "prompt_timeout_sec",
                 default=120,
+            ),
+            prompt_rolling_window_max_tokens=_optional_positive_int(
+                llm_raw,
+                "prompt_rolling_window_max_tokens",
+                default=300000,
+            ),
+            prompt_rolling_window_chars_per_token=_optional_positive_float(
+                llm_raw,
+                "prompt_rolling_window_chars_per_token",
+                default=4.2,
             ),
             codex_cli_executable=_optional_nonempty_str(
                 llm_raw,
@@ -722,6 +738,26 @@ def load_config(
                 llm_raw,
                 "codex_reasoning_effort",
                 default="low",
+            ),
+            openrouter_api_key=_optional_nonempty_str_or_none(
+                llm_raw,
+                "openrouter_api_key",
+                default=os.environ.get("OPENROUTER_API_KEY"),
+            ),
+            openrouter_model=_optional_nonempty_str(
+                llm_raw,
+                "openrouter_model",
+                default="deepseek/deepseek-v4-flash",
+            ),
+            openrouter_reasoning_effort=_optional_nonempty_str(
+                llm_raw,
+                "openrouter_reasoning_effort",
+                default="high",
+            ),
+            openrouter_api_url=_optional_nonempty_str(
+                llm_raw,
+                "openrouter_api_url",
+                default="https://openrouter.ai/api/v1/chat/completions",
             ),
             max_feature_request_rounds_per_iteration=_optional_positive_int(
                 llm_raw,
@@ -954,6 +990,22 @@ def _optional_nonempty_str(
     return value
 
 
+def _optional_nonempty_str_or_none(
+    mapping: Mapping[str, Any],
+    key: str,
+    *,
+    default: str | None,
+) -> str | None:
+    value = mapping.get(key)
+    if value is None:
+        value = default
+    if value is None:
+        return None
+    if not isinstance(value, str) or not value.strip():
+        raise ValueError(f"Config key '{key}' must be a non-empty string or null")
+    return value.strip()
+
+
 def _optional_enum(
     mapping: Mapping[str, Any],
     key: str,
@@ -1010,6 +1062,21 @@ def _optional_positive_int(
     if not isinstance(value, int) or isinstance(value, bool):
         raise ValueError(f"Config key '{key}' must be an integer")
     if value <= 0:
+        raise ValueError(f"Config key '{key}' must be positive")
+    return value
+
+
+def _optional_positive_float(
+    mapping: Mapping[str, Any],
+    key: str,
+    *,
+    default: float,
+) -> float:
+    value = mapping.get(key, default)
+    if isinstance(value, bool) or not isinstance(value, int | float):
+        raise ValueError(f"Config key '{key}' must be a number")
+    value = float(value)
+    if value <= 0.0:
         raise ValueError(f"Config key '{key}' must be positive")
     return value
 

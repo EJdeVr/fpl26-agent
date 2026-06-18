@@ -4,13 +4,13 @@ presets:
   - action_id: physopt.design
     params:
       physopt_options: []
-    estimated_runtime_sec: 3600
+    estimated_runtime_sec: 14400
     estimated_risk: medium
 
   - action_id: physopt.directive
     params:
       directive: Default
-    estimated_runtime_sec: 3600
+    estimated_runtime_sec: 14400
     estimated_risk: high
 
   - action_id: reroute.hot_branch

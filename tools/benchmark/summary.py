@@ -58,8 +58,8 @@ def write_summary(
                 handle.write(f"- Custom action failures JSONL: `{record['custom_action_failures_jsonl']}`\n")
             handle.write(f"- Promoted count: `{record['promoted_count'] if record['promoted_count'] is not None else ''}`\n")
             handle.write(f"- Accepted neutral count: `{record['accepted_neutral_count'] if record.get('accepted_neutral_count') is not None else ''}`\n")
-            handle.write(f"- Detour plan calls: `{record['event_counts']['rw_detour_move_plan_call_count']}`\n")
-            handle.write(f"- Detour apply calls: `{record['event_counts']['rw_detour_move_apply_call_count']}`\n")
+            handle.write(f"- Legacy detour worker plan calls: `{record['event_counts']['rw_detour_move_plan_call_count']}`\n")
+            handle.write(f"- Legacy detour worker apply calls: `{record['event_counts']['rw_detour_move_apply_call_count']}`\n")
             if record["failures"]:
                 handle.write(f"- Failures: `{'; '.join(record['failures'])}`\n")
             if record["warnings"]:

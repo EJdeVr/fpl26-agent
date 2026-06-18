@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import argparse
+import hashlib
 import json
 import shutil
 import subprocess
@@ -30,7 +31,11 @@ from fpl26_agent.diagnostics.policy import RunDiagnosticsPolicy
 from fpl26_agent.features.core.cache import FeatureStageCache
 from fpl26_agent.features.core.design_state import FeatureDesignState
 from fpl26_agent.history.candidate_store import CandidateStore
-from fpl26_agent.llm.clients import CodexCliBackend, ManualTerminalBackend
+from fpl26_agent.llm.clients import (
+    CodexCliBackend,
+    ManualTerminalBackend,
+    OpenRouterChatBackend,
+)
 from fpl26_agent.planning.llm_planner import LlmPlanner
 from fpl26_agent.planning import (
     NullPlanner,
@@ -337,6 +342,15 @@ class BenchmarkLlmArtifactWriter:
                 if event == "response"
                 else None,
             }
+            if event == "response":
+                reasoning_ref = self._write_reasoning_artifact(
+                    payload=payload,
+                    iteration=iteration,
+                    round_index=round_index,
+                    turn=turn,
+                )
+                if reasoning_ref is not None:
+                    artifact_ref["reasoning_artifact"] = reasoning_ref
         if self._print_conversation:
             self._print_record(
                 event=event,
@@ -402,6 +416,8 @@ class BenchmarkLlmArtifactWriter:
         latest_attempt = _latest_previous_attempt_from_prompt(text)
         if latest_attempt is None:
             rendered = "[no previous attempts]"
+        elif isinstance(latest_attempt, str):
+            rendered = latest_attempt
         else:
             rendered = json.dumps(latest_attempt, indent=2, sort_keys=False)
         backend = payload.get("backend") or "unknown"
@@ -460,6 +476,16 @@ class BenchmarkLlmArtifactWriter:
             record["decoded_intent"] = payload.get("decoded_intent")
             record["error"] = payload.get("error") or payload.get("failure_reason")
             record["backend_metadata"] = payload.get("backend_metadata")
+            reasoning_text = _nonempty_str(payload.get("reasoning_text"))
+            if reasoning_text is not None:
+                record["reasoning_text_artifact_path"] = str(
+                    _reasoning_artifact_path(
+                        self._artifact_root,
+                        iteration=iteration,
+                        round_index=round_index,
+                        turn=turn,
+                    )
+                )
         else:
             record["message"] = text
             record["message_role"] = payload.get("message_role")
@@ -470,6 +496,31 @@ class BenchmarkLlmArtifactWriter:
             handle.write("\n")
             handle.flush()
 
+    def _write_reasoning_artifact(
+        self,
+        *,
+        payload: Mapping[str, Any],
+        iteration: int,
+        round_index: int,
+        turn: int,
+    ) -> dict[str, Any] | None:
+        reasoning_text = _nonempty_str(payload.get("reasoning_text"))
+        if reasoning_text is None:
+            return None
+        path = _reasoning_artifact_path(
+            self._artifact_root,
+            iteration=iteration,
+            round_index=round_index,
+            turn=turn,
+        )
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(reasoning_text, encoding="utf-8", newline="\n")
+        return {
+            "event": "reasoning",
+            "path": str(path),
+            "sha256": _sha256_text(reasoning_text),
+        }
+
 
 def _artifact_index_value(value: Any) -> int:
     if isinstance(value, int) and not isinstance(value, bool) and value >= 0:
@@ -477,28 +528,73 @@ def _artifact_index_value(value: Any) -> int:
     return 0
 
 
-def _latest_previous_attempt_from_prompt(prompt: str) -> Mapping[str, Any] | None:
+def _reasoning_artifact_path(
+    artifact_root: Path,
+    *,
+    iteration: int,
+    round_index: int,
+    turn: int,
+) -> Path:
+    return (
+        artifact_root
+        / f"iter_{iteration:04d}_round_{round_index:02d}_turn_{turn:02d}.reasoning.txt"
+    ).resolve()
+
+
+def _nonempty_str(value: Any) -> str | None:
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
+
+
+def _sha256_text(text: str) -> str:
+    return hashlib.sha256(text.encode("utf-8")).hexdigest()
+
+
+def _latest_previous_attempt_from_prompt(prompt: str) -> Mapping[str, Any] | str | None:
     section = _prompt_section(prompt, "## 4. Previous Attempts")
-    if section is None:
+    if section is not None:
+        start = section.find("{")
+        if start >= 0:
+            try:
+                payload, _ = json.JSONDecoder().raw_decode(section[start:])
+            except json.JSONDecodeError:
+                payload = None
+            if isinstance(payload, Mapping):
+                attempts = payload.get("previous_attempts")
+                if isinstance(attempts, Sequence) and not isinstance(
+                    attempts,
+                    (str, bytes, bytearray),
+                ):
+                    for attempt in reversed(attempts):
+                        if isinstance(attempt, Mapping):
+                            return attempt
+    history = _prompt_section(prompt, "## Iteration History")
+    if history is None or "No previous iterations" in history:
         return None
-    start = section.find("{")
-    if start < 0:
-        return None
-    try:
-        payload, _ = json.JSONDecoder().raw_decode(section[start:])
-    except json.JSONDecodeError:
-        return None
-    if not isinstance(payload, Mapping):
-        return None
-    attempts = payload.get("previous_attempts")
-    if not isinstance(attempts, Sequence) or isinstance(
-        attempts,
-        (str, bytes, bytearray),
-    ):
-        return None
-    for attempt in reversed(attempts):
-        if isinstance(attempt, Mapping):
-            return attempt
+    marker = "\n### Iteration "
+    chunks = history.split(marker)
+    attempts: list[str] = []
+    for index, chunk in enumerate(chunks):
+        if index == 0 and not chunk.startswith("### Iteration "):
+            continue
+        block = chunk if chunk.startswith("### Iteration ") else f"### Iteration {chunk}"
+        if "#### Action Response" in block or "#### Controller" in block:
+            trim_points = [
+                pos
+                for pos in (
+                    block.find("#### Action Response"),
+                    block.find("#### Controller"),
+                )
+                if pos >= 0
+            ]
+            if trim_points:
+                header = block.splitlines()[0]
+                block = f"{header}\n\n{block[min(trim_points):]}"
+            attempts.append(block.strip())
+    if attempts:
+        return attempts[-1]
     return None
 
 
@@ -812,6 +908,10 @@ def run_one_scenario(
     llm_prompt_timeout_sec: int | None = None,
     llm_codex_cli_executable: str | None = None,
     llm_codex_reasoning_effort: str | None = None,
+    llm_openrouter_api_key: str | None = None,
+    llm_openrouter_model: str | None = None,
+    llm_openrouter_reasoning_effort: str | None = None,
+    llm_openrouter_api_url: str | None = None,
     llm_max_feature_request_rounds_per_iteration: int | None = None,
     llm_print_conversation: bool | None = None,
     llm_print_previous_attempts: bool | None = None,
@@ -969,6 +1069,10 @@ def run_one_scenario(
             prompt_timeout_sec=llm_prompt_timeout_sec,
             codex_cli_executable=llm_codex_cli_executable,
             codex_reasoning_effort=llm_codex_reasoning_effort,
+            openrouter_api_key=llm_openrouter_api_key,
+            openrouter_model=llm_openrouter_model,
+            openrouter_reasoning_effort=llm_openrouter_reasoning_effort,
+            openrouter_api_url=llm_openrouter_api_url,
             max_feature_request_rounds_per_iteration=(
                 llm_max_feature_request_rounds_per_iteration
             ),
@@ -1005,8 +1109,22 @@ def run_one_scenario(
                     "print_conversation": bool(llm_print_conversation),
                     "print_previous_attempts": bool(llm_print_previous_attempts),
                     "prompt_timeout_sec": active_config.llm.prompt_timeout_sec,
+                    "prompt_rolling_window_max_tokens": (
+                        active_config.llm.prompt_rolling_window_max_tokens
+                    ),
+                    "prompt_rolling_window_chars_per_token": (
+                        active_config.llm.prompt_rolling_window_chars_per_token
+                    ),
                     "codex_cli_executable": active_config.llm.codex_cli_executable,
                     "codex_reasoning_effort": active_config.llm.codex_reasoning_effort,
+                    "openrouter_api_key_configured": bool(
+                        active_config.llm.openrouter_api_key
+                    ),
+                    "openrouter_model": active_config.llm.openrouter_model,
+                    "openrouter_reasoning_effort": (
+                        active_config.llm.openrouter_reasoning_effort
+                    ),
+                    "openrouter_api_url": active_config.llm.openrouter_api_url,
                     "max_feature_request_rounds_per_iteration": (
                         active_config.llm.max_feature_request_rounds_per_iteration
                     ),
@@ -1597,6 +1715,10 @@ def with_benchmark_llm_config(
     prompt_timeout_sec: int | None,
     codex_cli_executable: str | None,
     codex_reasoning_effort: str | None,
+    openrouter_api_key: str | None,
+    openrouter_model: str | None,
+    openrouter_reasoning_effort: str | None,
+    openrouter_api_url: str | None,
     max_feature_request_rounds_per_iteration: int | None,
 ) -> AgentConfig:
     if planner not in LLM_PLANNERS and all(
@@ -1606,6 +1728,10 @@ def with_benchmark_llm_config(
             prompt_timeout_sec,
             codex_cli_executable,
             codex_reasoning_effort,
+            openrouter_api_key,
+            openrouter_model,
+            openrouter_reasoning_effort,
+            openrouter_api_url,
             max_feature_request_rounds_per_iteration,
         )
     ):
@@ -1615,6 +1741,8 @@ def with_benchmark_llm_config(
         if planner == "llm-manual"
         else "codex"
         if planner == "llm-codex"
+        else "openrouter"
+        if planner == "llm-openrouter"
         else config.llm.backend
     )
     return replace(
@@ -1638,6 +1766,26 @@ def with_benchmark_llm_config(
                 config.llm.codex_reasoning_effort
                 if codex_reasoning_effort is None
                 else codex_reasoning_effort
+            ),
+            openrouter_api_key=(
+                config.llm.openrouter_api_key
+                if openrouter_api_key is None
+                else openrouter_api_key
+            ),
+            openrouter_model=(
+                config.llm.openrouter_model
+                if openrouter_model is None
+                else openrouter_model
+            ),
+            openrouter_reasoning_effort=(
+                config.llm.openrouter_reasoning_effort
+                if openrouter_reasoning_effort is None
+                else openrouter_reasoning_effort
+            ),
+            openrouter_api_url=(
+                config.llm.openrouter_api_url
+                if openrouter_api_url is None
+                else openrouter_api_url
             ),
             max_feature_request_rounds_per_iteration=(
                 config.llm.max_feature_request_rounds_per_iteration
@@ -2241,7 +2389,7 @@ def runtime_planner_for_scenario(
         )
     raise ValueError(
         f"runtime=loop supports planner null, scripted, boundary, llm-manual, "
-        f"llm-codex, or forced current-policy; "
+        f"llm-codex, llm-openrouter, or forced current-policy; "
         f"got {scenario_spec.planner!r}"
     )
 
@@ -2251,6 +2399,18 @@ def llm_backend_for_planner(planner: str, config: AgentConfig):
         return ManualTerminalBackend()
     if planner == "llm-codex":
         return CodexCliBackend(executable=config.llm.codex_cli_executable)
+    if planner == "llm-openrouter":
+        if not config.llm.openrouter_api_key:
+            raise ValueError(
+                "llm-openrouter requires llm.openrouter_api_key, "
+                "--openrouter-api-key, or OPENROUTER_API_KEY"
+            )
+        return OpenRouterChatBackend(
+            api_key=config.llm.openrouter_api_key,
+            model=config.llm.openrouter_model,
+            reasoning_effort=config.llm.openrouter_reasoning_effort,
+            api_url=config.llm.openrouter_api_url,
+        )
     raise ValueError(f"Unsupported LLM planner mode: {planner!r}")
 
 
@@ -2389,7 +2549,7 @@ def choose_planner_decision(
         )
     raise ValueError(
         f"Scenario {scenario_spec.id!r} planner must be one of: scripted, null, "
-        "current-policy, boundary, llm-manual, llm-codex"
+        "current-policy, boundary, llm-manual, llm-codex, llm-openrouter"
     )
 
 
@@ -2505,8 +2665,8 @@ def print_scenario_record(record: dict[str, Any]) -> None:
     print(f"Stop reason: {record['stop_reason'] or ''}")
     print(f"Vivado opens: {record['event_counts']['vivado_open_checkpoint_count']}")
     print(f"RW reloads: {record['event_counts']['rw_reload_count']}")
-    print(f"Detour plan calls: {record['event_counts']['rw_detour_move_plan_call_count']}")
-    print(f"Detour apply calls: {record['event_counts']['rw_detour_move_apply_call_count']}")
+    print(f"Legacy detour worker plan calls: {record['event_counts']['rw_detour_move_plan_call_count']}")
+    print(f"Legacy detour worker apply calls: {record['event_counts']['rw_detour_move_apply_call_count']}")
     print(f"Timeline: {record['timeline_md']}")
     if record["failures"]:
         print(f"Failures: {'; '.join(record['failures'])}")

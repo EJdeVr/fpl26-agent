@@ -19,8 +19,8 @@ Moving multiple cells at once is supported by selected_moves, but it is riskier 
 
 LLM choices after this menu:
 - selected_moves: one or more shown move_id/profile pairs.
-- route_mode: selected_nets_delay repairs changed nets locally; a full route mode gives Vivado more freedom after a disruptive move.
-- followup: optional phys_opt_design directive cleanup only. ComprehensivePhysOpt is the usual cleanup choice after a custom structural edit. required_local_delta_fmax_mhz_at_least is the local-edit Fmax delta gate before cleanup: -3.0 means run the follow-up only if the move lost at most 3 MHz locally or improved.
+- route_mode: use a full route mode. full_no_timing_relaxation applies stronger setup pressure, full_higher_delay_cost is useful for net-delay/detour symptoms, full_explore gives Vivado broader routing search, and full_default is the neutral baseline.
+- followup: optional phys_opt_design directive cleanup only. ComprehensivePhysOpt is the usual cleanup choice after a custom structural edit. max_local_fmax_loss_mhz is a positive loss allowance: 3.0 means run the follow-up only if the move lost between 0 and 3 MHz locally. If the move is already non-negative, cleanup is skipped; if it loses more than the allowance, the candidate is rejected before cleanup.
 
 Expected follow-up if you choose detour_move candidates:
 {example_json}

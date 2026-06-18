@@ -4,7 +4,8 @@ Some custom actions need a current-state candidate menu before they can be chose
   "recipe": "detour_move",
   "group_ids": [
     "PG_AUTO_0"
-  ]
+  ],
+  "rationale": "Brief evidence-based rationale."
 }
 
 Available menu recipes:

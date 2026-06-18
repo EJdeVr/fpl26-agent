@@ -727,6 +727,7 @@ class DetourLocalMoveRecipe:
                 net_names=repair_nets,
                 pin_names=repair_pins,
                 timeout_sec=normalized.timeout_sec,
+                recipe_family="detour_move",
             )
         except Exception:
             proof: dict[str, Any] | None = None

@@ -848,6 +848,7 @@ class CountingVivadoSession:
         pin_names=(),
         repair_mode: str,
         timeout_sec: int,
+        recipe_family: str | None = None,
     ) -> object:
         started = time.perf_counter()
         call = {
@@ -857,11 +858,7 @@ class CountingVivadoSession:
             "timeout_sec": timeout_sec,
             "status": "started",
         }
-        recipe_family = (
-            "detour_move"
-            if repair_mode == "targeted_nets_delay"
-            else "selective_reroute"
-        )
+        recipe_family = recipe_family or "route_repair"
         self.route_repair_calls.append(call)
         self._timeline.event("recipe.execute.start", details={"recipe_family": recipe_family, **call})
         try:

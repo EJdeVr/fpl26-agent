@@ -28,9 +28,15 @@ def build_prompt_attempt_summary(
         candidate.get("contest_before"),
         _global_timing(scope_data, "before"),
     )
-    global_after = _global_metrics(
+    raw_global_after = _global_metrics(
         candidate.get("contest_after"),
         _global_timing(scope_data, "after"),
+    )
+    rejection_reason = _string_or_none(candidate.get("rejection_reason"))
+    global_after, global_after_is_attempted = _prompt_global_after_metrics(
+        raw_global_after,
+        scope_data,
+        rejected=rejection_reason is not None,
     )
     record: dict[str, Any] = {}
     _put(record, "iteration", _int_or_none(candidate.get("iteration")))
@@ -51,7 +57,12 @@ def build_prompt_attempt_summary(
     _put(
         record,
         "delta_fmax_mhz",
-        _rounded_delta_fmax_mhz(candidate.get("delta_fmax_mhz")),
+        _prompt_delta_fmax_mhz(
+            candidate.get("delta_fmax_mhz"),
+            global_before,
+            global_after,
+            prefer_global_delta=global_after_is_attempted,
+        ),
     )
     _put(
         record,
@@ -78,7 +89,6 @@ def build_prompt_attempt_summary(
     if clean_rationale is None:
         clean_rationale = _string_or_none(candidate.get("rationale"))
     _put(record, "rationale", clean_rationale)
-    rejection_reason = _string_or_none(candidate.get("rejection_reason"))
     if rejection_reason:
         record["rejection_reason"] = rejection_reason
         record["post_action_note"] = _post_action_note_for_rejection(
@@ -255,6 +265,18 @@ def _post_action_note_for_rejection(
             "the no-change tolerance. Design state did not meaningfully mutate; "
             "continue using the previous feature snapshot for analysis."
         )
+    if rejection_reason == "custom_followup_loss_too_large":
+        return (
+            "The custom edit regressed local Fmax more than the allowed follow-up "
+            "loss, so the follow-up phys_opt_design directive was not run. "
+            "Design state was rolled back."
+        )
+    if rejection_reason == "custom_followup_local_delta_unknown":
+        return (
+            "The custom edit reached the follow-up decision point, but the local "
+            "Fmax delta could not be measured. The follow-up directive was not "
+            "run and design state was rolled back."
+        )
     return "candidate rejected; design state rolled back"
 
 
@@ -423,6 +445,30 @@ def _global_timing(scope_data: Mapping[str, Any], label: str) -> Mapping[str, An
     return timing if isinstance(timing, Mapping) else {}
 
 
+def _prompt_global_after_metrics(
+    raw_global_after: Mapping[str, Any],
+    scope_data: Mapping[str, Any],
+    *,
+    rejected: bool,
+) -> tuple[dict[str, Any], bool]:
+    result = dict(raw_global_after)
+    if not rejected:
+        return result, False
+    for key in ("followup_metrics", "local_metrics"):
+        attempted = _global_metrics(scope_data.get(key), {})
+        if not _has_any_global_metric(attempted):
+            continue
+        for metric_key, metric_value in attempted.items():
+            if metric_value is not None or metric_key in result:
+                result[metric_key] = metric_value
+        return result, True
+    return result, False
+
+
+def _has_any_global_metric(metrics: Mapping[str, Any]) -> bool:
+    return any(_number_or_none(metrics.get(key)) is not None for key in metrics)
+
+
 def _global_metrics(metrics: Any, timing: Mapping[str, Any]) -> dict[str, Any]:
     metric_map = metrics if isinstance(metrics, Mapping) else {}
     return {
@@ -436,6 +482,21 @@ def _global_metrics(metrics: Any, timing: Mapping[str, Any]) -> dict[str, Any]:
         ),
         "fmax_mhz": _number_or_none(metric_map.get("fmax_mhz")),
     }
+
+
+def _prompt_delta_fmax_mhz(
+    candidate_delta: Any,
+    global_before: Mapping[str, Any],
+    global_after: Mapping[str, Any],
+    *,
+    prefer_global_delta: bool,
+) -> float | None:
+    if prefer_global_delta:
+        before_fmax = _number_or_none(global_before.get("fmax_mhz"))
+        after_fmax = _number_or_none(global_after.get("fmax_mhz"))
+        if before_fmax is not None and after_fmax is not None:
+            return _rounded_delta_fmax_mhz(after_fmax - before_fmax)
+    return _rounded_delta_fmax_mhz(candidate_delta)
 
 
 def _local_results(scope_data: Mapping[str, Any]) -> list[dict[str, Any]]:
@@ -516,7 +577,17 @@ def _tool_failure_detail(scope_data: Mapping[str, Any]) -> str | None:
     detail = _string_or_none(scope_data.get("failure_detail"))
     if detail is None:
         return None
+    if _is_custom_followup_gate_detail(detail):
+        return None
     return _compact_text(unquote(detail), max_length=900)
+
+
+def _is_custom_followup_gate_detail(detail: str) -> bool:
+    return (
+        "custom_followup_local_loss_too_large" in detail
+        or "custom_followup_local_delta_gate_not_met" in detail
+        or "custom_followup_local_delta_unknown" in detail
+    )
 
 
 def _tool_failure_note(failure_detail: str | None) -> str | None:
@@ -550,11 +621,15 @@ def _custom_followup_result(
     directive = _string_or_none(followup.get("directive"))
     if directive is not None:
         result["directive"] = directive
-    threshold = _number_or_none(
-        followup.get("required_local_delta_fmax_mhz_at_least")
-    )
-    if threshold is not None:
-        result["required_local_delta_fmax_mhz_at_least"] = threshold
+    max_loss = _number_or_none(followup.get("max_local_fmax_loss_mhz"))
+    if max_loss is None:
+        legacy_threshold = _number_or_none(
+            followup.get("required_local_delta_fmax_mhz_at_least")
+        )
+        if legacy_threshold is not None:
+            max_loss = max(0.0, -legacy_threshold)
+    if max_loss is not None:
+        result["max_local_fmax_loss_mhz"] = max_loss
     if local_delta is not None:
         result["local_delta_fmax_mhz"] = _rounded_delta_fmax_mhz(local_delta)
     if isinstance(followup_metrics, Mapping) and followup_metrics:
@@ -566,8 +641,23 @@ def _custom_followup_result(
         if followup_delta is not None:
             result["followup_delta_fmax_mhz"] = _rounded_delta_fmax_mhz(followup_delta)
         return result
+    if (
+        failure_detail
+        and "custom_followup_local_loss_too_large" in failure_detail
+    ):
+        result["status"] = "loss_too_large"
+        return result
+    if (
+        failure_detail
+        and "custom_followup_local_delta_unknown" in failure_detail
+    ):
+        result["status"] = "local_delta_unknown"
+        return result
     if failure_detail and "custom_followup_local_delta_gate_not_met" in failure_detail:
-        result["status"] = "gate_not_met"
+        result["status"] = "loss_too_large"
+        return result
+    if local_delta is not None and local_delta >= 0.0:
+        result["status"] = "NOT_RAN_local_already_positive"
         return result
     result["status"] = "not_reached"
     return result

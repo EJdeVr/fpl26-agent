@@ -154,14 +154,17 @@ def build_arg_parser() -> argparse.ArgumentParser:
     parser.add_argument(
         "--llm-debug",
         action="store_true",
-        help="Enable LLM debug prompt/schema mode for llm-manual or llm-codex runs.",
+        help=(
+            "Enable LLM debug prompt/schema mode for llm-manual, llm-codex, "
+            "or llm-openrouter runs."
+        ),
     )
     parser.add_argument(
         "--llm-print-conversation",
         action="store_true",
         help=(
             "Print each LLM prompt and raw response to the terminal live for "
-            "llm-manual or llm-codex benchmark runs."
+            "llm-manual, llm-codex, or llm-openrouter benchmark runs."
         ),
     )
     parser.add_argument(
@@ -169,7 +172,8 @@ def build_arg_parser() -> argparse.ArgumentParser:
         action="store_true",
         help=(
             "Print only the latest entry from the LLM prompt Previous Attempts "
-            "section to the terminal live for llm-manual or llm-codex benchmark runs."
+            "section to the terminal live for llm-manual, llm-codex, or "
+            "llm-openrouter benchmark runs."
         ),
     )
     parser.add_argument(
@@ -187,6 +191,32 @@ def build_arg_parser() -> argparse.ArgumentParser:
         "--codex-reasoning-effort",
         default=None,
         help="Override llm.codex_reasoning_effort for llm-codex benchmark runs.",
+    )
+    parser.add_argument(
+        "--openrouter-api-key",
+        default=None,
+        help=(
+            "Override llm.openrouter_api_key for llm-openrouter benchmark runs. "
+            "OPENROUTER_API_KEY is also supported."
+        ),
+    )
+    parser.add_argument(
+        "--openrouter-model",
+        default=None,
+        help="Override llm.openrouter_model for llm-openrouter benchmark runs.",
+    )
+    parser.add_argument(
+        "--openrouter-reasoning-effort",
+        default=None,
+        help=(
+            "Override llm.openrouter_reasoning_effort for llm-openrouter runs "
+            "(default: high)."
+        ),
+    )
+    parser.add_argument(
+        "--openrouter-api-url",
+        default=None,
+        help="Override llm.openrouter_api_url for llm-openrouter benchmark runs.",
     )
     parser.add_argument(
         "--llm-max-feature-request-rounds",

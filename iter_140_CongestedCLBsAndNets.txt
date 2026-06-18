@@ -1,0 +1,5 @@
+List of CLB Tiles
+CLEL_R_X38Y86
+
+List of Congested Nets
+

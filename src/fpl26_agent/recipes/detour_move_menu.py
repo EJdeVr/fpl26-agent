@@ -234,7 +234,7 @@ def normalize_detour_move_menu_params(
         ),
         followup=normalize_custom_followup(
             params.get("followup"),
-            default_required_local_delta_fmax_mhz=-3.0,
+            default_max_local_fmax_loss_mhz=3.0,
             error_prefix="detour_move_menu",
         ),
         timeout_sec=estimated_runtime_sec,
@@ -342,6 +342,7 @@ def _repair_detour_move(
             net_names=repair_nets,
             pin_names=(),
             timeout_sec=timeout_sec,
+            recipe_family="detour_move",
         ).stdout
     directive_by_mode = {
         "full_default": "Default",

@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import math
 import os
 import shutil
@@ -7,6 +8,8 @@ import signal
 import subprocess
 import tempfile
 import time
+import urllib.error
+import urllib.request
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass
 from typing import Protocol
@@ -231,6 +234,141 @@ class CodexCliBackend:
         }
 
 
+class OpenRouterChatBackend:
+    backend_name = "openrouter"
+
+    def __init__(
+        self,
+        *,
+        api_key: str,
+        model: str = "deepseek/deepseek-v4-flash",
+        reasoning_effort: str = "high",
+        api_url: str = "https://openrouter.ai/api/v1/chat/completions",
+        app_referer: str | None = None,
+        app_title: str | None = None,
+    ) -> None:
+        if not isinstance(api_key, str) or not api_key.strip():
+            raise ValueError("OpenRouterChatBackend.api_key must be a non-empty string")
+        if not isinstance(model, str) or not model.strip():
+            raise ValueError("OpenRouterChatBackend.model must be a non-empty string")
+        if not isinstance(reasoning_effort, str) or not reasoning_effort.strip():
+            raise ValueError(
+                "OpenRouterChatBackend.reasoning_effort must be a non-empty string"
+            )
+        if not isinstance(api_url, str) or not api_url.strip():
+            raise ValueError("OpenRouterChatBackend.api_url must be a non-empty string")
+        if app_referer is not None and (
+            not isinstance(app_referer, str) or not app_referer.strip()
+        ):
+            raise ValueError(
+                "OpenRouterChatBackend.app_referer must be a non-empty string when set"
+            )
+        if app_title is not None and (
+            not isinstance(app_title, str) or not app_title.strip()
+        ):
+            raise ValueError(
+                "OpenRouterChatBackend.app_title must be a non-empty string when set"
+            )
+        self.api_key = api_key.strip()
+        self.model = model.strip()
+        self.reasoning_effort = reasoning_effort.strip()
+        self.api_url = api_url.strip()
+        self.app_referer = None if app_referer is None else app_referer.strip()
+        self.app_title = None if app_title is None else app_title.strip()
+
+    def complete(self, request: LlmRequest) -> LlmResponse:
+        started = time.perf_counter()
+        reasoning_effort = request.reasoning_effort or self.reasoning_effort
+        payload = {
+            "model": self.model,
+            "messages": [{"role": "user", "content": request.prompt}],
+            "reasoning_effort": reasoning_effort,
+        }
+        headers = {
+            "Authorization": f"Bearer {self.api_key}",
+            "Content-Type": "application/json",
+        }
+        if self.app_referer:
+            headers["HTTP-Referer"] = self.app_referer
+        if self.app_title:
+            headers["X-Title"] = self.app_title
+        api_request = urllib.request.Request(
+            self.api_url,
+            data=json.dumps(payload).encode("utf-8"),
+            headers=headers,
+            method="POST",
+        )
+        metadata: dict[str, object] = {
+            "api_url": self.api_url,
+            "model": self.model,
+            "reasoning_effort": reasoning_effort,
+        }
+        try:
+            with urllib.request.urlopen(
+                api_request,
+                timeout=float(request.timeout_sec),
+            ) as response:
+                response_body = response.read().decode("utf-8", errors="replace")
+                status = int(getattr(response, "status", 200) or 200)
+            data = json.loads(response_body)
+            raw_text = _openrouter_message_text(data)
+            reasoning_text = _openrouter_reasoning_text(data)
+            if not raw_text.strip():
+                return LlmResponse(
+                    raw_text="",
+                    duration_sec=time.perf_counter() - started,
+                    backend_name=self.backend_name,
+                    exit_status=status,
+                    failure_reason="openrouter_empty_response_text",
+                    metadata=_openrouter_metadata(
+                        metadata,
+                        data,
+                        reasoning_text=reasoning_text,
+                    ),
+                )
+            return LlmResponse(
+                raw_text=raw_text.strip(),
+                duration_sec=time.perf_counter() - started,
+                backend_name=self.backend_name,
+                exit_status=status,
+                metadata=_openrouter_metadata(
+                    metadata,
+                    data,
+                    reasoning_text=reasoning_text,
+                ),
+            )
+        except urllib.error.HTTPError as exc:
+            error_body = exc.read().decode("utf-8", errors="replace")
+            return LlmResponse(
+                raw_text="",
+                duration_sec=time.perf_counter() - started,
+                backend_name=self.backend_name,
+                exit_status=exc.code,
+                failure_reason=(
+                    f"openrouter_http_{exc.code}: {_compact_error(error_body)}"
+                ),
+                metadata=metadata,
+            )
+        except (TimeoutError, urllib.error.URLError, OSError) as exc:
+            return LlmResponse(
+                raw_text="",
+                duration_sec=time.perf_counter() - started,
+                backend_name=self.backend_name,
+                exit_status=None,
+                failure_reason=f"openrouter_request_error: {_compact_error(str(exc))}",
+                metadata=metadata,
+            )
+        except (json.JSONDecodeError, KeyError, TypeError, ValueError) as exc:
+            return LlmResponse(
+                raw_text="",
+                duration_sec=time.perf_counter() - started,
+                backend_name=self.backend_name,
+                exit_status=None,
+                failure_reason=f"openrouter_response_error: {_compact_error(str(exc))}",
+                metadata=metadata,
+            )
+
+
 def _start_process(command: list[str], *, cwd: str) -> subprocess.Popen[str]:
     kwargs: dict[str, object] = {}
     if os.name == "nt":
@@ -274,3 +412,99 @@ def _compact_error(text: str, *, limit: int = 500) -> str:
     head_limit = max(1, (limit - 7) // 2)
     tail_limit = max(1, limit - 7 - head_limit)
     return f"{compact[:head_limit]} ... {compact[-tail_limit:]}"
+
+
+def _openrouter_message(data: Mapping[str, object]) -> Mapping[str, object]:
+    if not isinstance(data, Mapping):
+        raise ValueError("OpenRouter response root was not an object")
+    choices = data.get("choices")
+    if not isinstance(choices, list) or not choices:
+        raise ValueError("OpenRouter response did not include choices")
+    first = choices[0]
+    if not isinstance(first, Mapping):
+        raise ValueError("OpenRouter response choice was not an object")
+    message = first.get("message")
+    if not isinstance(message, Mapping):
+        raise ValueError("OpenRouter response choice did not include a message")
+    return message
+
+
+def _openrouter_message_text(data: Mapping[str, object]) -> str:
+    message = _openrouter_message(data)
+    return _content_to_text(message.get("content"))
+
+
+def _openrouter_reasoning_text(data: Mapping[str, object]) -> str:
+    try:
+        message = _openrouter_message(data)
+    except ValueError:
+        return ""
+    for key in (
+        "reasoning",
+        "reasoning_content",
+        "reasoning_text",
+        "thinking",
+        "thoughts",
+    ):
+        text = _reasoning_value_to_text(message.get(key))
+        if text.strip():
+            return text.strip()
+    choices = data.get("choices")
+    if isinstance(choices, list) and choices:
+        first = choices[0]
+        if isinstance(first, Mapping):
+            for key in ("reasoning", "reasoning_content", "reasoning_details"):
+                text = _reasoning_value_to_text(first.get(key))
+                if text.strip():
+                    return text.strip()
+    return ""
+
+
+def _reasoning_value_to_text(value: object) -> str:
+    text = _content_to_text(value)
+    if text.strip():
+        return text
+    if isinstance(value, Mapping):
+        for key in ("text", "content", "summary", "reasoning"):
+            text = _content_to_text(value.get(key))
+            if text.strip():
+                return text
+        return json.dumps(value, sort_keys=True)
+    if isinstance(value, list):
+        parts = [_reasoning_value_to_text(item) for item in value]
+        return "\n".join(part for part in parts if part.strip())
+    return ""
+
+
+def _content_to_text(value: object) -> str:
+    if isinstance(value, str):
+        return value
+    if isinstance(value, list):
+        parts: list[str] = []
+        for item in value:
+            if isinstance(item, str):
+                parts.append(item)
+            elif isinstance(item, Mapping):
+                for key in ("text", "content"):
+                    part = item.get(key)
+                    if isinstance(part, str):
+                        parts.append(part)
+                        break
+        return "".join(parts)
+    return ""
+
+
+def _openrouter_metadata(
+    base: Mapping[str, object],
+    data: Mapping[str, object],
+    *,
+    reasoning_text: str = "",
+) -> dict[str, object]:
+    metadata = dict(base)
+    for key in ("id", "model", "usage"):
+        value = data.get(key)
+        if value is not None:
+            metadata[f"response_{key}" if key == "model" else key] = value
+    if reasoning_text.strip():
+        metadata["reasoning_text"] = reasoning_text.strip()
+    return metadata

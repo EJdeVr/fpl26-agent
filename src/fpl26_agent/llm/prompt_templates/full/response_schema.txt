@@ -54,7 +54,8 @@ Recipe opportunities:
   "recipe": "detour_move",
   "group_ids": [
     "PG_AUTO_0"
-  ]
+  ],
+  "rationale": "Brief evidence-based rationale."
 }
 Rules:
 recipe is one of load_split, detour_move, hardblock_lut_ff_clone.
@@ -110,7 +111,7 @@ Direct custom action: route.region_repair
       ]
     },
     "ripup_mode": "shared_route_region",
-    "route_mode": "selected_nets_delay"
+    "route_mode": "full_no_timing_relaxation"
   },
   "rationale": "Reroute the shared route region because the selected group is net-delay and detour dominated."
 }
@@ -126,7 +127,7 @@ Direct custom action: hardblock.interface_reroute
         "PG_AUTO_0"
       ]
     },
-    "route_mode": "selected_nets_delay"
+    "route_mode": "full_no_timing_relaxation"
   },
   "rationale": "Reroute hardblock-interface nets while keeping placement fixed."
 }
@@ -134,7 +135,7 @@ Direct custom action: hardblock.interface_reroute
 Rules for choose_action:
 target.mode is most_critical_group or groups. For groups, use available group IDs. For most_critical_group, omit group_ids.
 Optional followup may be added inside params for any custom action, for example:
-{"directive":"ComprehensivePhysOpt","required_local_delta_fmax_mhz_at_least":-3.0}
+{"directive":"ComprehensivePhysOpt","max_local_fmax_loss_mhz":3.0}
 Use only the strategic fields shown above, or the fields shown in the latest menu-response instructions.
 
 Stop:

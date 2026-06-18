@@ -1067,6 +1067,7 @@ def _ordered_previous_attempt(
         "post_action_note",
         "tool_failure_detail",
         "tool_failure_note",
+        "custom_followup_result",
         "target_group_results",
         "critical_region_summary",
     )

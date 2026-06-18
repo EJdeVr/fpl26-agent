@@ -3,7 +3,7 @@ from __future__ import annotations
 import hashlib
 import json
 from collections.abc import Callable, Mapping, Sequence
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -88,8 +88,14 @@ class LlmPlanner(ActionPlanner):
             extra_feature_responses=(),
             feature_request_round_index=0,
         )
+        prompt_window = _windowed_initial_prompt_context(
+            prompt_context,
+            self.llm_config,
+        )
+        prompt_context = prompt_window.context
+        trace.prompt_window = prompt_window.to_json_dict()
         conversation = _Conversation(
-            initial_prompt=render_llm_prompt(prompt_context),
+            initial_prompt=prompt_window.prompt,
             capabilities=_prompt_capabilities(self.llm_config),
         )
         feature_cache: dict[tuple[str, bool, bool], Mapping[str, Any]] = {}
@@ -493,7 +499,10 @@ class LlmPlanner(ActionPlanner):
                 "duration_sec": response.duration_sec,
                 "exit_status": response.exit_status,
                 "failure_reason": response.failure_reason,
-                "backend_metadata": response.metadata,
+                "backend_metadata": _backend_metadata_without_reasoning(
+                    response.metadata
+                ),
+                "reasoning_text": _response_reasoning_text(response),
                 "decoded_intent": decoded_intent,
                 "error": error,
             }
@@ -791,6 +800,26 @@ class _InitialFeatures:
 
 
 @dataclass(frozen=True)
+class _PromptWindowResult:
+    context: LlmPromptContext
+    prompt: str
+    estimated_tokens: int
+    max_tokens: int
+    chars_per_token: float
+    dropped_count: int = 0
+    dropped_iteration_indices: tuple[int, ...] = ()
+
+    def to_json_dict(self) -> dict[str, Any]:
+        return {
+            "estimated_tokens": self.estimated_tokens,
+            "max_tokens": self.max_tokens,
+            "chars_per_token": self.chars_per_token,
+            "dropped_count": self.dropped_count,
+            "dropped_iteration_indices": list(self.dropped_iteration_indices),
+        }
+
+
+@dataclass(frozen=True)
 class _BoundaryDispatchResult:
     response: PlannerBoundaryResponse
     failure_reason: str | None = None
@@ -903,6 +932,7 @@ class _TraceBuilder:
     duration_sec: float = 0.0
     validation_error: str | None = None
     prompt_history_entry: Mapping[str, Any] | None = None
+    prompt_window: Mapping[str, Any] | None = None
     debug: str = ""
 
     def add_prompt(
@@ -945,7 +975,9 @@ class _TraceBuilder:
                 "exit_status": response.exit_status,
                 "failure_reason": response.failure_reason,
                 "backend": response.backend_name,
-                "backend_metadata": response.metadata,
+                "backend_metadata": _backend_metadata_without_reasoning(
+                    response.metadata
+                ),
             }
         )
 
@@ -1036,6 +1068,8 @@ class _TraceBuilder:
             result["validation_error"] = self.validation_error
         if self.prompt_history_entry is not None:
             result["prompt_history_entry"] = dict(self.prompt_history_entry)
+        if self.prompt_window is not None:
+            result["prompt_window"] = dict(self.prompt_window)
         return result
 
 
@@ -1538,6 +1572,7 @@ def _recipe_opportunity_shape() -> dict[str, Any]:
         "kind": "request_recipe_opportunities",
         "recipe": "detour_move",
         "group_ids": ["PG_AUTO_0"],
+        "rationale": "Brief evidence-based rationale.",
     }
 
 
@@ -1551,7 +1586,7 @@ def _registered_action_shape() -> dict[str, Any]:
                 "group_ids": ["PG_AUTO_0"],
             },
             "ripup_mode": "path_nets",
-            "route_mode": "selected_nets_delay",
+            "route_mode": "full_no_timing_relaxation",
         },
         "rationale": "Brief evidence-based rationale.",
     }
@@ -1575,10 +1610,7 @@ def _json_example(payload: Mapping[str, Any]) -> str:
 
 
 def _invalid_response_excerpt(raw_response: str) -> str:
-    text = raw_response.strip()
-    if len(text) > 1200:
-        text = text[:1200] + "... [truncated]"
-    return "Rejected response:\n" + text
+    return ""
 
 
 def _most_critical_group_id(payload: Mapping[str, Any] | None) -> str | None:
@@ -1965,10 +1997,10 @@ def _recipe_opportunity_followup_text(
                         },
                         "candidate_id": "use_one_candidate_id_from_the_menu",
                         "split_factor": 2,
-                        "route_mode": "selected_nets_delay",
+                        "route_mode": "full_no_timing_relaxation",
                         "followup": {
                             "directive": "ComprehensivePhysOpt",
-                            "required_local_delta_fmax_mhz_at_least": -3.0,
+                            "max_local_fmax_loss_mhz": 3.0,
                         },
                     },
                     "rationale": (
@@ -1999,7 +2031,7 @@ def _recipe_opportunity_followup_text(
                         "route_mode": "full_no_timing_relaxation",
                         "followup": {
                             "directive": "ComprehensivePhysOpt",
-                            "required_local_delta_fmax_mhz_at_least": -3.0,
+                            "max_local_fmax_loss_mhz": 3.0,
                         },
                     },
                     "rationale": (
@@ -2023,10 +2055,10 @@ def _recipe_opportunity_followup_text(
                         },
                         "candidate_id": "use_one_candidate_id_from_the_menu",
                         "clone_scope": "rw_auto_split_hardblock_interface_net",
-                        "route_mode": "selected_nets_delay",
+                        "route_mode": "full_no_timing_relaxation",
                         "followup": {
                             "directive": "ComprehensivePhysOpt",
-                            "required_local_delta_fmax_mhz_at_least": -3.0,
+                            "max_local_fmax_loss_mhz": 3.0,
                         },
                     },
                     "rationale": (
@@ -2221,6 +2253,122 @@ def _prompt_timeout_sec(config: Any) -> float:
     return float(value)
 
 
+def _windowed_initial_prompt_context(
+    context: LlmPromptContext,
+    config: Any,
+) -> _PromptWindowResult:
+    max_tokens = _prompt_rolling_window_max_tokens(config)
+    chars_per_token = _prompt_rolling_window_chars_per_token(config)
+    prompt = render_llm_prompt(context)
+    estimated = _estimate_prompt_tokens(
+        prompt,
+        chars_per_token=chars_per_token,
+    )
+    if estimated <= max_tokens or not context.prompt_history:
+        return _PromptWindowResult(
+            context=context,
+            prompt=prompt,
+            estimated_tokens=estimated,
+            max_tokens=max_tokens,
+            chars_per_token=chars_per_token,
+        )
+
+    history = list(context.prompt_history)
+    dropped: list[int] = []
+    while history and estimated > max_tokens:
+        removed = history.pop(0)
+        iteration = _history_iteration_index(removed)
+        if iteration is not None:
+            dropped.append(iteration)
+        trial_context = replace(
+            context,
+            prompt_history=tuple(history),
+            prompt_history_trim_notice=_prompt_history_trim_notice(
+                dropped_count=len(dropped),
+                dropped_iteration_indices=tuple(dropped),
+                max_tokens=max_tokens,
+            ),
+        )
+        prompt = render_llm_prompt(trial_context)
+        estimated = _estimate_prompt_tokens(
+            prompt,
+            chars_per_token=chars_per_token,
+        )
+        context = trial_context
+
+    return _PromptWindowResult(
+        context=context,
+        prompt=prompt,
+        estimated_tokens=estimated,
+        max_tokens=max_tokens,
+        chars_per_token=chars_per_token,
+        dropped_count=len(dropped),
+        dropped_iteration_indices=tuple(dropped),
+    )
+
+
+def _estimate_prompt_tokens(text: str, *, chars_per_token: float) -> int:
+    if chars_per_token <= 0.0:
+        chars_per_token = 4.2
+    return max(1, int(len(text) / chars_per_token + 0.999999))
+
+
+def _prompt_rolling_window_max_tokens(config: Any) -> int:
+    value = getattr(config, "prompt_rolling_window_max_tokens", 300000)
+    if isinstance(value, bool) or not isinstance(value, int) or value <= 0:
+        return 300000
+    return value
+
+
+def _prompt_rolling_window_chars_per_token(config: Any) -> float:
+    value = getattr(config, "prompt_rolling_window_chars_per_token", 4.2)
+    if isinstance(value, bool) or not isinstance(value, (int, float)):
+        return 4.2
+    value = float(value)
+    if value <= 0.0:
+        return 4.2
+    return value
+
+
+def _history_iteration_index(entry: Mapping[str, Any]) -> int | None:
+    value = entry.get("iteration_index")
+    if isinstance(value, bool):
+        return None
+    if isinstance(value, int):
+        return value
+    try:
+        return int(str(value))
+    except (TypeError, ValueError):
+        return None
+
+
+def _prompt_history_trim_notice(
+    *,
+    dropped_count: int,
+    dropped_iteration_indices: Sequence[int],
+    max_tokens: int,
+) -> str:
+    if dropped_iteration_indices:
+        first = dropped_iteration_indices[0]
+        last = dropped_iteration_indices[-1]
+        if first == last:
+            span = f"iteration {first}"
+        else:
+            span = f"iterations {first} through {last}"
+        return (
+            f"Older complete iteration history was omitted from this prompt "
+            f"to stay under the rolling context window of about {max_tokens} "
+            f"tokens. Omitted {span}. Controller state and feature memory were "
+            "not discarded."
+        )
+    return (
+        f"Older complete iteration history was omitted from this prompt to stay "
+        f"under the rolling context window of about {max_tokens} tokens. "
+        f"Omitted {dropped_count} complete iteration entries. Controller state "
+        "and feature memory were not discarded."
+    )
+
+
 def _is_transient_backend_failure(reason: str | None) -> bool:
     if not reason:
         return False
@@ -2231,8 +2379,35 @@ def _is_transient_backend_failure(reason: str | None) -> bool:
 
 
 def _reasoning_effort(config: Any) -> str | None:
+    if getattr(config, "backend", None) == "openrouter":
+        value = getattr(config, "openrouter_reasoning_effort", None)
+        return value.strip() if isinstance(value, str) and value.strip() else None
     value = getattr(config, "codex_reasoning_effort", None)
     return value.strip() if isinstance(value, str) and value.strip() else None
+
+
+def _response_reasoning_text(response: LlmResponse) -> str | None:
+    metadata = response.metadata
+    if not isinstance(metadata, Mapping):
+        return None
+    value = metadata.get("reasoning_text")
+    if not isinstance(value, str):
+        return None
+    text = value.strip()
+    return text or None
+
+
+def _backend_metadata_without_reasoning(
+    metadata: Mapping[str, object] | None,
+) -> dict[str, object] | None:
+    if not isinstance(metadata, Mapping):
+        return None
+    result = dict(metadata)
+    reasoning_text = result.pop("reasoning_text", None)
+    if isinstance(reasoning_text, str) and reasoning_text.strip():
+        result["reasoning_text_chars"] = len(reasoning_text)
+        result["reasoning_text_sha256"] = _sha256_text(reasoning_text)
+    return result
 
 
 def _feature_request_round_limit(config: Any) -> int:

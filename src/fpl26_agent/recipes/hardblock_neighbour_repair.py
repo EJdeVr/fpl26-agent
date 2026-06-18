@@ -245,7 +245,7 @@ def normalize_hardblock_neighbour_repair_params(
     )
     followup = normalize_custom_followup(
         params.get("followup"),
-        default_required_local_delta_fmax_mhz=-5.0,
+        default_max_local_fmax_loss_mhz=5.0,
         error_prefix="hardblock_neighbour",
     )
     if not isinstance(estimated_runtime_sec, int) or estimated_runtime_sec <= 0:
@@ -378,4 +378,3 @@ def _string_tuple(value: Any, field: str) -> tuple[str, ...]:
             raise ValueError(f"invalid_hardblock_neighbour_{field}")
         result.append(item)
     return tuple(result)
-

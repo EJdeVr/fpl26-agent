@@ -1,29 +1,39 @@
 Choose the action with the best evidence-supported chance to improve contest-clock Fmax in the current placed-and-routed design.
 
 Decision process:
-- Start from the current absolute worst path and most critical group.
-- Identify the strongest current symptom: routed detour, high net delay, source/load replication pressure, poor placement geometry, LUT/fabric logic structure, retiming opportunity, adverse setup skew, or hold risk.
-- Choose the action, option set, scope, temporary target, or directive search style that best matches the current evidence.
-- Favor a matching action not yet tried in the current promoted design state when several choices look plausible.
-- A previously tried action can become plausible again after any later promotion, because the accepted routed design state has changed; visible feature changes strengthen the case but are not required.
-- When the best-matched actions have already produced consecutive non-promotions in the current promoted design state, one less directly matched directive can be reasonable before stopping if it offers a different search style and has not been tried since the last promotion.
-- Choose stop only when there have been at least three consecutive non-promotions since the last promotion and the current evidence offers no plausible mechanism, scope, target choice, or directive search style with remaining Fmax upside. The count permits stopping; it is not by itself a reason to stop. Before stopping, consider whether any materially distinct mechanism, scope, target choice, or search style remains untested in the current promoted design state.
+- Start from the current absolute worst path and most critical group, but do not assume every useful edit must target PG_AUTO_0. A near-WNS group or physically related group can be the better experiment.
+- Identify the strongest current symptom: routed detour, high net delay, source/load replication pressure, poor placement geometry, hardblock-interface routing, LUT/fabric logic structure, retiming opportunity, adverse setup skew, or hold risk.
+- Early in the run, consider a viable Vivado phys_opt_design cleanup or broad directive first. Vivado has exact timing and may fix conservative cleanup opportunities before a custom structural perturbation is needed. After a promotion, choose from the new evidence rather than restarting that early-run pattern automatically.
+- Choose the mechanism, scope, option set, placement directive, routing mode, planner candidate, follow-up gate, temporary target, or directive search style that best matches the current evidence.
+- Treat an action result as evidence about that exact action instance: mechanism plus scope plus candidate/profile/split factor plus routing or placement mode plus follow-up choice. A failed or rejected custom action does not rule out other candidates, profiles, split factors, scopes, route modes, placement directives, or later uses of the same recipe.
+- If a planner menu shows several viable candidates, an unused candidate can still promote even when the first choice failed. Use the rejection reason and changed or unchanged features as evidence, not as a family-wide veto.
+- After any promotion, treat the accepted routed design as a new state. The same custom recipe can become useful again because the planner scope and candidates may now be different.
+- Avoid immediately following a custom action plus a phys_opt follow-up with the same standalone directive unless the new evidence gives a specific reason. The follow-up already tested that cleanup style on the candidate state.
+- If the previous custom action has custom_followup_result.status = "ran", then that phys_opt_design directive already ran on the custom-edited candidate before final evaluation. Do not immediately choose the same directive as a standalone action unless the accepted final design state has changed in a way that gives that directive new freedom, and explain that reason explicitly.
+- A useful exploration pattern is often to try one or two well-matched Vivado phys_opt_design cleanups or broad directives early in the run, then use custom recipes when Vivado's conservative passes become neutral, no-op, or leave a clear structural limiter. This is only a suggestion: base the action on the current evidence, and choose a custom recipe immediately when the evidence strongly matches it.
+- Favor a matching action instance not yet tried in the current promoted design state when several choices look similarly plausible.
+- When the most obvious action instances have already produced consecutive non-promotions in the current promoted design state, try to change one meaningful axis before stopping: mechanism, scope, candidate, route mode, placement directive, follow-up strategy, temporary target, or broadness of search.
+- Choose stop only when the current promoted design state has been explored enough that no plausible remaining mechanism, scope, candidate, route mode, placement mode, follow-up strategy, temporary target, or directive search style matches the evidence. Several non-promotions are only context; they are not a stop condition by themselves.
+- Before stopping, actively check whether a materially different option remains: a different path group near WNS, a broader or narrower scope, a different route mode, a different placement directive, another candidate from a planner menu, a custom action followed by ComprehensivePhysOpt, or a broad Vivado directive not tried since the last promotion.
+- Prefer one more well-matched exploratory action over stopping when the design still has clear symptoms such as high net delay, detour, replication pressure, poor placement geometry, hardblock-interface routing, adverse skew, or logic-depth structure.
+- Stop when remaining actions would mostly repeat the same mechanism on the same scope with the same search style in the same promoted design state, and the current evidence does not suggest a different useful perturbation.
 
 Design-state reasoning:
-- phys_opt_design is post-route, timing-driven incremental optimization using routed delays.
-- Vivado mainly changes paths near the active WNS/top-failing frontier of that action, so later promoted design states often expose paths that earlier actions had little reason to touch.
+- phys_opt_design is post-route, timing-driven incremental optimization using Vivado's routed delays. It is usually the cleanest first probe, but it is also conservative.
+- Custom RapidWright/Vivado recipes are more disruptive structural experiments. They can move, clone, split, unplace, or rip up selected physical structures based on structural evidence rather than Vivado's full timing model; they may need a follow-up phys_opt cleanup to reveal value.
 - After each promoted action, treat the accepted routed design as a new design state, then compare what changed and what stayed similar: absolute worst path, group geometry, slack distribution, logic/net delay mix, fanout, detour, route pressure, skew, prior action result, and other relevant available evidence.
 - Explain what the last promoted action likely improved, exposed, or left as the active limiter.
 - PG_AUTO_* labels are current-rank IDs. Judge recurrence from path/group coordinates and statistics, not the label.
 - Coverage is limited evidence rather than a verdict. The same visible worst-path fingerprint after a promotion can still be a changed optimization opportunity, because surrounding placement, routing, and near-frontier paths may have changed.
 
 Action relationships:
-- Selected option switches, ComprehensivePhysOpt, Explore, AggressiveExplore, and the other directives are different search styles.
+- Selected option switches, ComprehensivePhysOpt, Explore, AggressiveExplore, route modes, placement directives, and custom recipes are different search styles.
 - Selected option-switch runs are focused mechanism tests.
 - Broad directives and selected option-switch runs may overlap, but neither proves that every related mechanism has been directly tested; judge coverage by the documented action, scope, active frontier, and observed result in the current promoted design state.
+- Custom failures can be valid exploratory failures: unroutable site internals, no candidate, route repair failure, or rollback. These should guide the next choice, not end the strategy.
 - Low visible fanout is not by itself negative evidence for source/load replication actions; judge them from repeated sources/nets, top-net reuse, compact recurring critical cells, load geometry, and prior route/place results.
 - Empty choose_physopt options mean plain/default post-route phys_opt_design.
-- ComprehensivePhysOpt is a broad phys_opt_design strategy across routing, placement, logic, clock-skew, pin, and cell-level optimizations in one combined pass; strong alternative to Explore-style directive searches.
+- ComprehensivePhysOpt is the preferred general follow-up cleanup for many custom actions because it combines routing, placement, pin, cell, clock, and logic cleanup.
 - Explore and AggressiveExplore use separate broad directive search algorithms. Prefer Explore before AggressiveExplore in the first few broad-exploration iterations.
 - Reason from what each action likely changed and whether that change supports the next action.
 
@@ -31,6 +41,7 @@ Scope choice:
 - Path groups are current evidence groups, not the complete set of failing paths.
 - Scoped choose_physopt isolates one current path group or a small physically related group set.
 - Scoped choose_physopt means target.mode is most_critical_group or groups, and it must include temporary_setup_wns_target_ns.
+- Custom group-scoped actions ask RapidWright to plan a structural edit from the selected groups; they do not necessarily edit every path in those groups.
 - Global choose_physopt gives Vivado freedom across near-WNS paths, including paths outside the listed groups.
 - Use scoped actions when the best experiment is to move one current limiter and expose the next limiter.
 - Use global choose_physopt or a directive when the evidence suggests a broader design-state change is more likely to improve Fmax.

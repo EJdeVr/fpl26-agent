@@ -277,7 +277,7 @@ def normalize_load_split_params(
         allow_control_nets=bool(params.get("allow_control_nets", False)),
         followup=normalize_custom_followup(
             params.get("followup"),
-            default_required_local_delta_fmax_mhz=-3.0,
+            default_max_local_fmax_loss_mhz=3.0,
             error_prefix="load_split",
         ),
         timeout_sec=estimated_runtime_sec,
@@ -385,6 +385,7 @@ def _repair_load_split(
             net_names=repair_nets,
             pin_names=(),
             timeout_sec=timeout_sec,
+            recipe_family="load_split",
         ).stdout
     directive_by_mode = {
         "full_default": "Default",

@@ -245,7 +245,7 @@ def normalize_local_replace_params(
     route_mode = _enum_value(params.get("route_mode"), LOCAL_ROUTE_MODES, "route_mode")
     followup = normalize_custom_followup(
         params.get("followup"),
-        default_required_local_delta_fmax_mhz=-3.0,
+        default_max_local_fmax_loss_mhz=3.0,
         error_prefix="local_replace",
     )
     if not isinstance(estimated_runtime_sec, int) or estimated_runtime_sec <= 0:
@@ -383,4 +383,3 @@ def _string_tuple(value: Any, field: str) -> tuple[str, ...]:
             raise ValueError(f"invalid_local_replace_{field}")
         result.append(item)
     return tuple(result)
-

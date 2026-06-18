@@ -154,6 +154,6 @@ def _metadata_for(action: ActionId) -> dict[str, Any]:
 def _metadata(*, mode: EquivalenceMode) -> dict[str, Any]:
     return {
         "equivalence_mode": mode,
-        "estimated_runtime_sec": 600,
+        "estimated_runtime_sec": 10800,
         "estimated_risk": "high",
     }

@@ -347,6 +347,7 @@ class SelectiveRerouteRecipe:
                 net_names=repair_nets,
                 pin_names=repair_pins,
                 timeout_sec=plan.normalized_params.timeout_sec,
+                recipe_family="selective_reroute",
             )
             request.vivado_session.save_checkpoint(candidate_path)
         except Exception:
