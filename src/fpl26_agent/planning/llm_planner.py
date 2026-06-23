@@ -11,6 +11,7 @@ from fpl26_agent.llm.clients import LlmBackend, LlmRequest, LlmResponse
 from fpl26_agent.llm.prompt_builder import (
     LLM_PROMPT_SCHEMA_VERSION,
     PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP,
+    PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP_LIGHT,
     PROMPT_MODE_FULL,
     PROMPT_MODE_NO_TEMP_NO_PATH_CHOOSE,
     LlmPromptContext,
@@ -312,6 +313,7 @@ class LlmPlanner(ActionPlanner):
         return LlmPromptContext(
             iteration_index=request.iteration_index,
             remaining_seconds=request.remaining_seconds,
+            prompt_mode=_prompt_mode_name(self.llm_config),
             is_last_no_promotion_attempt=bool(
                 runtime_stop_policy.get(
                     "is_last_no_promotion_attempt",
@@ -2425,6 +2427,8 @@ def _effective_prompt_flags(config: Any) -> tuple[bool, bool, bool]:
         return (False, False, True)
     if mode == PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP:
         return (False, False, False)
+    if mode == PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP_LIGHT:
+        return (False, False, False)
     raise ValueError(f"unsupported llm prompt_mode: {mode}")
 
 
@@ -2437,6 +2441,7 @@ def _prompt_mode_name(config: Any) -> str:
         PROMPT_MODE_FULL,
         PROMPT_MODE_NO_TEMP_NO_PATH_CHOOSE,
         PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP,
+        PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP_LIGHT,
     }:
         return mode
     raise ValueError(f"unsupported llm prompt_mode: {mode}")

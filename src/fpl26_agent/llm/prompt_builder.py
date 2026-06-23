@@ -18,12 +18,14 @@ from fpl26_agent.llm.prompt_payload import (
 PROMPT_MODE_FULL = "full"
 PROMPT_MODE_NO_TEMP_NO_PATH_CHOOSE = "no_temp_no_path_choose"
 PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP = "directive_only_no_temp"
+PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP_LIGHT = "directive_only_no_temp_light"
 
 
 @dataclass(frozen=True)
 class LlmPromptContext:
     iteration_index: int
     remaining_seconds: float | None
+    prompt_mode: str | None = None
     is_last_no_promotion_attempt: bool = False
     no_promotion_attempt_limit: int | None = None
     attempts_since_last_promotion: int | None = None
@@ -58,6 +60,18 @@ class LlmPromptContext:
                 raise ValueError("remaining_seconds must be finite when provided")
         if not isinstance(self.is_last_no_promotion_attempt, bool):
             raise ValueError("is_last_no_promotion_attempt must be a boolean")
+        if self.prompt_mode is not None:
+            if not isinstance(self.prompt_mode, str):
+                raise ValueError("prompt_mode must be a string when provided")
+            clean_prompt_mode = self.prompt_mode.strip()
+            if clean_prompt_mode not in {
+                PROMPT_MODE_FULL,
+                PROMPT_MODE_NO_TEMP_NO_PATH_CHOOSE,
+                PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP,
+                PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP_LIGHT,
+            }:
+                raise ValueError(f"unsupported prompt_mode: {self.prompt_mode}")
+            object.__setattr__(self, "prompt_mode", clean_prompt_mode)
         if not isinstance(self.debug, bool):
             raise ValueError("debug must be a boolean")
         if not isinstance(self.enable_temporary_setup_wns_target, bool):
@@ -388,6 +402,8 @@ def _response_kind(content: str) -> str | None:
 
 
 def _prompt_mode(context: LlmPromptContext) -> str:
+    if context.prompt_mode:
+        return context.prompt_mode
     if not context.enable_choose_physopt:
         return PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP
     if context.enable_temporary_setup_wns_target and context.enable_path_group_targeting:
@@ -481,6 +497,7 @@ def _controller_action_result(entry: Mapping[str, Any]) -> dict[str, Any]:
         "tool_failure_detail",
         "tool_failure_note",
         "custom_followup_result",
+        "detour_move_apply_summary",
         "physopt_report_summary",
         "target_group_results",
         "critical_region_summary",
@@ -666,6 +683,7 @@ def _mapping_tuple(values: object, name: str) -> tuple[Mapping[str, Any], ...]:
 __all__ = [
     "LLM_PROMPT_SCHEMA_VERSION",
     "PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP",
+    "PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP_LIGHT",
     "PROMPT_MODE_FULL",
     "PROMPT_MODE_NO_TEMP_NO_PATH_CHOOSE",
     "LlmPromptContext",

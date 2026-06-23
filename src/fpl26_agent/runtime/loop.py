@@ -302,6 +302,14 @@ def run_optimizer_loop(
                 )
                 result = executed_attempt.result
                 candidate_records.append(result.to_dict())
+                _publish_live_report(
+                    context=context,
+                    candidate_records=tuple(candidate_records),
+                    planner_records=tuple(planner_records),
+                    recipe_provenance_paths=tuple(recipe_provenance_paths),
+                    baseline_measurement=baseline_measurement,
+                    current_measurement=current_measurement,
+                )
                 if result.previous_attempt_record is not None:
                     feature_attempt_overlay_records.append(result.previous_attempt_record)
                     _record_attempt_overlay(
@@ -527,7 +535,14 @@ def _execute_action_attempt(
             exc=exc,
         )
     recipe_runtime_sec = time.perf_counter() - action_started
-    planner_records.append(_action_execution_record(iteration, execution))
+    planner_records.append(
+        _action_execution_record(
+            iteration,
+            execution,
+            candidate_id=candidate_id,
+            recipe_runtime_sec=recipe_runtime_sec,
+        )
+    )
     equivalence_mode = _action_equivalence_mode(prepared_action)
     if not execution.mutated:
         rollback_source = _restore_failed_recipe(
@@ -613,6 +628,42 @@ def _execute_action_attempt(
             pre_action_feature_snapshot=current_measurement.feature_snapshot,
         ),
     )
+
+
+def _publish_live_report(
+    *,
+    context: RunContext,
+    candidate_records: tuple[Mapping[str, Any], ...],
+    planner_records: tuple[Mapping[str, Any], ...],
+    recipe_provenance_paths: tuple[Path, ...],
+    baseline_measurement: CurrentMeasurement | None,
+    current_measurement: CurrentMeasurement | None,
+) -> None:
+    callback = context.live_report_callback
+    if callback is None:
+        return
+    try:
+        callback(
+            {
+                "candidate_records": [dict(record) for record in candidate_records],
+                "planner_records": [dict(record) for record in planner_records],
+                "recipe_provenance_artifact_paths": [
+                    str(path) for path in recipe_provenance_paths
+                ],
+                "baseline_metrics": _metrics_dict(baseline_measurement),
+                "current_metrics": _metrics_dict(current_measurement),
+                "elapsed_sec": time.perf_counter() - context.budget.started_monotonic,
+            }
+        )
+    except Exception as exc:
+        timeline = context.timeline
+        if timeline is not None:
+            timeline.event(
+                "report.live_update",
+                status="failed",
+                error=exc,
+                traceback_text=traceback.format_exc(),
+            )
 
 
 def _measure(
@@ -836,6 +887,7 @@ def _prompt_history_action_result(
         "tool_failure_detail",
         "tool_failure_note",
         "custom_followup_result",
+        "detour_move_apply_summary",
         "physopt_report_summary",
         "target_group_results",
         "critical_region_summary",
@@ -1168,6 +1220,8 @@ def _project_planner_records(
                         "trace_type": trace_type,
                         "runtime": record.get("runtime"),
                         "iteration": record.get("iteration"),
+                        "candidate_id": record.get("candidate_id"),
+                        "recipe_runtime_sec": record.get("recipe_runtime_sec"),
                         **_compact_execution(execution),
                     }
                 )
@@ -1322,11 +1376,16 @@ def _action_prepared_record(
 def _action_execution_record(
     iteration: int,
     execution: ActionExecutionResult,
+    *,
+    candidate_id: str,
+    recipe_runtime_sec: float,
 ) -> Mapping[str, Any]:
     return {
         "trace_type": "action_execution",
         "runtime": "loop",
         "iteration": iteration,
+        "candidate_id": candidate_id,
+        "recipe_runtime_sec": max(0.0, float(recipe_runtime_sec)),
         "execution": execution.to_json_dict(),
     }
 

@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import math
+import re
 from urllib.parse import unquote
 from collections.abc import Mapping, Sequence
 from enum import Enum
@@ -121,6 +122,9 @@ def build_prompt_attempt_summary(
         )
         if critical_region_summary:
             record["critical_region_summary"] = critical_region_summary
+    detour_move_summary = _detour_move_apply_summary(scope_data)
+    if detour_move_summary:
+        record["detour_move_apply_summary"] = detour_move_summary
     return _ordered_attempt_record(_json_dict_without_forbidden(record))
 
 
@@ -579,6 +583,9 @@ def _tool_failure_detail(scope_data: Mapping[str, Any]) -> str | None:
         return None
     if _is_custom_followup_gate_detail(detail):
         return None
+    detour_summary = _detour_profile_failure_summary(detail)
+    if detour_summary is not None:
+        return _compact_text(detour_summary["summary"], max_length=900)
     return _compact_text(unquote(detail), max_length=900)
 
 
@@ -601,6 +608,81 @@ def _tool_failure_note(failure_detail: str | None) -> str | None:
             "session; choose an action without a temporary clock target."
         )
     return None
+
+
+def _detour_move_apply_summary(scope_data: Mapping[str, Any]) -> list[dict[str, Any]]:
+    apply_result = scope_data.get("apply_result")
+    if not isinstance(apply_result, Mapping):
+        return _detour_profile_failure_summary_list(scope_data)
+    raw_summary = apply_result.get("profile_fallback_summary")
+    if not isinstance(raw_summary, Sequence) or isinstance(
+        raw_summary,
+        (str, bytes, bytearray),
+    ):
+        return _detour_profile_failure_summary_list(scope_data)
+    result: list[dict[str, Any]] = []
+    for item in raw_summary:
+        if not isinstance(item, Mapping):
+            continue
+        compact: dict[str, Any] = {}
+        for key in (
+            "move_id",
+            "requested_profile",
+            "applied_profile",
+            "attempted_profiles",
+            "failed_profiles",
+            "summary",
+        ):
+            value = item.get(key)
+            if key in {"attempted_profiles", "failed_profiles"}:
+                names = _string_list(value)
+                if names:
+                    compact[key] = names
+                continue
+            text = _string_or_none(value)
+            if text is not None:
+                compact[key] = text
+        if compact:
+            result.append(compact)
+    return result
+
+
+def _detour_profile_failure_summary_list(
+    scope_data: Mapping[str, Any],
+) -> list[dict[str, Any]]:
+    failure_detail = _string_or_none(scope_data.get("failure_detail"))
+    if failure_detail is None:
+        return []
+    failure_summary = _detour_profile_failure_summary(failure_detail)
+    return [] if failure_summary is None else [failure_summary]
+
+
+def _detour_profile_failure_summary(detail: str) -> dict[str, Any] | None:
+    decoded = unquote(detail)
+    match = re.search(
+        r"Could not find routable sites for all profiles tried for .*?\. "
+        r"Requested (?P<requested>[^;]+); tried (?P<tried>[^.]+)\.",
+        decoded,
+    )
+    if match is None:
+        return None
+    requested = match.group("requested").strip()
+    attempted = [
+        item.strip()
+        for item in match.group("tried").split(",")
+        if item.strip()
+    ]
+    compact: dict[str, Any] = {
+        "requested_profile": requested,
+        "attempted_profiles": attempted,
+        "failed_profiles": attempted,
+        "summary": (
+            "Could not find routable site for all detour profiles tried: "
+            + ", ".join(attempted)
+            + "."
+        ),
+    }
+    return compact
 
 
 def _custom_followup_result(

@@ -1,0 +1,60 @@
+Choose the directive or registered recipe action with the best evidence-supported chance to improve contest-clock Fmax in the current placed-and-routed design.
+
+Decision process:
+
+- Start from the current absolute worst path and most critical path group, but do not assume every useful edit must target PG_AUTO_0.
+- Treat PG_AUTO_* labels as current-rank IDs only. Judge recurrence from path/group coordinates, timing statistics, geometry, and repeated structural fingerprints, not from the label itself.
+- Identify the strongest current symptom: routed detour, high net delay, source/load replication pressure, poor placement geometry, hardblock-interface routing, LUT/fabric logic structure, retiming opportunity, adverse setup skew, hold risk, or route-pressure concentration.
+- Early in the run, consider a viable broad Vivado directive first. Vivado has exact routed timing and may fix conservative cleanup opportunities before a custom structural perturbation is needed.
+- Choose the directive search style or custom recipe action that best matches the current evidence.
+- Favor a matching directive or custom action instance not yet tried in the current promoted design state when several choices look similarly plausible.
+- Treat an action result as evidence about that exact action instance in the current promoted design state. A failed or rejected custom recipe does not rule out other candidates, profiles, split factors, scopes, route modes, follow-up strategies, or later uses of the same recipe family.
+- If a planner menu shows other options, those options remain plausible even if the first selected option failed.
+- After any promotion, treat the accepted routed design as a new design state. A previously tried directive or custom recipe can become useful again because the active limiter, frontier paths, placement/routing context, and planner candidates may have changed.
+- Reusing the same custom recipe family or action_id after a promotion is not inherently repetitive. It can be valid when the new promoted design state changes the target group, planner menu, candidate, scope, route mode, profile, follow-up strategy, or active limiter. In the rationale, explain what is materially different from the prior attempt.
+- Avoid immediately following a custom action plus a phys_opt_design follow-up with the same standalone directive unless the new evidence specifically supports it.
+- If the previous custom action has custom_followup_result.status = "ran", then that phys_opt_design directive already ran on the custom-edited candidate before final evaluation. Do not immediately choose the same directive as a standalone action unless the accepted final design state has changed in a way that gives that directive new freedom, and explain that reason explicitly.
+- A useful exploration pattern is often to try one or two well-matched broad Vivado directives early in a fresh design state, then use custom recipes when those conservative passes become neutral, no-op, or leave a clear structural limiter. This is only a heuristic: choose a custom recipe immediately when the evidence strongly matches it.
+- Actions do not necessarily need to be limited to the critical-path symptoms they are described as targeting; use your own reasoning to decide which action is currently best to try, and treat all explanations as guidance rather than absolute proof. 
+- If a custom action times out do not request the same or a heavier custom action again
+
+Design-state reasoning:
+
+- phys_opt_design directives are post-route, timing-driven, incremental Vivado optimizations using routed delays. They are strong first probes because Vivado has exact timing and routing context, but they remain conservative.
+- Vivado mainly changes paths near the active WNS/top-failing frontier of the selected directive. Therefore, after a promotion, later design states may expose paths that earlier directives had little reason to touch.
+- Custom RapidWright/Vivado recipes are structural perturbations followed by Vivado repair. They can fail, regress, or be rejected without exhausting the recipe family.
+- After each promoted directive or custom action, treat the accepted routed design as a new design state.
+- Compare what changed and what stayed similar: absolute worst path, path-group geometry, slack distribution, logic/net delay mix, fanout, detour, route pressure, skew, prior directive or recipe result, top-net reuse, compact recurring critical cells, prior route/place behavior, and any other relevant available evidence.
+- Explain what the last promoted directive or custom action likely improved, exposed, or left as the active limiter.
+- Do not treat a single custom recipe error or failed candidate generation as excluding that recipe family. If a custom action failed, produced no valid candidate edit, or was rejected in a previous design state, it may still produce a valid and useful candidate after a promotion because the accepted routed design, active limiter, planner candidates, scope, and repair opportunity may have changed.
+- Coverage is limited evidence rather than a verdict. Similar visible worst-path features after a promotion do not prove the optimization opportunity is identical, because surrounding placement, routing, skew, congestion, and near-frontier paths may have changed.
+
+Directive and recipe relationships:
+
+- ComprehensivePhysOpt, Explore, AggressiveExplore, AddRetime, AlternateFlowWithRetiming, AlternateReplication, AggressiveFanoutOpt, and custom recipes are different search styles or structural mechanisms.
+- A neutral result from one broad directive is evidence about that directive in the current promoted design state, not proof that every related documented directive search style or custom structural mechanism has been exhausted.
+- ComprehensivePhysOpt is a broad phys_opt_design strategy across routing, placement, logic, clock-skew, pin, and cell-level optimizations in one combined pass. It is a strong alternative to Explore-style directive searches, especially when the evidence suggests broad cleanup rather than one narrow structural edit.
+- Explore and AggressiveExplore use separate broad directive search algorithms. Prefer Explore before AggressiveExplore in the first few broad-exploration iterations unless the evidence specifically favors a stronger or more disruptive pass.
+- Custom recipes can be more disruptive than Vivado directives and may need a gated ComprehensivePhysOpt follow-up to expose value.
+- Low visible fanout is not by itself negative evidence for source/load replication directives or custom load-split recipes. Judge replication pressure from repeated sources/nets, top-net reuse, compact recurring critical cells, load geometry, route length, route pressure, frontier recurrence, and prior route/place results.
+
+Scope choice:
+- Use path groups as evidence for selecting custom recipe targets and for explaining whether the limiter appears local, hardblock-adjacent, route-dominated, replication-like, or broad.
+- Use broad directives when the evidence suggests global cleanup or when local/custom experiments have not produced useful movement in the current state.
+- Use custom recipes when structural evidence points to a detour move, load split, or hardblock LUT/FF clone opportunity.
+
+Directives:
+ComprehensivePhysOpt: broad phys_opt_design strategy across routing, placement, logic, clock-skew, pin, and cell-level optimizations in one combined pass; strong alternative to Explore-style directive searches
+Explore: broad global multi-pass directive search using an Explore-specific algorithm mix, including source/load replication and other broad cleanup
+AggressiveExplore: broad global multi-pass directive search using a different AggressiveExplore-specific algorithm mix with more aggressive QoR goals
+ExploreWithHoldFix: broad exploration plus hold violation fixing; use mainly when hold risk matters
+ExploreWithAggressiveHoldFix: broad exploration plus stronger hold fixing; use mainly for serious hold risk
+AddRetime: default phys_opt_design flow with retiming; consider for register-bound or logic-depth limiters
+AlternateFlowWithRetiming: alternate broad flow with aggressive replication, DSP/BRAM optimization, and retiming; consider when either retiming or source/load duplication remains plausible
+AlternateReplication: alternate critical-cell replication strategy; consider for source/load replication pressure after direct route, placement, or pin cleanup has not moved the limiter
+AggressiveFanoutOpt: aggressive source/load optimization; consider when fanout, load clustering, repeated critical sources/nets, or compact critical-cell recurrence is a plausible limiter
+
+Registered recipe actions:
+load.split: RapidWright source/load split followed by Vivado route repair; request load_split opportunities first, then choose a candidate and split_factor
+hardblock.lut_ff_clone: clone/split soft LUT/FF hardblock-interface logic while keeping hard blocks fixed; request hardblock_lut_ff_clone opportunities first
+detour.move_menu: local RapidWright move of selected detour candidates followed by Vivado route repair; request detour_move opportunities first, then choose one or more move_id/profile pairs

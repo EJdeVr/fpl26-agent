@@ -1,0 +1,30 @@
+Detour move menu meaning:
+The candidates are local RapidWright cell-move opportunities from the requested path groups. Each move option identifies a movable LUT-side object and a small set of local target choices summarized by profile. Use this menu when branch detour, routed length versus direct distance, or poor local geometry looks like the active limiter.
+
+Useful fields in the returned menu:
+- candidate_id and move_id: use move_id in selected_moves if you choose this action.
+- branch detour fields: detour_ratio compares routed branch length with direct source/sink distance for that branch, not the whole path. Larger detour_ratio and longer routed_length_tiles make a move more plausible.
+- positions: source, sink, moved-cell, and counterpart geometry. These show whether the profile is moving locally toward the relevant branch or corridor.
+- move_type: endpoint moves pull a source/sink-side LUT toward its branch counterpart; intermediate moves relocate an on-path LUT within the local corridor between its previous and next path cells.
+- impacted_nets: number and fanout of connected nets that may be affected by moving the cell. Higher fanout or more impacted nets increases risk.
+- profiles shown for a move option: each profile summarizes the best local target found under that profile. candidate_target_count is a count of plausible local targets, not a routing guarantee. chosen_move_distance_tiles is how far the best target is from the current site. chosen_critical_gain_tiles or chosen_segment_gain_tiles is the direct-distance improvement for the branch endpoint or intermediate segment. chosen_incident_growth_tiles and chosen_max_single_net_growth_tiles estimate how much connected non-critical nets stretch.
+
+Profile meaning:
+- tight_local: radius 6 tiles, strongest move-distance penalty, and tight incident-growth limits. Use when detour evidence is modest or connected nets look sensitive.
+- balanced_local: radius 10 tiles, default weighting, and moderate incident-growth limits. Use when detour evidence is clear and impacted-net risk looks ordinary.
+- detour_aggressive: radius 14 tiles, weaker incident/move penalties, and looser incident-growth limits. Use when detour evidence is strong and the menu shows meaningful critical-distance or segment gain.
+- incident_safe: radius 10 tiles, higher incident/stretch penalties, and the tightest total-growth ratio. Use when impacted nets have meaningful fanout or when a move looks useful but disruption risk is the main concern.
+
+At apply time, the chosen profile is tried first. If that same move cannot be locally site-routed under the chosen profile, the worker tries the other profiles for that move only in this order, wrapping from the chosen profile: tight_local, balanced_local, detour_aggressive, incident_safe. The controller result briefly reports the requested profile, the applied profile, and any profiles that could not find a routable target.
+
+Moving multiple cells at once is supported by selected_moves, but it is riskier because routing and connected-net effects combine. Prefer one move at a time unless the menu shows a small, clearly related set.
+
+LLM choices after this menu:
+- selected_moves: one or more shown move_id/profile pairs.
+- route_mode: use a full route mode. full_no_timing_relaxation applies stronger setup pressure, full_higher_delay_cost is useful for net-delay/detour symptoms, full_explore gives Vivado broader routing search, and full_default is the neutral baseline.
+- followup: optional phys_opt_design directive cleanup only. ComprehensivePhysOpt is the usual cleanup choice after a custom structural edit. max_local_fmax_loss_mhz is a positive loss allowance: 3.0 means run the follow-up only if the move lost between 0 and 3 MHz locally. If the move is already non-negative, cleanup is skipped; if it loses more than the allowance, the candidate is rejected before cleanup.
+
+Expected follow-up if you choose detour_move candidates:
+{example_json}
+
+This menu did not mutate the design. You may choose shown moves, request another menu, request more features, or choose another available action

@@ -1,0 +1,26 @@
+Custom recipes are bounded physical experiments. They may fail, produce no valid candidates, fail local RapidWright site routing, fail Vivado placement/routing repair, or hurt Fmax. A failed custom recipe is a rejected candidate; the controller restores the previous design state and continues.
+
+Custom recipes deliberately perturb placement, routing, or replication from structural evidence rather than Vivado's full timing optimizer. Vivado phys_opt_design is more conservative; a custom edit can be a useful disruption that needs a follow-up phys_opt_design cleanup before the Fmax benefit appears.
+
+Use custom action failures as evidence, not as proof that the whole action family is exhausted. A broad mode, narrow mode, route mode, split factor, clone scope, or detour profile is a distinct experiment in the current design state.
+
+The selected scope does not always have to be only the most critical path group. PG_AUTO_0 is the best starting point, but a near-WNS group, a physically related group, or a small group set can be a better target when the current features suggest that edit may move the active frontier.
+
+Any custom recipe may include an optional followup object with a phys_opt_design directive only:
+{"directive":"ComprehensivePhysOpt","max_local_fmax_loss_mhz":3.0}
+The custom edit is run and measured first. The follow-up phys_opt_design directive runs only when the local custom edit lost Fmax but stayed within max_local_fmax_loss_mhz. If the local edit already improved or preserved Fmax, the follow-up is skipped so the candidate can be judged without extra cleanup. If the local edit lost more than max_local_fmax_loss_mhz, the candidate is rejected immediately and the follow-up is not run. ComprehensivePhysOpt is the recommended default follow-up in most cases because it combines routing, placement, pin, cell, and logic cleanup.
+
+A follow-up directive is part of the custom candidate evaluation. custom_followup_result.status is "ran" when cleanup ran on a small local loss, "NOT_RAN_local_already_positive" when cleanup was skipped because the custom edit was already non-negative, and "loss_too_large" when the gate rejected a large local loss. If status is "ran", treat that directive as already tested on the post-custom-edit state for that iteration; an immediate standalone repeat is usually low-value.
+
+Shared route_mode values:
+- full_default: unroute the planned changed/ripup nets, then run full route_design -directive Default.
+- full_no_timing_relaxation: unroute the planned changed/ripup nets, then run full route_design -directive NoTimingRelaxation for stronger setup-pressure repair.
+- full_higher_delay_cost: unroute the planned changed/ripup nets, then run full route_design -directive HigherDelayCost; consider when net delay or detour dominates.
+- full_explore: unroute the planned changed/ripup nets, then run full route_design -directive Explore for broader/slower route exploration.
+
+Menu custom actions require request_recipe_opportunities first:
+- load_split: request candidates when fanout, load spread, or recurring source/load evidence suggests replication may help.
+- detour_move: request candidates when branch detour, routed length versus direct distance, or poor local geometry suggests a local cell move may help; detour ratio is a symptom, but is not necessary to achieve an fmax gain
+- hardblock_lut_ff_clone: request candidates when hardblock-touching paths suggest soft LUT/FF interface logic or interface nets around fixed URAM/BRAM/DSP resources may be the limiter.
+
+Planner menus are current-state evidence only. They do not mutate the design and do not force the next response to use that recipe. After a menu response, you may choose a shown candidate, request another menu, request more features, or choose any direct custom or Vivado action. A shown menu remains usable in later iterations while the accepted design state has not changed; after a promoted or mutating accepted-neutral action, request a fresh menu before using menu-backed candidates again.

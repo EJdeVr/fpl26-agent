@@ -1,0 +1,21 @@
+Load split menu meaning:
+The candidates are RapidWright-resolved physical source/load nets from the requested path groups. Each candidate is a net that can be edited by RapidWright and repaired by Vivado. Use this menu when the current limiter has source/load replication pressure: high fanout, wide load spread, recurring critical source/net evidence, or a compact driver feeding many critical sinks.
+
+Useful fields in the returned menu:
+- candidate_id: the exact candidate handle to use if you choose this action.
+- driver: whether the source is a FF or LUT-like driver. FF-driven nets are usually safer replication targets; LUT-driven nets can still be useful when load spread is the main symptom.
+- path_context: how close this net is to the timing frontier and how often it appears in the shown critical paths.
+- fanout and load spread fields: use these to choose how many copies to try. Wider spread and larger fanout can justify a larger split factor; a small number of critical sinks usually argues for a smaller split.
+- routing fields: long routed length or many route tiles supports trying a split followed by route repair.
+- split_factor_range: choose split_factor inside this range. The value is passed to RapidWright fanout splitting as the requested number of partitions/copies; higher values create more replicas/partitions and usually more changed routing.
+
+LLM choices after this menu:
+- candidate_id: choose one shown candidate.
+- split_factor: choose the number of fanout partitions/copies to try. Prefer small factors for moderate fanout or only a few critical sinks; use larger factors when fanout and spatial spread are both strong.
+- route_mode: use a full route mode. full_no_timing_relaxation applies stronger setup pressure, full_higher_delay_cost is useful for net-delay/load-spread symptoms, full_explore gives Vivado broader routing search, and full_default is the neutral baseline.
+- followup: optional phys_opt_design directive cleanup only. ComprehensivePhysOpt is the usual cleanup choice after a custom structural edit. max_local_fmax_loss_mhz is a positive loss allowance: 3.0 means run the follow-up only if the split lost between 0 and 3 MHz locally. If the split is already non-negative, cleanup is skipped; if it loses more than the allowance, the candidate is rejected before cleanup.
+
+Expected follow-up if you choose a load_split candidate:
+{example_json}
+
+This menu did not mutate the design. You may choose a shown candidate, request another menu, request more features, or choose another available action.

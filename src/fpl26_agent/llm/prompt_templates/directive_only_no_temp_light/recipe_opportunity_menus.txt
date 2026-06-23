@@ -1,0 +1,16 @@
+Some custom actions need a current-state candidate menu before they can be chosen. Request a menu with the recipe name and group IDs:
+{
+  "kind": "request_recipe_opportunities",
+  "recipe": "detour_move",
+  "group_ids": [
+    "PG_AUTO_0"
+  ],
+  "rationale": "Brief evidence-based rationale."
+}
+
+Available menu recipes:
+- load_split: asks RapidWright for source/load split candidates from the selected groups. Use when fanout, load spread, repeated source/load evidence, or replication pressure looks plausible.
+- detour_move: asks RapidWright for local cell-move candidates from the selected groups. Use when branch detour, routed length versus direct distance, or poor local geometry looks plausible.
+- hardblock_lut_ff_clone: asks RapidWright for fixed-hardblock interface clone candidates from the selected groups. Use when critical paths touch URAM/BRAM/DSP and soft LUT/FF interface logic or interface nets look like the limiter.
+
+The menu is evidence, not a commitment. After seeing a menu, you may still choose any available action. If one candidate, profile, split, or route mode fails or hurts Fmax, that result is useful evidence but does not by itself rule out another candidate, another profile, another route mode, or a different action family in a later iteration.

@@ -83,9 +83,11 @@ from summary import print_summary_table, summary_row, write_summary
 from artifacts import (
     custom_action_failure_records,
     project_planner_decisions,
+    write_jsonl,
     write_scenario_contract_files,
     write_scenario_summary,
 )
+from reporting import write_scenario_report
 from boundary_controller import (
     BOUNDARY_CONTROLLER,
     BOUNDARY_PLANNER,
@@ -1213,6 +1215,17 @@ def run_one_scenario(
                 **kwargs,
             )
 
+        live_report_callback = _live_report_callback(
+            paths=paths,
+            run_id=run_id,
+            benchmark_id=benchmark_id,
+            scenario=scenario,
+            scenario_spec=scenario_spec,
+            dcp_path=dcp_path,
+            timeline=timeline,
+            diagnostics_policy=diagnostics_policy,
+        )
+
         loop_started = time.perf_counter()
         timeline.event("runtime.loop.start")
         runtime_planner = runtime_planner_for_scenario(
@@ -1240,6 +1253,7 @@ def run_one_scenario(
             action_registry=action_registry,
             planner=runtime_planner,
             timeline=timeline,
+            live_report_callback=live_report_callback,
             diagnostics_policy=diagnostics_policy,
             worker_home=paths.worker_home,
             preserved_candidate_root=(
@@ -1590,6 +1604,7 @@ def run_one_scenario(
             if candidate.get("outcome") == CandidateOutcome.ACCEPTED_NEUTRAL.value
         )
     )
+    scenario_report_dir = paths.output_root / "report"
     record = {
         "record_type": "dcp_scenario",
         "run_id": run_id,
@@ -1635,6 +1650,9 @@ def run_one_scenario(
         "tool_calls_json": str(paths.tool_calls_json),
         "scenario_summary_json": str(paths.scenario_summary_json),
         "scenario_summary_md": str(paths.scenario_summary_md),
+        "scenario_report_dir": str(scenario_report_dir),
+        "scenario_report_summary_json": str(scenario_report_dir / "summary.json"),
+        "scenario_report_summary_md": str(scenario_report_dir / "summary.md"),
         "input_before": None if input_before is None else input_before.to_dict(),
         "input_after": None if input_after is None else input_after.to_dict(),
         "final_official": None if final_identity is None else final_identity.to_dict(),
@@ -1689,7 +1707,103 @@ def run_one_scenario(
         record,
         diagnostics_policy=diagnostics_policy,
     )
+    write_scenario_report(scenario_report_dir, record)
     return record
+
+
+def _live_report_callback(
+    *,
+    paths: ScenarioRunPaths,
+    run_id: str,
+    benchmark_id: str,
+    scenario: str,
+    scenario_spec: ScenarioSpec,
+    dcp_path: Path,
+    timeline: Any,
+    diagnostics_policy: RunDiagnosticsPolicy,
+):
+    scenario_report_dir = paths.output_root / "report"
+
+    def publish(update: Mapping[str, Any]) -> None:
+        candidate_records = [
+            dict(item)
+            for item in update.get("candidate_records", [])
+            if isinstance(item, Mapping)
+        ]
+        planner_records = [
+            dict(item)
+            for item in update.get("planner_records", [])
+            if isinstance(item, Mapping)
+        ]
+        provenance_paths = [
+            str(item)
+            for item in update.get("recipe_provenance_artifact_paths", [])
+            if isinstance(item, (str, Path))
+        ]
+        write_jsonl(paths.candidates_jsonl, candidate_records)
+        write_jsonl(paths.planner_trace_jsonl, planner_records)
+        promoted_count = sum(
+            1
+            for candidate in candidate_records
+            if candidate.get("outcome") == CandidateOutcome.PROMOTED.value
+        )
+        accepted_neutral_count = sum(
+            1
+            for candidate in candidate_records
+            if candidate.get("outcome") == CandidateOutcome.ACCEPTED_NEUTRAL.value
+        )
+        record = {
+            "record_type": "dcp_scenario_live",
+            "run_id": run_id,
+            "benchmark_id": benchmark_id,
+            "scenario": scenario,
+            "controller": scenario_spec.controller,
+            "planner": scenario_spec.planner,
+            "runtime": scenario_spec.runtime,
+            "input_dcp": str(dcp_path.resolve()),
+            "status": "running",
+            "stop_reason": "running",
+            "elapsed_sec": update.get("elapsed_sec"),
+            "output_root": str(paths.output_root),
+            "official_output": str(paths.official_output),
+            "timeline_json": str(paths.timeline_json),
+            "timeline_md": str(paths.timeline_md),
+            "timeline_jsonl": str(paths.timeline_jsonl),
+            "candidates_jsonl": str(paths.candidates_jsonl),
+            "custom_action_failures_jsonl": str(paths.custom_action_failures_jsonl),
+            "metrics_before_json": str(paths.metrics_before_json),
+            "metrics_after_json": str(paths.metrics_after_json),
+            "planner_trace_jsonl": str(paths.planner_trace_jsonl),
+            "llm_conversations_jsonl": str(paths.llm_conversations_jsonl),
+            "tool_calls_json": str(paths.tool_calls_json),
+            "scenario_summary_json": str(paths.scenario_summary_json),
+            "scenario_summary_md": str(paths.scenario_summary_md),
+            "scenario_report_dir": str(scenario_report_dir),
+            "scenario_report_summary_json": str(scenario_report_dir / "summary.json"),
+            "scenario_report_summary_md": str(scenario_report_dir / "summary.md"),
+            "candidate_count": len(candidate_records),
+            "custom_action_failure_count": 0,
+            "promoted_count": promoted_count,
+            "accepted_neutral_count": accepted_neutral_count,
+            "candidate_results": candidate_records,
+            "custom_action_failures": [],
+            "recipe_provenance_artifact_paths": provenance_paths,
+            "movement_proof_artifact_paths": [],
+            "feature_artifact_paths": [],
+            "timestamp_utc": now_utc(),
+        }
+        write_scenario_report(scenario_report_dir, record)
+        if timeline is not None:
+            timeline.event(
+                "report.live_update",
+                status="ok",
+                details={
+                    "candidate_count": len(candidate_records),
+                    "report_dir": str(scenario_report_dir),
+                },
+            )
+
+    return publish
 
 
 

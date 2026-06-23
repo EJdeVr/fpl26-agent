@@ -1,0 +1,54 @@
+Return exactly one JSON object matching one schema. No markdown. No prose. Anything else is rejected.
+
+Directive physopt:
+{
+  "kind": "choose_physopt_directive",
+  "directive": "Explore",
+  "rationale": "Try Explore because the current limiter has broad routing and fanout symptoms."
+}
+Rules:
+Directives are case-sensitive.
+
+Extra features:
+{
+  "kind": "request_more_features",
+  "group_ids": [
+    "PG_AUTO_1",
+    "PG_AUTO_2"
+  ],
+  "include_group_features": true,
+  "include_route_pressure": true
+}
+Rules:
+Only available group IDs may be requested.
+At least one include flag should be true.
+
+Recipe opportunities:
+{
+  "kind": "request_recipe_opportunities",
+  "recipe": "hardblock_lut_ff_clone",
+  "group_ids": [
+    "PG_AUTO_0"
+  ],
+  "rationale": "Brief evidence-based rationale."
+}
+Rules:
+recipe is one of load_split, detour_move, hardblock_lut_ff_clone.
+Only available group IDs may be requested.
+This request only returns current-state opportunities. It does not mutate the design and does not force the next response to use that recipe.
+
+Rules for choose_action:
+target.mode is most_critical_group or groups. For groups, use available group IDs. For most_critical_group, omit group_ids.
+Optional followup may be added inside params for any custom action, for example:
+{"directive":"ComprehensivePhysOpt","max_local_fmax_loss_mhz":3.0}
+Use only the strategic fields shown above, or the fields shown in the latest menu-response instructions.
+
+
+Mention EVERY single applicable point in the rationale, do not summarize important details away
+In the rationale:
+- Summarize the current absolute worst path and critical region: coordinates, shape, slack, logic/routing balance, fanout, detour, route pressure, skew, and group slack distribution when available.
+- Compare the current design state with the last promoted design state.
+- State what changed, what stayed similar, and what the last promoted directive or custom action likely improved, exposed, or left as the active limiter.
+- Explain how close the current limiter likely was to the active WNS/frontier of relevant prior actions.
+- Explain why the chosen directive search style or custom recipe best matches the current evidence.
+- State what outcome would guide the next iteration: new limiter exposed, same fingerprint remaining, meaningful WNS/Fmax gain, or neutral result.

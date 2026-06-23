@@ -24,6 +24,7 @@ try:
         scenario_specs_from_inputs,
     )
     from .runtime_bridge import run_one_scenario
+    from .reporting import write_run_report
     from .summary import print_summary_table, summary_row, write_summary
 except ImportError:  # pragma: no cover - direct script loading path
     from dcp_retention import DcpRetentionOptions
@@ -36,6 +37,7 @@ except ImportError:  # pragma: no cover - direct script loading path
         scenario_specs_from_inputs,
     )
     from runtime_bridge import run_one_scenario
+    from reporting import write_run_report
     from summary import print_summary_table, summary_row, write_summary
 
 
@@ -167,10 +169,16 @@ def run_benchmark(args: argparse.Namespace) -> BenchmarkRunResult:
                 exit_code = 2
 
     write_summary(summary_path, records, rows, skipped_dcp_paths=skipped_dcp_paths)
+    report_paths = write_run_report(
+        run_output_dir / "report",
+        records,
+        title="Recipe Portfolio Benchmark Report",
+    )
     print("\nSummary")
     print_summary_table(rows)
     print(f"\nWrote records: {records_json}")
     print(f"Wrote summary: {summary_path}")
+    print(f"Wrote report: {report_paths['summary_md']}")
     return BenchmarkRunResult(
         exit_code=exit_code,
         run_id=run_id,

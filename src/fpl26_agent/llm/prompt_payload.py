@@ -330,6 +330,7 @@ _PROMPT_JSON_GENERAL_ORDER: tuple[str, ...] = (
     "rejection_reason",
     "post_action_note",
     "custom_followup_result",
+    "detour_move_apply_summary",
     "critical_region_summary",
     "pre_action_worst_fingerprint",
     "post_action_worst_fingerprint",

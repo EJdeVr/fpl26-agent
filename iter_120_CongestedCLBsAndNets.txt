@@ -1,7 +1,0 @@
-List of CLB Tiles
-CLEM_X75Y22
-
-List of Congested Nets
-_zz_IBusCachedPlugin_iBusRsp_stages_0_output_m2sPipe_payload[17]
-_zz_IBusCachedPlugin_iBusRsp_stages_0_output_m2sPipe_payload[16]
-

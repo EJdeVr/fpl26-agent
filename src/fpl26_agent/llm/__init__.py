@@ -9,6 +9,7 @@ from fpl26_agent.llm.clients import (
 from fpl26_agent.llm.prompt_builder import (
     LLM_PROMPT_SCHEMA_VERSION,
     PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP,
+    PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP_LIGHT,
     PROMPT_MODE_FULL,
     PROMPT_MODE_NO_TEMP_NO_PATH_CHOOSE,
     LlmPromptContext,
@@ -35,6 +36,7 @@ __all__ = [
     "CodexCliBackend",
     "LLM_PROMPT_SCHEMA_VERSION",
     "PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP",
+    "PROMPT_MODE_DIRECTIVE_ONLY_NO_TEMP_LIGHT",
     "PROMPT_MODE_FULL",
     "PROMPT_MODE_NO_TEMP_NO_PATH_CHOOSE",
     "LlmBackend",

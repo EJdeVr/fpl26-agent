@@ -15,6 +15,8 @@ Profile meaning:
 - detour_aggressive: radius 14 tiles, weaker incident/move penalties, and looser incident-growth limits. Use when detour evidence is strong and the menu shows meaningful critical-distance or segment gain.
 - incident_safe: radius 10 tiles, higher incident/stretch penalties, and the tightest total-growth ratio. Use when impacted nets have meaningful fanout or when a move looks useful but disruption risk is the main concern.
 
+At apply time, the chosen profile is tried first. If that same move cannot be locally site-routed under the chosen profile, the worker tries the other profiles for that move only in this order, wrapping from the chosen profile: tight_local, balanced_local, detour_aggressive, incident_safe. The controller result briefly reports the requested profile, the applied profile, and any profiles that could not find a routable target.
+
 Moving multiple cells at once is supported by selected_moves, but it is riskier because routing and connected-net effects combine. Prefer one move at a time unless the menu shows a small, clearly related set.
 
 LLM choices after this menu:

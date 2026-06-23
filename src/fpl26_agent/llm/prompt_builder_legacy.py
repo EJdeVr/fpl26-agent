@@ -1068,6 +1068,7 @@ def _ordered_previous_attempt(
         "tool_failure_detail",
         "tool_failure_note",
         "custom_followup_result",
+        "detour_move_apply_summary",
         "target_group_results",
         "critical_region_summary",
     )

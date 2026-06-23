@@ -132,11 +132,7 @@ class DetourMoveMenuRecipe(Recipe):
                 local_metrics=local_metrics,
                 followup_metrics=followup_metrics,
                 failure_detail=f"{exc.__class__.__name__}: {exc}",
-                failure_reason_code=(
-                    DETOUR_MOVE_MENU_NOT_APPLICABLE
-                    if apply_result is None
-                    else DETOUR_MOVE_MENU_FAILED
-                ),
+                failure_reason_code=_failure_reason_code(opportunities, apply_result),
             )
 
         provenance = _provenance(
@@ -271,6 +267,29 @@ def _failed_result(
         provenance=provenance,
         failure_reason_code=failure_reason_code,
     )
+
+
+def _failure_reason_code(
+    opportunities: Mapping[str, Any] | None,
+    apply_result: Mapping[str, Any] | None,
+) -> str:
+    if apply_result is not None:
+        return DETOUR_MOVE_MENU_FAILED
+    if _opportunity_count(opportunities) > 0:
+        return DETOUR_MOVE_MENU_FAILED
+    return DETOUR_MOVE_MENU_NOT_APPLICABLE
+
+
+def _opportunity_count(opportunities: Mapping[str, Any] | None) -> int:
+    if not isinstance(opportunities, Mapping):
+        return 0
+    candidates = opportunities.get("candidates")
+    if not isinstance(candidates, Sequence) or isinstance(
+        candidates,
+        (str, bytes, bytearray),
+    ):
+        return 0
+    return len(candidates)
 
 
 def _provenance(

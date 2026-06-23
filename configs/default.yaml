@@ -16,7 +16,7 @@ resources:
 vivado:
   executable: vivado
   startup_timeout_sec: 120
-  command_timeout_sec: 14400
+  command_timeout_sec: 7200
   max_threads: auto
 
 rw_worker:
@@ -94,18 +94,18 @@ logging:
   json: false
 
 runtime:
-  run_wall_time_limit_sec: 43200
+  run_wall_time_limit_sec: 21600
   no_promotion_attempt_limit: 8
 
 llm:
   enabled: false
   backend: manual
   debug: false
-  prompt_timeout_sec: 600
+  prompt_timeout_sec: 1200
   prompt_rolling_window_max_tokens: 300000
-  prompt_rolling_window_chars_per_token: 4.2
+  prompt_rolling_window_chars_per_token: 4.0
   codex_cli_executable: codex
-  codex_reasoning_effort: low
+  codex_reasoning_effort: medium
   openrouter_api_key:
   openrouter_model: deepseek/deepseek-v4-flash
   openrouter_reasoning_effort: high

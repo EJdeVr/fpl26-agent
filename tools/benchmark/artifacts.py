@@ -218,11 +218,12 @@ def write_scenario_summary(
         if not record["candidate_results"]:
             handle.write("No candidate reached promotion gate.\n")
         else:
-            handle.write("| Candidate | Action | Outcome | Delta Fmax MHz | Equivalence | Reject Reason |\n")
-            handle.write("|---|---|---|---:|---|---|\n")
+            handle.write("| Candidate | Action | Detail | Outcome | Delta Fmax MHz | Equivalence | Reject Reason |\n")
+            handle.write("|---|---|---|---|---:|---|---|\n")
             for candidate in record["candidate_results"]:
                 handle.write(
                     f"| `{candidate['candidate_id']}` | `{candidate['action_id']}` | "
+                    f"`{candidate_action_detail(candidate)}` | "
                     f"{candidate['outcome']} | {float(candidate['delta_fmax_mhz']):.6f} | "
                     f"{candidate['equivalence_outcome']} | {candidate['rejection_reason'] or ''} |\n"
                 )
@@ -631,6 +632,34 @@ def compact_error(value: Any) -> str:
     text = str(value).replace("\n", " ")
     text = text.replace("|", "\\|")
     return text if len(text) <= 180 else text[:177] + "..."
+
+
+def candidate_action_detail(candidate: Mapping[str, Any]) -> str:
+    params = candidate.get("action_params")
+    if not isinstance(params, Mapping):
+        params = {}
+    action_id = candidate.get("action_id")
+    if action_id == ActionId.PHYSOPT_DIRECTIVE.value:
+        directive = params.get("directive")
+        return str(directive) if directive else "directive_unspecified"
+    if action_id == ActionId.PHYSOPT_DESIGN.value:
+        options = params.get("physopt_options")
+        if isinstance(options, list) and options:
+            return " ".join(str(item) for item in options)
+        return "Default"
+    parts: list[str] = []
+    for key in (
+        "scope_profile",
+        "cell_scope",
+        "ripup_mode",
+        "route_mode",
+        "placement_directive",
+        "split_factor",
+    ):
+        value = params.get(key)
+        if value not in (None, "", []):
+            parts.append(f"{key}={value}")
+    return ", ".join(parts)
 
 
 def json_ready(value: Any) -> Any:

@@ -19,6 +19,7 @@ LLM_PROMPT_MODES = {
     "full",
     "no_temp_no_path_choose",
     "directive_only_no_temp",
+    "directive_only_no_temp_light",
 }
 
 

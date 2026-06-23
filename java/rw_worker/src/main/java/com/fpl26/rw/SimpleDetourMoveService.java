@@ -114,17 +114,18 @@ final class SimpleDetourMoveService {
             if (option == null) {
                 throw new IllegalArgumentException("selected detour move_id not available: " + moveId);
             }
-            ProfileEvaluation evaluation = option.profileEvaluations.get(profileName);
-            if (evaluation == null || evaluation.bestPlan == null) {
+            List<ProfileAttempt> profileAttempts = orderedProfileAttempts(option, profileName);
+            ProfileEvaluation representative = firstAvailableEvaluation(profileAttempts);
+            if (representative == null || representative.bestPlan == null) {
                 throw new IllegalArgumentException(
-                    "selected detour profile not available for " + moveId + ": " + profileName
+                    "selected detour move has no available profile candidates for " + moveId
                 );
             }
-            MovePlan plan = evaluation.bestPlan;
+            MovePlan plan = representative.bestPlan;
             if (selectedPlans.containsKey(plan.cell.getName())) {
                 throw new IllegalArgumentException("selected detour moves include duplicate cell");
             }
-            selectedPlans.put(plan.cell.getName(), new SelectedMove(option, evaluation));
+            selectedPlans.put(plan.cell.getName(), new SelectedMove(option, profileName, profileAttempts));
             selectedBestPlans.add(plan);
         }
 
@@ -151,6 +152,7 @@ final class SimpleDetourMoveService {
         response.put("recipe", "detour_move_v2_selection");
         response.put("selected_moves", selectedMoves);
         response.put("moved_cells", moved);
+        response.put("profile_fallback_summary", profileFallbackSummary(appliedMoves));
         response.put("impacted_nets", new ArrayList<>(impactedNetNames));
         response.put("ripup_nets", new ArrayList<>(impactedNetNames));
         response.put("counts", Map.of(
@@ -867,7 +869,7 @@ final class SimpleDetourMoveService {
     private List<AppliedMove> applySelections(Collection<SelectedMove> selections) {
         List<MovePlan> bestPlans = new ArrayList<>();
         for (SelectedMove selection : selections) {
-            bestPlans.add(selection.evaluation.bestPlan);
+            bestPlans.add(selection.representativePlan());
         }
         for (Net net : allImpactedNets(bestPlans)) {
             net.unroute();
@@ -880,7 +882,7 @@ final class SimpleDetourMoveService {
     }
 
     private AppliedMove applySelection(SelectedMove selection) {
-        MovePlan firstPlan = selection.evaluation.bestPlan;
+        MovePlan firstPlan = selection.representativePlan();
         SiteInst sourceSiteInst = firstPlan.cell.getSiteInst();
         if (sourceSiteInst != null) {
             sourceSiteInst.unrouteSite();
@@ -898,46 +900,102 @@ final class SimpleDetourMoveService {
         }
 
         List<String> rejectedTargets = new ArrayList<>();
-        int attempts = 0;
-        for (MovePlan plan : selection.evaluation.legalPlans) {
-            attempts++;
-            SiteInst occupied = dcpStore.requireCurrentDesign().getSiteInstFromSite(plan.targetSite);
-            if (occupied != null && !occupied.isEmpty()) {
-                rejectedTargets.add("rank " + attempts + ": target site occupied");
+        List<String> attemptedProfiles = new ArrayList<>();
+        List<String> failedProfiles = new ArrayList<>();
+        List<String> profileAttemptNotes = new ArrayList<>();
+        int totalAttempts = 0;
+        for (ProfileAttempt profileAttempt : selection.profileAttempts) {
+            attemptedProfiles.add(profileAttempt.profileName);
+            ProfileEvaluation evaluation = profileAttempt.evaluation;
+            if (evaluation == null || evaluation.legalPlans.isEmpty()) {
+                failedProfiles.add(profileAttempt.profileName);
+                profileAttemptNotes.add(profileAttempt.profileName + ": no candidate targets");
                 continue;
             }
-            if (!dcpStore.requireCurrentDesign().placeCell(plan.cell, plan.targetSite, plan.targetBel)) {
-                cleanupFailedTarget(plan.cell);
-                rejectedTargets.add("rank " + attempts + ": RapidWright placement returned false");
-                continue;
+            int profileAttempts = 0;
+            for (MovePlan plan : evaluation.legalPlans) {
+                profileAttempts++;
+                totalAttempts++;
+                SiteInst occupied = dcpStore.requireCurrentDesign().getSiteInstFromSite(plan.targetSite);
+                if (occupied != null && !occupied.isEmpty()) {
+                    rejectedTargets.add(profileAttempt.profileName + " rank " + profileAttempts + ": target site occupied");
+                    continue;
+                }
+                if (!dcpStore.requireCurrentDesign().placeCell(plan.cell, plan.targetSite, plan.targetBel)) {
+                    cleanupFailedTarget(plan.cell);
+                    rejectedTargets.add(profileAttempt.profileName + " rank " + profileAttempts + ": RapidWright placement returned false");
+                    continue;
+                }
+                SiteInst targetSiteInst = plan.cell.getSiteInst();
+                if (targetSiteInst == null) {
+                    cleanupFailedTarget(plan.cell);
+                    rejectedTargets.add(profileAttempt.profileName + " rank " + profileAttempts + ": placed cell has no target SiteInst");
+                    continue;
+                }
+                try {
+                    targetSiteInst.routeSite();
+                    return new AppliedMove(
+                        selection.option.moveId,
+                        selection.requestedProfileName,
+                        plan,
+                        totalAttempts,
+                        totalAttempts - 1,
+                        rejectedTargets,
+                        attemptedProfiles,
+                        failedProfiles
+                    );
+                } catch (RuntimeException exc) {
+                    cleanupFailedTarget(plan.cell);
+                    rejectedTargets.add(
+                        profileAttempt.profileName
+                            + " rank "
+                            + profileAttempts
+                            + ": target site local routing failed: "
+                            + exc.getMessage()
+                    );
+                }
             }
-            SiteInst targetSiteInst = plan.cell.getSiteInst();
-            if (targetSiteInst == null) {
-                cleanupFailedTarget(plan.cell);
-                rejectedTargets.add("rank " + attempts + ": placed cell has no target SiteInst");
-                continue;
-            }
-            try {
-                targetSiteInst.routeSite();
-                return new AppliedMove(plan, attempts, attempts - 1, rejectedTargets);
-            } catch (RuntimeException exc) {
-                cleanupFailedTarget(plan.cell);
-                rejectedTargets.add("rank " + attempts + ": target site local routing failed: " + exc.getMessage());
-            }
+            failedProfiles.add(profileAttempt.profileName);
+            profileAttemptNotes.add(
+                profileAttempt.profileName
+                    + ": no locally routable target after "
+                    + profileAttempts
+                    + " target attempts"
+            );
         }
 
-        // Integration caveat: if this code is used in a long-lived RapidWright worker,
-        // all-targets-failed should restore the original placement or reload the checkpoint
-        // before accepting more requests. The isolated tmp recipe is allowed to fail here.
+        String restoreNote = bestEffortRestoreOriginalPlacement(firstPlan);
+        String detail = String.join("; ", profileAttemptNotes);
+        if (restoreNote != null && !restoreNote.isBlank()) {
+            detail = detail + "; source-restore note: " + restoreNote;
+        }
         throw new IllegalArgumentException(
-            "detour move profile "
-                + selection.evaluation.profileName
-                + " for "
+            "Could not find routable sites for all profiles tried for "
                 + firstPlan.cell.getName()
-                + " had no locally routable target after "
-                + attempts
-                + " ranked attempts"
+                + ". Requested "
+                + selection.requestedProfileName
+                + "; tried "
+                + String.join(", ", attemptedProfiles)
+                + ". Details: "
+                + detail
         );
+    }
+
+    private String bestEffortRestoreOriginalPlacement(MovePlan plan) {
+        cleanupFailedTarget(plan.cell);
+        if (!dcpStore.requireCurrentDesign().placeCell(plan.cell, plan.sourceSite, plan.sourceBel)) {
+            return "could not restore original source placement for " + plan.cell.getName();
+        }
+        SiteInst restored = plan.cell.getSiteInst();
+        if (restored == null) {
+            return "restored cell has no source SiteInst for " + plan.cell.getName();
+        }
+        try {
+            restored.routeSite();
+            return null;
+        } catch (RuntimeException exc) {
+            return "source site could not be rerouted after all profile attempts failed: " + exc.getMessage();
+        }
     }
 
     private static void cleanupFailedTarget(Cell cell) {
@@ -958,6 +1016,47 @@ final class SimpleDetourMoveService {
         } catch (RuntimeException exc) {
             cell.unplace();
         }
+    }
+
+    private static List<ProfileAttempt> orderedProfileAttempts(
+        MoveOption option,
+        String requestedProfileName
+    ) {
+        List<String> names = orderedProfileNamesStartingAt(requestedProfileName);
+        List<ProfileAttempt> attempts = new ArrayList<>();
+        for (String name : names) {
+            ProfileEvaluation evaluation = option.profileEvaluations.get(name);
+            attempts.add(new ProfileAttempt(name, evaluation));
+        }
+        return attempts;
+    }
+
+    private static List<String> orderedProfileNamesStartingAt(String requestedProfileName) {
+        List<String> names = new ArrayList<>();
+        int startIndex = 0;
+        for (int index = 0; index < PROFILES.size(); index++) {
+            if (PROFILES.get(index).name.equals(requestedProfileName)) {
+                startIndex = index;
+                break;
+            }
+        }
+        for (int offset = 0; offset < PROFILES.size(); offset++) {
+            names.add(PROFILES.get((startIndex + offset) % PROFILES.size()).name);
+        }
+        return names;
+    }
+
+    private static ProfileEvaluation firstAvailableEvaluation(List<ProfileAttempt> attempts) {
+        for (ProfileAttempt attempt : attempts) {
+            if (
+                attempt.evaluation != null
+                    && attempt.evaluation.bestPlan != null
+                    && !attempt.evaluation.legalPlans.isEmpty()
+            ) {
+                return attempt.evaluation;
+            }
+        }
+        return null;
     }
 
     private static void validateSelectedMoves(Collection<MovePlan> plans) {
@@ -1009,6 +1108,14 @@ final class SimpleDetourMoveService {
             }
         }
         return nets.values();
+    }
+
+    private static List<Map<String, Object>> profileFallbackSummary(List<AppliedMove> appliedMoves) {
+        List<Map<String, Object>> summaries = new ArrayList<>();
+        for (AppliedMove applied : appliedMoves) {
+            summaries.add(applied.profileSummaryMap());
+        }
+        return summaries;
     }
 
     private static Map<String, Object> profileIntents() {
@@ -1962,34 +2069,79 @@ final class SimpleDetourMoveService {
 
     private static final class SelectedMove {
         private final MoveOption option;
+        private final String requestedProfileName;
+        private final List<ProfileAttempt> profileAttempts;
+
+        private SelectedMove(
+            MoveOption option,
+            String requestedProfileName,
+            List<ProfileAttempt> profileAttempts
+        ) {
+            this.option = option;
+            this.requestedProfileName = requestedProfileName;
+            this.profileAttempts = new ArrayList<>(profileAttempts);
+        }
+
+        private MovePlan representativePlan() {
+            ProfileEvaluation evaluation = firstAvailableEvaluation(profileAttempts);
+            if (evaluation == null || evaluation.bestPlan == null) {
+                throw new IllegalArgumentException(
+                    "selected detour move has no representative profile for " + option.moveId
+                );
+            }
+            return evaluation.bestPlan;
+        }
+    }
+
+    private static final class ProfileAttempt {
+        private final String profileName;
         private final ProfileEvaluation evaluation;
 
-        private SelectedMove(MoveOption option, ProfileEvaluation evaluation) {
-            this.option = option;
+        private ProfileAttempt(String profileName, ProfileEvaluation evaluation) {
+            this.profileName = profileName;
             this.evaluation = evaluation;
         }
     }
 
     private static final class AppliedMove {
+        private final String moveId;
+        private final String requestedProfileName;
         private final MovePlan plan;
         private final int targetAttempts;
         private final int rejectedTargetCount;
         private final List<String> rejectedTargets;
+        private final List<String> attemptedProfiles;
+        private final List<String> failedProfiles;
 
         private AppliedMove(
+            String moveId,
+            String requestedProfileName,
             MovePlan plan,
             int targetAttempts,
             int rejectedTargetCount,
-            List<String> rejectedTargets
+            List<String> rejectedTargets,
+            List<String> attemptedProfiles,
+            List<String> failedProfiles
         ) {
+            this.moveId = moveId;
+            this.requestedProfileName = requestedProfileName;
             this.plan = plan;
             this.targetAttempts = targetAttempts;
             this.rejectedTargetCount = rejectedTargetCount;
             this.rejectedTargets = new ArrayList<>(rejectedTargets);
+            this.attemptedProfiles = new ArrayList<>(attemptedProfiles);
+            this.failedProfiles = new ArrayList<>(failedProfiles);
         }
 
         private Map<String, Object> toJsonMap() {
             Map<String, Object> values = plan.toJsonMap();
+            values.put("move_id", moveId);
+            values.put("requested_profile", requestedProfileName);
+            values.put("applied_profile", plan.profileName);
+            values.put("profile_fallback_applied", !requestedProfileName.equals(plan.profileName));
+            values.put("attempted_profiles", attemptedProfiles);
+            values.put("failed_profiles", failedProfiles);
+            values.put("profile_attempt_summary", profileAttemptSummary());
             values.put("target_attempts", targetAttempts);
             values.put("applied_target_rank", targetAttempts);
             values.put("rejected_target_count", rejectedTargetCount);
@@ -1997,6 +2149,32 @@ final class SimpleDetourMoveService {
                 values.put("rejected_target_reasons", rejectedTargets);
             }
             return values;
+        }
+
+        private Map<String, Object> profileSummaryMap() {
+            Map<String, Object> values = new LinkedHashMap<>();
+            values.put("move_id", moveId);
+            values.put("cell", plan.cell.getName());
+            values.put("requested_profile", requestedProfileName);
+            values.put("applied_profile", plan.profileName);
+            values.put("attempted_profiles", attemptedProfiles);
+            values.put("failed_profiles", failedProfiles);
+            values.put("summary", profileAttemptSummary());
+            return values;
+        }
+
+        private String profileAttemptSummary() {
+            if (failedProfiles.isEmpty() && requestedProfileName.equals(plan.profileName)) {
+                return "Applied selected " + plan.profileName + " profile.";
+            }
+            if (failedProfiles.isEmpty()) {
+                return "Applied " + plan.profileName + " profile.";
+            }
+            return "Could not find routable site for "
+                + String.join(" or ", failedProfiles)
+                + "; applied "
+                + plan.profileName
+                + ".";
         }
     }
 

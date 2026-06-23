@@ -1,7 +1,9 @@
 outputs/
 _work/
+_report_*/
 experiments/
 _prompt_mode_checks/
+_prompt_verify_outputs/
 run_prompt_mode_experiment.py
 tmp/*
 !tmp/
