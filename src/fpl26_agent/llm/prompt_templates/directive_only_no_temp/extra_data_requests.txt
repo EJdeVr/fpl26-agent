@@ -1,4 +1,4 @@
-The prompt already provides group features and route pressure for the current most critical group. You may request extra group features and/or route pressure for other available groups before choosing an action. Only request extra data if it will likely improve the decision. Prefer no extra request. If you request extra data, use the follow-up rationale to summarize what you learned, including relevant xy coordinates and whether the groups appear to share the same limiter type, so later iterations can reuse that conclusion.
+The prompt already provides group features and route pressure for the current most critical group. You may request extra group features and/or route pressure for other available groups before choosing an action. Request extra data if it will likely improve the decision. If you request extra data, use the follow-up rationale to summarize what you learned, including relevant xy coordinates and whether the groups appear to share the same limiter type, so later iterations can reuse that conclusion.
 
 Extra feature request schema:
 {

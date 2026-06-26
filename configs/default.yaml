@@ -79,15 +79,8 @@ feature_extraction:
     diagnostic_trigger_sample_limit: 8
 
 policy:
-  shared_net_count_top20_min: 10
-  fanout_cluster_score_min: 0.40
   routing_dominated_net_delay_fraction_min: 0.80
   detour_ratio_min: 2.5
-  moderate_spread_tiles_mean_max: 150
-  near_zero_wns_abs_ns_max: 0.05
-  strong_hold_margin_ns_min: 0.15
-  llm_action_score_margin_max: 0.08
-  llm_disable_time_remaining_sec: 600
 
 logging:
   level: INFO
@@ -111,4 +104,4 @@ llm:
   openrouter_reasoning_effort: high
   openrouter_api_url: https://openrouter.ai/api/v1/chat/completions
   max_feature_request_rounds_per_iteration: 3
-  prompt_mode: full
+  prompt_mode: directive_only_no_temp

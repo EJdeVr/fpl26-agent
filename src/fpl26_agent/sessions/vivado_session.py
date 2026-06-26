@@ -124,7 +124,7 @@ class VivadoSession:
         self,
         *,
         executable: str | Sequence[str] = "vivado",
-        command_timeout_sec: int = 300,
+        command_timeout_sec: int | float | None = 300,
         startup_timeout_sec: int = 120,
         max_threads: int | None = None,
         project_root: Path | None = None,
@@ -642,7 +642,7 @@ class VivadoSession:
         cleanup_group_path_commands: Sequence[str],
         temporary_timing_constraint: Mapping[str, object] | None,
         report_dir: str | Path,
-        timeout_sec: int | float,
+        timeout_sec: int | float | None = None,
     ) -> CandidateGroupPhysOptRun:
         options = tuple(str(option) for option in physopt_options)
         path_groups = tuple(str(group_id) for group_id in path_group_names)
@@ -762,7 +762,7 @@ class VivadoSession:
         directive: str,
         temporary_timing_constraint: Mapping[str, object] | None,
         report_dir: str | Path,
-        timeout_sec: int | float,
+        timeout_sec: int | float | None = None,
     ) -> CandidateGroupPhysOptRun:
         _validate_physopt_directive_name(directive)
         report_root = Path(report_dir).resolve()
@@ -853,7 +853,7 @@ class VivadoSession:
         repair_mode: str,
         net_names: Sequence[str] = (),
         pin_names: Sequence[str] = (),
-        timeout_sec: int | float,
+        timeout_sec: int | float | None = None,
         recipe_family: str | None = None,
     ) -> TclRunResult:
         script = "\n".join(
@@ -891,7 +891,7 @@ class VivadoSession:
         self,
         replica_placements: Sequence[Mapping[str, object]],
         *,
-        timeout_sec: int | float,
+        timeout_sec: int | float | None = None,
     ) -> dict[str, object]:
         normalized: list[dict[str, str]] = []
         for placement in replica_placements:
@@ -1086,6 +1086,92 @@ if {$fpl26_sync_status eq "ok"} {
             )
         return result
 
+    def ensure_checkpoint_edif_sidecar(
+        self,
+        checkpoint_path: str | Path,
+    ) -> TclRunResult | None:
+        """Create a RapidWright-readable EDIF sidecar for the current checkpoint.
+
+        The caller must have already opened the checkpoint in this Vivado
+        session. This is intentionally narrower than write_logical_edif(); it
+        repairs the checkpoint bundle that RapidWright is about to load without
+        reopening or otherwise changing the current design.
+        """
+
+        checkpoint = Path(checkpoint_path)
+        edif = checkpoint.with_suffix(".edf")
+        if edif.is_file():
+            return None
+        edif.parent.mkdir(parents=True, exist_ok=True)
+        checkpoint_word = tcl_word(checkpoint)
+        edif_word = tcl_word(edif)
+        script = "\n".join(
+            [
+                _TCL_STATUS_HELPERS,
+                f"set fpl26_checkpoint_path {checkpoint_word}",
+                f"set fpl26_checkpoint_edif {edif_word}",
+                "set fpl26_checkpoint_edif_status ok",
+                "set fpl26_checkpoint_edif_step complete",
+                "set fpl26_checkpoint_edif_message {}",
+                "if {[catch {current_design} fpl26_current_design]} {",
+                "  set fpl26_checkpoint_edif_status error",
+                "  set fpl26_checkpoint_edif_step current_design",
+                "  set fpl26_checkpoint_edif_message $fpl26_current_design",
+                "} elseif {[string length $fpl26_current_design] == 0} {",
+                "  set fpl26_checkpoint_edif_status error",
+                "  set fpl26_checkpoint_edif_step current_design",
+                "  set fpl26_checkpoint_edif_message {no current design}",
+                "}",
+                'if {$fpl26_checkpoint_edif_status eq "ok"} {',
+                f"  if {{[catch {{write_edif -force {edif_word}}} "
+                "fpl26_checkpoint_edif_message]} {",
+                "    set fpl26_checkpoint_edif_status error",
+                "    set fpl26_checkpoint_edif_step write_edif",
+                "  }",
+                "}",
+                'if {$fpl26_checkpoint_edif_status eq "ok"} {',
+                "  fpl26_put_record FPL26_CHECKPOINT_EDIF [list "
+                "schema_version 1 status ok step complete "
+                "checkpoint $fpl26_checkpoint_path "
+                "edif $fpl26_checkpoint_edif]",
+                "} else {",
+                "  fpl26_put_record FPL26_CHECKPOINT_EDIF_ERROR [list "
+                "schema_version 1 status error "
+                "step $fpl26_checkpoint_edif_step "
+                "checkpoint $fpl26_checkpoint_path "
+                "edif $fpl26_checkpoint_edif "
+                "message $fpl26_checkpoint_edif_message]",
+                "}",
+            ]
+        )
+        result = self.run_tcl(script, operation="ensure_checkpoint_edif_sidecar")
+        output_lines = result.stdout.splitlines()
+        error_line = next(
+            (
+                line
+                for line in output_lines
+                if line.startswith("FPL26_CHECKPOINT_EDIF_ERROR")
+            ),
+            None,
+        )
+        if error_line is not None:
+            raise VivadoSessionError(
+                f"Vivado checkpoint EDIF sidecar export failed: {error_line}"
+            )
+        success = any(
+            line.startswith("FPL26_CHECKPOINT_EDIF schema_version=1 status=ok")
+            for line in output_lines
+        )
+        if not success:
+            raise VivadoSessionError(
+                "Vivado checkpoint EDIF sidecar export did not emit a success record"
+            )
+        if not edif.is_file():
+            raise VivadoSessionError(
+                f"Vivado checkpoint EDIF sidecar export did not create {edif}"
+            )
+        return result
+
     def run_tcl(
         self,
         script: str,
@@ -1104,9 +1190,12 @@ if {$fpl26_sync_status eq "ok"} {
         started = time.monotonic()
         process.stdin.write(f"{script}\nputs {marker}\n")
         process.stdin.flush()
+        effective_timeout_sec = (
+            timeout_sec if timeout_sec is not None else self.command_timeout_sec
+        )
         output = self._read_until_marker(
             marker,
-            timeout_sec or self.command_timeout_sec,
+            effective_timeout_sec,
             operation=operation,
             script_sha256=script_sha256,
             started=started,
@@ -1144,38 +1233,42 @@ if {$fpl26_sync_status eq "ok"} {
     def _read_until_marker(
         self,
         marker: str,
-        timeout_sec: int | float,
+        timeout_sec: int | float | None,
         *,
         operation: str,
         script_sha256: str,
         started: float,
     ) -> str:
-        deadline = time.monotonic() + float(timeout_sec)
+        deadline = None if timeout_sec is None else time.monotonic() + float(timeout_sec)
         lines: list[str] = []
         while True:
-            remaining = deadline - time.monotonic()
-            if remaining <= 0:
-                process = self._process
-                returncode = None if process is None else process.poll()
-                diagnostics = {
-                    "operation": operation,
-                    "marker": marker,
-                    "timeout_sec": float(timeout_sec),
-                    "elapsed_sec": round(time.monotonic() - started, 6),
-                    "vivado_pid": None if process is None else process.pid,
-                    "process_alive": process is not None and returncode is None,
-                    "process_returncode": returncode,
-                    "script_sha256": script_sha256,
-                    "script_sha256_short": script_sha256[:16],
-                    "stdout_tail": lines[-50:],
-                    "global_stdout_tail": list(self._stdout_tail)[-50:],
-                }
-                raise VivadoTclTimeoutError(
-                    f"Timed out waiting for Vivado marker {marker} during {operation}",
-                    diagnostics=diagnostics,
-                )
+            if deadline is None:
+                queue_timeout = 0.25
+            else:
+                remaining = deadline - time.monotonic()
+                if remaining <= 0:
+                    process = self._process
+                    returncode = None if process is None else process.poll()
+                    diagnostics = {
+                        "operation": operation,
+                        "marker": marker,
+                        "timeout_sec": float(timeout_sec),
+                        "elapsed_sec": round(time.monotonic() - started, 6),
+                        "vivado_pid": None if process is None else process.pid,
+                        "process_alive": process is not None and returncode is None,
+                        "process_returncode": returncode,
+                        "script_sha256": script_sha256,
+                        "script_sha256_short": script_sha256[:16],
+                        "stdout_tail": lines[-50:],
+                        "global_stdout_tail": list(self._stdout_tail)[-50:],
+                    }
+                    raise VivadoTclTimeoutError(
+                        f"Timed out waiting for Vivado marker {marker} during {operation}",
+                        diagnostics=diagnostics,
+                    )
+                queue_timeout = min(remaining, 0.25)
             try:
-                line = self._stdout_queue.get(timeout=min(remaining, 0.25))
+                line = self._stdout_queue.get(timeout=queue_timeout)
             except queue.Empty as exc:
                 if self._process is not None and self._process.poll() is not None:
                     output = "\n".join(lines)

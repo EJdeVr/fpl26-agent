@@ -7,6 +7,7 @@ from pathlib import Path
 from fpl26_agent.types import CheckpointIdentity
 from fpl26_agent.validation.checkpoint_manager import (
     CheckpointManager,
+    checkpoint_edif_path,
     copy_checkpoint,
     discard_checkpoint_bundle,
     fingerprint_checkpoint,
@@ -309,6 +310,8 @@ class CheckpointLifecycle:
         vivado_session.open_checkpoint(working_path)
         rw_identity: CheckpointIdentity | None = None
         if rw_worker is not None:
+            if not checkpoint_edif_path(working_path).is_file():
+                vivado_session.ensure_checkpoint_edif_sidecar(working_path)
             response = rw_worker.reload_from(working_path)
             rw_identity = identity_from_rw_response(response.result)
             if rw_identity != working_identity:

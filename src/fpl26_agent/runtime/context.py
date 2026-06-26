@@ -85,12 +85,12 @@ class RunPaths:
 
 @dataclass(frozen=True)
 class RunBudget:
-    max_iterations: int
+    max_iterations: int | None
     started_monotonic: float
     max_seconds: float | None = None
 
     def __post_init__(self) -> None:
-        if self.max_iterations < 0:
+        if self.max_iterations is not None and self.max_iterations < 0:
             raise ValueError("RunBudget.max_iterations must be non-negative")
         if self.max_seconds is not None and self.max_seconds < 0:
             raise ValueError("RunBudget.max_seconds must be non-negative when set")
@@ -99,7 +99,7 @@ class RunBudget:
     def start(
         cls,
         *,
-        max_iterations: int,
+        max_iterations: int | None,
         max_seconds: float | None = None,
     ) -> RunBudget:
         return cls(
@@ -176,7 +176,7 @@ class RunContext:
         config: AgentConfig,
         input_dcp: str | Path,
         official_output: str | Path,
-        max_iterations: int,
+        max_iterations: int | None,
         max_seconds: float | None = None,
         resource_plan: ResourcePlan | None = None,
         vivado_session: Any | None = None,

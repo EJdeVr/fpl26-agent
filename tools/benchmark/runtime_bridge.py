@@ -1092,7 +1092,6 @@ def run_one_scenario(
             details={
                 "contest_clock": active_config.contest_clock,
                 "config_path": str(active_config.config_path),
-                "benchmark_override_applied": active_config.benchmark_override_applied,
                 "resources": resource_plan.to_dict(),
                 "feature_extraction": active_config.feature_extraction.to_dict(),
                 "policy": active_config.policy.to_dict(),
@@ -1913,17 +1912,10 @@ def with_benchmark_llm_config(
 def relax_policy_for_forced_scenario(config: AgentConfig) -> AgentConfig:
     policy = config.policy
     relaxed = PolicyThresholds(
-        shared_net_count_top20_min=0,
-        fanout_cluster_score_min=0.0,
         routing_dominated_net_delay_fraction_min=0.0,
         # Detour ratio is physically clamped at 1.0 in feature extraction.
         # Use the most permissive valid threshold instead of an impossible 0.0.
         detour_ratio_min=1.0,
-        moderate_spread_tiles_mean_max=policy.moderate_spread_tiles_mean_max,
-        near_zero_wns_abs_ns_max=policy.near_zero_wns_abs_ns_max,
-        strong_hold_margin_ns_min=-999.0,
-        llm_action_score_margin_max=policy.llm_action_score_margin_max,
-        llm_disable_time_remaining_sec=policy.llm_disable_time_remaining_sec,
     )
     return replace(config, policy=relaxed)
 

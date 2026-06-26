@@ -4,7 +4,6 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from fpl26_agent.actions.presets import ActionPreset
 from fpl26_agent.recipes.base import (
     Recipe,
     RecipeExecutionRequest,
@@ -51,7 +50,6 @@ class RouteRegionRepairRecipe(Recipe):
             normalized = normalize_route_region_repair_params(
                 action_id=request.action_id,
                 params=request.action_params,
-                estimated_runtime_sec=_runtime_sec(request.catalog_entry),
                 snapshot=request.snapshot,
             )
             feature_result = getattr(request.snapshot, "feature_extraction_result", None)
@@ -75,7 +73,7 @@ class RouteRegionRepairRecipe(Recipe):
                 vivado_session=request.vivado_session,
                 route_mode=normalized.route_mode,
                 net_names=repair_nets,
-                timeout_sec=normalized.timeout_sec,
+                timeout_sec=None,
             )
             (artifact_dir / "route_region_repair_stdout.log").write_text(
                 repair_stdout,
@@ -91,7 +89,7 @@ class RouteRegionRepairRecipe(Recipe):
                 followup=normalized.followup,
                 local_metrics=local_metrics,
                 artifact_dir=artifact_dir,
-                timeout_sec=normalized.timeout_sec,
+                timeout_sec=None,
             )
             followup_metrics = followup_outcome.followup_metrics
             request.vivado_session.save_checkpoint(request.scratch_checkpoint_path)
@@ -147,7 +145,6 @@ def normalize_route_region_repair_params(
     *,
     action_id: str,
     params: Mapping[str, Any],
-    estimated_runtime_sec: int,
     snapshot: Any,
 ) -> RouteRegionRepairNormalizedParams:
     if action_id != ActionId.ROUTE_REGION_REPAIR.value:
@@ -194,7 +191,6 @@ def normalize_route_region_repair_params(
             default_max_local_fmax_loss_mhz=3.0,
             error_prefix="route_region_repair",
         ),
-        timeout_sec=_runtime_value(estimated_runtime_sec),
     )
 
 
@@ -314,16 +310,6 @@ def _non_negative_int(value: Any, field: str) -> int:
     if not isinstance(value, int) or isinstance(value, bool) or value < 0:
         raise ValueError(f"{field} must be a non-negative integer")
     return int(value)
-
-
-def _runtime_sec(preset: ActionPreset) -> int:
-    return _runtime_value(getattr(preset, "estimated_runtime_sec", None))
-
-
-def _runtime_value(value: Any) -> int:
-    if isinstance(value, int) and not isinstance(value, bool) and value > 0:
-        return value
-    return 600
 
 
 def _artifact_dir(request: RecipeExecutionRequest) -> Path:

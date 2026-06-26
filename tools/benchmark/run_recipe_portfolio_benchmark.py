@@ -13,7 +13,12 @@ if str(TOOL_DIR) not in sys.path:
 if str(SRC_ROOT) not in sys.path:
     sys.path.insert(0, str(SRC_ROOT))
 
-from manifest import DEFAULT_SCENARIOS, PLANNER_MODES
+from manifest import (
+    DEFAULT_SCENARIOS,
+    LIMIT_DEFAULT_SENTINEL,
+    PLANNER_MODES,
+    parse_limit_arg,
+)
 from runner import run_benchmark
 from fpl26_agent.diagnostics.policy import VALID_DIAGNOSTICS_PROFILES
 
@@ -91,9 +96,12 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--max-iterations",
-        type=int,
-        default=None,
-        help="Override iterations for every scenario. Default: policy=4, forced recipe scenarios=1.",
+        type=lambda value: parse_limit_arg(value, field_name="--max-iterations"),
+        default=LIMIT_DEFAULT_SENTINEL,
+        help=(
+            "Override iterations for every scenario. Default: policy=4, forced "
+            "recipe scenarios=1. Use none/null/unlimited/off/0 for no limit."
+        ),
     )
     parser.add_argument(
         "--strict-policy",
@@ -113,9 +121,15 @@ def build_arg_parser() -> argparse.ArgumentParser:
     )
     parser.add_argument(
         "--vivado-command-timeout-sec",
-        type=int,
-        default=None,
-        help="Optional override for Vivado command timeout in the benchmark config.",
+        type=lambda value: parse_limit_arg(
+            value,
+            field_name="--vivado-command-timeout-sec",
+        ),
+        default=LIMIT_DEFAULT_SENTINEL,
+        help=(
+            "Optional override for Vivado command timeout in the benchmark config. "
+            "Use none/null/unlimited/off/0 for no command timeout."
+        ),
     )
     parser.add_argument(
         "--compile-worker",

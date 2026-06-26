@@ -106,7 +106,6 @@ class PhysoptNormalizedParams:
     path_group_source: str
     path_group_names: tuple[str, ...]
     target_path_group_ids: tuple[str, ...]
-    timeout_sec: int
     temporary_setup_wns_target_ns: float | None = None
     evidence_used: tuple[str, ...] = ()
     expected_risks: tuple[str, ...] = ()
@@ -119,7 +118,6 @@ class PhysoptNormalizedParams:
     def to_action_params(self) -> dict[str, Any]:
         params: dict[str, Any] = {
             "physopt_options": list(self.physopt_option_names),
-            "timeout_sec": self.timeout_sec,
         }
         if self.target_path_group_ids:
             params["target_path_group_ids"] = list(self.target_path_group_ids)
@@ -177,7 +175,6 @@ class PhysoptNormalizedParams:
             "target_candidate_group_ids": list(self.target_path_group_ids),
             "options": _physopt_options(self),
             "physopt_command": self.physopt_command,
-            "timeout_sec": self.timeout_sec,
             "source_checkpoint_identity": source_checkpoint_identity,
             "selected_group_validation": validation,
             "generated_group_kinds": generated_group_kinds,
@@ -323,7 +320,7 @@ class PhysoptPortfolioRecipe:
                 ],
                 temporary_timing_constraint=session_temporary_constraint,
                 report_dir=_report_dir(request),
-                timeout_sec=normalized.timeout_sec,
+                timeout_sec=None,
             )
             physopt_report_summary = summarize_physopt_report(
                 _report_phys_opt_path(physopt_run)
@@ -371,7 +368,6 @@ def normalize_physopt_params(
         "physopt_options",
         "target_path_group_ids",
         TEMPORARY_SETUP_WNS_TARGET_PARAM,
-        "timeout_sec",
         "evidence_used",
         "expected_risks",
         "post_run_checks",
@@ -387,15 +383,12 @@ def normalize_physopt_params(
     else:
         path_group_source = PATH_GROUP_SOURCE_NONE
         path_group_names = ()
-    if not isinstance(estimated_runtime_sec, int) or estimated_runtime_sec <= 0:
-        raise ValueError("invalid_physopt_timeout")
     return PhysoptNormalizedParams(
         physopt_option_names=physopt_option_names,
         options=physopt_options,
         path_group_source=path_group_source,
         path_group_names=path_group_names,
         target_path_group_ids=target_ids,
-        timeout_sec=estimated_runtime_sec,
         temporary_setup_wns_target_ns=normalize_temporary_setup_wns_target(
             params.get(TEMPORARY_SETUP_WNS_TARGET_PARAM)
         ),
@@ -642,7 +635,6 @@ def physopt_attempt_scope_digest(
                 "target_candidate_group_ids": params.get("target_path_group_ids", []),
                 "options": [],
                 "physopt_command": None,
-                "timeout_sec": estimated_runtime_sec,
                 "source_checkpoint_identity": None,
                 "temporary_timing_constraint": None,
                 "temporary_setup_wns_target_effective_ns": None,
@@ -1089,7 +1081,6 @@ def _provenance(
             ),
             "options": [],
             "physopt_command": None,
-            "timeout_sec": request.catalog_entry.estimated_runtime_sec,
             "source_checkpoint_identity": _checkpoint_identity_to_dict(
                 request.source_checkpoint_identity
             ),

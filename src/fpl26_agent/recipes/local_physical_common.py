@@ -254,7 +254,7 @@ def run_custom_followup_if_allowed(
     followup: CustomRecipeFollowup | None,
     local_metrics: Mapping[str, Any],
     artifact_dir: Path,
-    timeout_sec: int,
+    timeout_sec: int | float | None = None,
 ) -> CustomRecipeFollowupOutcome:
     local_delta = _local_delta_fmax_mhz(request=request, local_metrics=local_metrics)
     if followup is None:
@@ -326,7 +326,7 @@ def run_ripup_route_repair(
     vivado_session: Any,
     route_mode: str,
     net_names: Sequence[str],
-    timeout_sec: int,
+    timeout_sec: int | float | None = None,
 ) -> str:
     script = "\n".join(
         [
@@ -361,7 +361,7 @@ def apply_local_replace_tcl(
     max_ripup_nets: int,
     placement_directive: str,
     route_mode: str,
-    timeout_sec: int,
+    timeout_sec: int | float | None = None,
 ) -> str:
     script = "\n".join(
         [
@@ -405,7 +405,7 @@ def _run_followup_physopt(
     request: Any,
     directive: str,
     artifact_dir: Path,
-    timeout_sec: int,
+    timeout_sec: int | float | None = None,
 ) -> Any:
     if directive == PHYSOPT_COMPREHENSIVE_DIRECTIVE:
         return request.vivado_session.run_physopt_design(

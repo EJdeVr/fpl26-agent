@@ -3,7 +3,6 @@ from __future__ import annotations
 import math
 import os
 import sysconfig
-from copy import deepcopy
 from collections.abc import Sequence
 from dataclasses import dataclass
 from pathlib import Path
@@ -266,29 +265,15 @@ class FeatureExtractionConfig:
 
 @dataclass(frozen=True)
 class PolicyThresholds:
-    shared_net_count_top20_min: int
-    fanout_cluster_score_min: float
     routing_dominated_net_delay_fraction_min: float
     detour_ratio_min: float
-    moderate_spread_tiles_mean_max: float
-    near_zero_wns_abs_ns_max: float
-    strong_hold_margin_ns_min: float
-    llm_action_score_margin_max: float
-    llm_disable_time_remaining_sec: int
 
     def to_dict(self) -> dict[str, int | float]:
         return {
-            "shared_net_count_top20_min": self.shared_net_count_top20_min,
-            "fanout_cluster_score_min": self.fanout_cluster_score_min,
             "routing_dominated_net_delay_fraction_min": (
                 self.routing_dominated_net_delay_fraction_min
             ),
             "detour_ratio_min": self.detour_ratio_min,
-            "moderate_spread_tiles_mean_max": self.moderate_spread_tiles_mean_max,
-            "near_zero_wns_abs_ns_max": self.near_zero_wns_abs_ns_max,
-            "strong_hold_margin_ns_min": self.strong_hold_margin_ns_min,
-            "llm_action_score_margin_max": self.llm_action_score_margin_max,
-            "llm_disable_time_remaining_sec": self.llm_disable_time_remaining_sec,
         }
 
 
@@ -338,8 +323,6 @@ class AgentConfig:
     repo_root: Path
     config_path: Path
     benchmark_id: str | None = None
-    benchmark_overrides_path: Path | None = None
-    benchmark_override_applied: bool = False
 
 
 def repo_root() -> Path:
@@ -350,15 +333,10 @@ def default_config_path() -> Path:
     return repo_root() / "configs" / "default.yaml"
 
 
-def default_benchmark_overrides_path() -> Path:
-    return repo_root() / "configs" / "public_benchmarks.yaml"
-
-
 def load_config(
     config_path: str | Path | None = None,
     *,
     benchmark_id: str | None = None,
-    benchmark_overrides_path: str | Path | None = None,
 ) -> AgentConfig:
     path = Path(config_path) if config_path is not None else default_config_path()
     path = path.expanduser().resolve()
@@ -366,11 +344,6 @@ def load_config(
         raise FileNotFoundError(f"Config file not found: {path}")
 
     raw = _load_yaml_mapping(path)
-    raw, applied, overrides_path = _apply_benchmark_override(
-        raw,
-        benchmark_id=benchmark_id,
-        override_path=benchmark_overrides_path,
-    )
     root = repo_root()
 
     schema_version = _require_int(raw, "schema_version")
@@ -664,31 +637,10 @@ def load_config(
             ),
         ),
         policy=PolicyThresholds(
-            shared_net_count_top20_min=_require_nonnegative_int(
-                policy_raw, "shared_net_count_top20_min"
-            ),
-            fanout_cluster_score_min=_require_number(
-                policy_raw, "fanout_cluster_score_min"
-            ),
             routing_dominated_net_delay_fraction_min=_require_number(
                 policy_raw, "routing_dominated_net_delay_fraction_min"
             ),
             detour_ratio_min=_require_number(policy_raw, "detour_ratio_min"),
-            moderate_spread_tiles_mean_max=_require_number(
-                policy_raw, "moderate_spread_tiles_mean_max"
-            ),
-            near_zero_wns_abs_ns_max=_require_number(
-                policy_raw, "near_zero_wns_abs_ns_max"
-            ),
-            strong_hold_margin_ns_min=_require_number(
-                policy_raw, "strong_hold_margin_ns_min"
-            ),
-            llm_action_score_margin_max=_require_number(
-                policy_raw, "llm_action_score_margin_max"
-            ),
-            llm_disable_time_remaining_sec=_require_positive_int(
-                policy_raw, "llm_disable_time_remaining_sec"
-            ),
         ),
         logging=LoggingConfig(
             level=_require_nonempty_str(logging_raw, "level").upper(),
@@ -770,8 +722,6 @@ def load_config(
         repo_root=root,
         config_path=path,
         benchmark_id=benchmark_id,
-        benchmark_overrides_path=overrides_path,
-        benchmark_override_applied=applied,
     )
 
 
@@ -788,97 +738,6 @@ def _load_yaml_mapping(path: Path) -> Mapping[str, Any]:
     if not isinstance(loaded, Mapping):
         raise ValueError(f"Config root must be a mapping: {path}")
     return loaded
-
-
-def _apply_benchmark_override(
-    raw: Mapping[str, Any],
-    *,
-    benchmark_id: str | None,
-    override_path: str | Path | None,
-) -> tuple[Mapping[str, Any], bool, Path | None]:
-    path = (
-        Path(override_path).expanduser().resolve()
-        if override_path is not None
-        else default_benchmark_overrides_path()
-    )
-    if benchmark_id is None or not path.is_file():
-        return raw, False, path if path.is_file() else None
-    overrides = _load_yaml_mapping(path)
-    schema_version = _require_int(overrides, "schema_version")
-    if schema_version != 1:
-        raise ValueError(f"Unsupported benchmark override schema_version: {schema_version}")
-    benchmarks = _require_mapping(overrides, "benchmarks")
-    entry = benchmarks.get(benchmark_id)
-    if entry is None:
-        return raw, False, path
-    if not isinstance(entry, Mapping):
-        raise ValueError(f"Benchmark override for {benchmark_id!r} must be a mapping")
-    _validate_benchmark_override(entry)
-    merged = deepcopy(dict(raw))
-    _deep_merge(merged, entry)
-    return merged, True, path
-
-
-def _deep_merge(target: dict[str, Any], override: Mapping[str, Any]) -> None:
-    for key, value in override.items():
-        if isinstance(value, Mapping):
-            existing = target.get(key)
-            if not isinstance(existing, dict):
-                target[key] = deepcopy(dict(value))
-            else:
-                _deep_merge(existing, value)
-        else:
-            target[key] = value
-
-
-_POLICY_OVERRIDE_KEYS = {
-    "shared_net_count_top20_min",
-    "fanout_cluster_score_min",
-    "routing_dominated_net_delay_fraction_min",
-    "detour_ratio_min",
-    "moderate_spread_tiles_mean_max",
-    "near_zero_wns_abs_ns_max",
-    "strong_hold_margin_ns_min",
-    "llm_action_score_margin_max",
-    "llm_disable_time_remaining_sec",
-}
-
-_FEATURE_OVERRIDE_KEYS = {
-    "critical_path_count",
-    "cross_group",
-    "derived_evidence_flags",
-    "global_fanout_context",
-    "global_fanout_top_net_limit",
-    "high_fanout_min",
-    "nworst",
-    "path_group_seed_pool",
-    "rapidwright_fanout",
-    "rapidwright_geometry",
-    "rapidwright_mapping_payload",
-    "rapidwright_route_branch_evaluation",
-    "rapidwright_route_geometry",
-    "rapidwright_route_pressure",
-    "timing_path_object_export",
-    "top_k_candidate_groups",
-}
-
-
-def _validate_benchmark_override(entry: Mapping[str, Any]) -> None:
-    for key, value in entry.items():
-        if key == "policy":
-            _validate_override_section("policy", value, _POLICY_OVERRIDE_KEYS)
-        elif key == "feature_extraction":
-            _validate_feature_override(value)
-        else:
-            raise ValueError(f"Unsupported benchmark override section: {key}")
-
-
-def _validate_feature_override(value: Any) -> None:
-    if not isinstance(value, Mapping):
-        raise ValueError("Benchmark override section 'feature_extraction' must be a mapping")
-    for key, item in value.items():
-        if key not in _FEATURE_OVERRIDE_KEYS:
-            raise ValueError(f"Unsupported benchmark override key: feature_extraction.{key}")
 
 
 def _llm_prompt_mode(mapping: Mapping[str, Any]) -> str:
@@ -911,14 +770,6 @@ def _llm_prompt_mode(mapping: Mapping[str, Any]) -> str:
     if enable_temporary and enable_path_group:
         return "full"
     return "no_temp_no_path_choose"
-
-
-def _validate_override_section(section: str, value: Any, allowed_keys: set[str]) -> None:
-    if not isinstance(value, Mapping):
-        raise ValueError(f"Benchmark override section {section!r} must be a mapping")
-    for key in value:
-        if key not in allowed_keys:
-            raise ValueError(f"Unsupported benchmark override key: {section}.{key}")
 
 
 def _resolve_config_path(mapping: Mapping[str, Any], key: str, base: Path) -> Path:

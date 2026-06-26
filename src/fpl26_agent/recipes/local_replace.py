@@ -46,7 +46,6 @@ class LocalReplaceNormalizedParams:
     cell_scope: str
     placement_directive: str
     route_mode: str
-    timeout_sec: int
     followup: CustomRecipeFollowup | None = None
     evidence_used: tuple[str, ...] = ()
     expected_risks: tuple[str, ...] = ()
@@ -66,7 +65,6 @@ class LocalReplaceNormalizedParams:
             "cell_scope": self.cell_scope,
             "placement_directive": self.placement_directive,
             "route_mode": self.route_mode,
-            "timeout_sec": self.timeout_sec,
         }
         if self.followup is not None:
             params["followup"] = self.followup.to_dict()
@@ -149,7 +147,7 @@ class LocalReplaceRecipe:
                 max_ripup_nets=normalized.limits["max_ripup_nets"],
                 placement_directive=normalized.placement_directive,
                 route_mode=normalized.route_mode,
-                timeout_sec=normalized.timeout_sec,
+                timeout_sec=None,
             )
             (artifact_dir / "local_replace_stdout.log").write_text(
                 stdout,
@@ -164,7 +162,7 @@ class LocalReplaceRecipe:
                 followup=normalized.followup,
                 local_metrics=local_metrics,
                 artifact_dir=artifact_dir,
-                timeout_sec=normalized.timeout_sec,
+                timeout_sec=None,
             )
             followup_metrics = followup_outcome.followup_metrics
             request.vivado_session.save_checkpoint(request.scratch_checkpoint_path)
@@ -248,15 +246,12 @@ def normalize_local_replace_params(
         default_max_local_fmax_loss_mhz=3.0,
         error_prefix="local_replace",
     )
-    if not isinstance(estimated_runtime_sec, int) or estimated_runtime_sec <= 0:
-        raise ValueError("invalid_local_replace_timeout")
     return LocalReplaceNormalizedParams(
         target_group_ids=target_group_ids,
         scope_profile=scope_profile,
         cell_scope=cell_scope,
         placement_directive=placement_directive,
         route_mode=route_mode,
-        timeout_sec=estimated_runtime_sec,
         followup=followup,
         evidence_used=_string_tuple(params.get("evidence_used"), "evidence_used"),
         expected_risks=_string_tuple(params.get("expected_risks"), "expected_risks"),

@@ -37,6 +37,8 @@ LLM_PLANNERS = frozenset(("llm-manual", "llm-codex", "llm-openrouter"))
 PLANNER_MODES = frozenset(
     ("current-policy", "scripted", "null", BOUNDARY_PLANNER, *LLM_PLANNERS)
 )
+LIMIT_DEFAULT_SENTINEL = object()
+UNLIMITED_LIMIT_STRINGS = frozenset({"none", "null", "unlimited", "off"})
 
 
 @dataclass(frozen=True)
@@ -67,7 +69,7 @@ class ScenarioSpec:
 
 @dataclass(frozen=True)
 class RunSettings:
-    max_iterations: int | None
+    max_iterations: int | None | object
     output_dir: Path
     work_dir: Path
     compile_worker: str
@@ -122,12 +124,44 @@ def manifest_path(value: object, *, default: Path) -> Path:
     return Path(str(value))
 
 
-def manifest_int(value: object, *, default: int | None) -> int | None:
+def manifest_int(
+    value: object,
+    *,
+    default: int | None | str,
+    field_name: str = "manifest value",
+) -> int | None | str:
     if value is None:
         return default
-    if not isinstance(value, int):
-        raise ValueError(f"Expected integer manifest value, got {value!r}")
+    if isinstance(value, str):
+        return parse_limit_arg(value, field_name=field_name)
+    if not isinstance(value, int) or isinstance(value, bool):
+        raise ValueError(
+            f"{field_name} must be a positive integer, 0, null, or one of: "
+            "none, null, unlimited, off"
+        )
+    if value == 0:
+        return None
+    if value < 0:
+        raise ValueError(f"{field_name} must be non-negative")
     return value
+
+
+def parse_limit_arg(value: str, *, field_name: str = "limit") -> int | None:
+    stripped = str(value).strip().lower()
+    if stripped in UNLIMITED_LIMIT_STRINGS:
+        return None
+    try:
+        parsed = int(stripped)
+    except ValueError as exc:
+        raise argparse.ArgumentTypeError(
+            f"{field_name} must be a positive integer, 0, or one of: "
+            "none, null, unlimited, off"
+        ) from exc
+    if parsed == 0:
+        return None
+    if parsed < 0:
+        raise argparse.ArgumentTypeError(f"{field_name} must be non-negative")
+    return parsed
 
 
 def manifest_bool(value: object, *, default: bool) -> bool:
@@ -162,11 +196,17 @@ def run_settings_from_inputs(
     compile_worker = str(run_options.get("compile_worker") or args.compile_worker)
     if compile_worker not in {"auto", "always", "never"}:
         raise ValueError("compile_worker must be one of: auto, always, never")
-    return RunSettings(
-        max_iterations=manifest_int(
+    max_iterations = (
+        manifest_int(
             run_options.get("max_iterations"),
-            default=args.max_iterations,
-        ),
+            default=None,
+            field_name="run.max_iterations",
+        )
+        if "max_iterations" in run_options
+        else getattr(args, "max_iterations", LIMIT_DEFAULT_SENTINEL)
+    )
+    return RunSettings(
+        max_iterations=max_iterations,
         output_dir=manifest_path(run_options.get("output_dir"), default=args.output_dir),
         work_dir=manifest_path(run_options.get("work_dir"), default=args.work_dir),
         compile_worker=compile_worker,
@@ -425,7 +465,15 @@ def scenario_specs_from_inputs(
                 raise ValueError(
                     f"Scenario {scenario_id!r} boundary action requests require planner 'boundary'"
                 )
-        max_iterations = item.get("max_iterations")
+        max_iterations = (
+            manifest_int(
+                item.get("max_iterations"),
+                default=None,
+                field_name=f"scenario {scenario_id!r} max_iterations",
+            )
+            if "max_iterations" in item
+            else None
+        )
         if scenario_id == FEATURE_EXTRACTION_SCENARIO and max_iterations is None:
             max_iterations = 0
         _validate_scenario_iterations(scenario_id, max_iterations)

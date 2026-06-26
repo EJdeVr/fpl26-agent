@@ -4,7 +4,6 @@ from dataclasses import asdict
 from pathlib import Path
 from typing import Any, Mapping, Sequence
 
-from fpl26_agent.actions.presets import ActionPreset
 from fpl26_agent.recipes.base import (
     Recipe,
     RecipeExecutionRequest,
@@ -52,7 +51,6 @@ class HardblockLutFfCloneRecipe(Recipe):
             normalized = normalize_hardblock_lut_ff_clone_params(
                 action_id=request.action_id,
                 params=request.action_params,
-                estimated_runtime_sec=_runtime_sec(request.catalog_entry),
                 snapshot=request.snapshot,
             )
             feature_result = getattr(request.snapshot, "feature_extraction_result", None)
@@ -102,7 +100,7 @@ class HardblockLutFfCloneRecipe(Recipe):
                 vivado_session=request.vivado_session,
                 route_mode=normalized.route_mode,
                 repair_nets=repair_nets,
-                timeout_sec=normalized.timeout_sec,
+                timeout_sec=None,
             )
             (artifact_dir / "hardblock_lut_ff_clone_repair_stdout.log").write_text(
                 repair_stdout,
@@ -118,7 +116,7 @@ class HardblockLutFfCloneRecipe(Recipe):
                 followup=normalized.followup,
                 local_metrics=local_metrics,
                 artifact_dir=artifact_dir,
-                timeout_sec=normalized.timeout_sec,
+                timeout_sec=None,
             )
             followup_metrics = followup_outcome.followup_metrics
             request.vivado_session.save_checkpoint(request.scratch_checkpoint_path)
@@ -176,7 +174,6 @@ def normalize_hardblock_lut_ff_clone_params(
     *,
     action_id: str,
     params: Mapping[str, Any],
-    estimated_runtime_sec: int,
     snapshot: Any,
 ) -> HardblockLutFfCloneNormalizedParams:
     if action_id != ActionId.HARDBLOCK_LUT_FF_CLONE.value:
@@ -236,7 +233,6 @@ def normalize_hardblock_lut_ff_clone_params(
             default_max_local_fmax_loss_mhz=3.0,
             error_prefix="hardblock_lut_ff_clone",
         ),
-        timeout_sec=estimated_runtime_sec,
     )
 
 
@@ -333,7 +329,7 @@ def _repair(
     vivado_session: Any,
     route_mode: str,
     repair_nets: Sequence[str],
-    timeout_sec: int,
+    timeout_sec: int | float | None = None,
 ) -> str:
     if route_mode == "selected_nets_delay":
         return vivado_session.run_route_repair(
@@ -418,13 +414,6 @@ def _non_negative_float(value: Any, field: str) -> float:
     if not isinstance(value, (int, float)) or isinstance(value, bool) or value < 0:
         raise ValueError(f"{field} must be a non-negative number")
     return float(value)
-
-
-def _runtime_sec(preset: ActionPreset) -> int:
-    value = getattr(preset, "estimated_runtime_sec", None)
-    if isinstance(value, int) and value > 0:
-        return value
-    return 600
 
 
 def _artifact_dir(request: RecipeExecutionRequest) -> Path:

@@ -18,6 +18,7 @@ try:
     from .discovery import discover_benchmark_cases
     from .manifest import (
         FEATURE_EXTRACTION_SCENARIO,
+        LIMIT_DEFAULT_SENTINEL,
         benchmark_specs_from_inputs,
         load_manifest,
         run_settings_from_inputs,
@@ -31,6 +32,7 @@ except ImportError:  # pragma: no cover - direct script loading path
     from discovery import discover_benchmark_cases
     from manifest import (
         FEATURE_EXTRACTION_SCENARIO,
+        LIMIT_DEFAULT_SENTINEL,
         benchmark_specs_from_inputs,
         load_manifest,
         run_settings_from_inputs,
@@ -136,7 +138,14 @@ def run_benchmark(args: argparse.Namespace) -> BenchmarkRunResult:
                 max_iterations=scenario_iterations(default_max_iterations, scenario_spec),
                 worker_classpath=worker_classpath,
                 strict_policy=args.strict_policy,
-                command_timeout_sec=args.vivado_command_timeout_sec,
+                command_timeout_sec=(
+                    None
+                    if args.vivado_command_timeout_sec is LIMIT_DEFAULT_SENTINEL
+                    else args.vivado_command_timeout_sec
+                ),
+                command_timeout_override=(
+                    args.vivado_command_timeout_sec is not LIMIT_DEFAULT_SENTINEL
+                ),
                 benchmark_spec=benchmark_spec,
                 dry_run=args.dry_run,
                 action_registry=action_registry,
@@ -217,17 +226,19 @@ def prepare_worker_classpath(
     return [classes_dir, rapidwright_jar]
 
 
-def scenario_iterations(value: int | None, scenario) -> int:
+def scenario_iterations(value: int | None | str, scenario) -> int | None:
     selected = scenario.max_iterations if scenario.max_iterations is not None else value
     if scenario.id == FEATURE_EXTRACTION_SCENARIO:
-        if selected not in (None, 0):
+        if selected is not LIMIT_DEFAULT_SENTINEL and selected not in (None, 0):
             raise ValueError("feature_extraction scenario requires max_iterations 0")
         return 0
+    if selected is LIMIT_DEFAULT_SENTINEL:
+        return 4 if scenario.action_id is None else 1
     if selected is not None:
         if selected <= 0:
             raise ValueError("--max-iterations must be positive when provided")
         return selected
-    return 4 if scenario.action_id is None else 1
+    return None
 
 
 def print_scenario_record(record: dict[str, Any]) -> None:

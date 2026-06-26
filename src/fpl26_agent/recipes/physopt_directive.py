@@ -73,7 +73,6 @@ PHYSOPT_DIRECTIVE_TOOL_FAILED = "physopt_directive_tool_failed"
 @dataclass(frozen=True)
 class PhysoptDirectiveNormalizedParams:
     directive: str
-    timeout_sec: int
     temporary_setup_wns_target_ns: float | None = None
     evidence_used: tuple[str, ...] = ()
     expected_risks: tuple[str, ...] = ()
@@ -88,7 +87,6 @@ class PhysoptDirectiveNormalizedParams:
     def to_action_params(self) -> dict[str, Any]:
         params: dict[str, Any] = {
             "directive": self.directive,
-            "timeout_sec": self.timeout_sec,
         }
         if self.temporary_setup_wns_target_ns is not None:
             params[TEMPORARY_SETUP_WNS_TARGET_PARAM] = self.temporary_setup_wns_target_ns
@@ -117,7 +115,6 @@ class PhysoptDirectiveNormalizedParams:
             "target_candidate_group_ids": [],
             "options": list(_directive_options(self.directive)),
             "physopt_command": self.physopt_command,
-            "timeout_sec": self.timeout_sec,
             "source_checkpoint_identity": source_checkpoint_identity,
             "selected_group_validation": [],
             "group_path_commands": [],
@@ -208,7 +205,7 @@ class PhysoptDirectiveRecipe:
                     cleanup_group_path_commands=(),
                     temporary_timing_constraint=session_temporary_constraint,
                     report_dir=_report_dir(request),
-                    timeout_sec=normalized.timeout_sec,
+                    timeout_sec=None,
                 )
             else:
                 physopt_run = request.vivado_session.run_physopt_directive_design(
@@ -216,7 +213,7 @@ class PhysoptDirectiveRecipe:
                     directive=normalized.directive,
                     temporary_timing_constraint=session_temporary_constraint,
                     report_dir=_report_dir(request),
-                    timeout_sec=normalized.timeout_sec,
+                    timeout_sec=None,
                 )
             physopt_report_summary = summarize_physopt_report(
                 _report_phys_opt_path(physopt_run)
@@ -261,7 +258,6 @@ def normalize_physopt_directive_params(
     unexpected = set(params) - {
         "directive",
         TEMPORARY_SETUP_WNS_TARGET_PARAM,
-        "timeout_sec",
         "evidence_used",
         "expected_risks",
         "post_run_checks",
@@ -271,11 +267,8 @@ def normalize_physopt_directive_params(
     directive = params.get("directive")
     if not isinstance(directive, str) or directive not in PHYSOPT_ACCEPTED_DIRECTIVE_NAMES:
         raise ValueError(INVALID_PHYSOPT_DIRECTIVE)
-    if not isinstance(estimated_runtime_sec, int) or estimated_runtime_sec <= 0:
-        raise ValueError("invalid_physopt_directive_timeout")
     return PhysoptDirectiveNormalizedParams(
         directive=directive,
-        timeout_sec=estimated_runtime_sec,
         temporary_setup_wns_target_ns=normalize_temporary_setup_wns_target(
             params.get(TEMPORARY_SETUP_WNS_TARGET_PARAM)
         ),
@@ -380,7 +373,6 @@ def _provenance(
             "target_candidate_group_ids": [],
             "options": [],
             "physopt_command": None,
-            "timeout_sec": request.catalog_entry.estimated_runtime_sec,
             "source_checkpoint_identity": _checkpoint_identity_to_dict(
                 request.source_checkpoint_identity
             ),
