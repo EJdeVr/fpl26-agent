@@ -73,6 +73,7 @@ PHYSOPT_DIRECTIVE_TOOL_FAILED = "physopt_directive_tool_failed"
 @dataclass(frozen=True)
 class PhysoptDirectiveNormalizedParams:
     directive: str
+    timeout_sec: int
     temporary_setup_wns_target_ns: float | None = None
     evidence_used: tuple[str, ...] = ()
     expected_risks: tuple[str, ...] = ()
@@ -115,6 +116,7 @@ class PhysoptDirectiveNormalizedParams:
             "target_candidate_group_ids": [],
             "options": list(_directive_options(self.directive)),
             "physopt_command": self.physopt_command,
+            "timeout_sec": self.timeout_sec,
             "source_checkpoint_identity": source_checkpoint_identity,
             "selected_group_validation": [],
             "group_path_commands": [],
@@ -269,6 +271,7 @@ def normalize_physopt_directive_params(
         raise ValueError(INVALID_PHYSOPT_DIRECTIVE)
     return PhysoptDirectiveNormalizedParams(
         directive=directive,
+        timeout_sec=_positive_timeout_sec(estimated_runtime_sec),
         temporary_setup_wns_target_ns=normalize_temporary_setup_wns_target(
             params.get(TEMPORARY_SETUP_WNS_TARGET_PARAM)
         ),
@@ -298,6 +301,22 @@ def _directive_options(directive: str) -> tuple[str, ...]:
 
 def _comprehensive_physopt_command() -> str:
     return " ".join(("phys_opt_design", *PHYSOPT_COMPREHENSIVE_OPTION_ARGS))
+
+
+def _positive_timeout_sec(value: object) -> int:
+    if isinstance(value, bool):
+        return 1
+    try:
+        result = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 1
+    return max(1, result)
+
+
+def _scope_directive_name(value: object) -> str | None:
+    if isinstance(value, str) and value in PHYSOPT_ACCEPTED_DIRECTIVE_NAMES:
+        return value
+    return None
 
 
 def _action_params_with_effective_temporary_target(
@@ -367,12 +386,17 @@ def _provenance(
     if normalized is None:
         scope_data: dict[str, Any] = {
             "preset_ref": request.catalog_entry.preset_ref,
-            "physopt_directive_name": request.action_params.get("directive"),
+            "physopt_directive_name": _scope_directive_name(
+                request.action_params.get("directive")
+            ),
             "path_group_source": "none",
             "path_group_names": [],
             "target_candidate_group_ids": [],
             "options": [],
             "physopt_command": None,
+            "timeout_sec": _positive_timeout_sec(
+                request.catalog_entry.estimated_runtime_sec
+            ),
             "source_checkpoint_identity": _checkpoint_identity_to_dict(
                 request.source_checkpoint_identity
             ),

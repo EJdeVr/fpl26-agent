@@ -106,6 +106,7 @@ class PhysoptNormalizedParams:
     path_group_source: str
     path_group_names: tuple[str, ...]
     target_path_group_ids: tuple[str, ...]
+    timeout_sec: int
     temporary_setup_wns_target_ns: float | None = None
     evidence_used: tuple[str, ...] = ()
     expected_risks: tuple[str, ...] = ()
@@ -175,6 +176,7 @@ class PhysoptNormalizedParams:
             "target_candidate_group_ids": list(self.target_path_group_ids),
             "options": _physopt_options(self),
             "physopt_command": self.physopt_command,
+            "timeout_sec": self.timeout_sec,
             "source_checkpoint_identity": source_checkpoint_identity,
             "selected_group_validation": validation,
             "generated_group_kinds": generated_group_kinds,
@@ -389,6 +391,7 @@ def normalize_physopt_params(
         path_group_source=path_group_source,
         path_group_names=path_group_names,
         target_path_group_ids=target_ids,
+        timeout_sec=_positive_timeout_sec(estimated_runtime_sec),
         temporary_setup_wns_target_ns=normalize_temporary_setup_wns_target(
             params.get(TEMPORARY_SETUP_WNS_TARGET_PARAM)
         ),
@@ -629,12 +632,15 @@ def physopt_attempt_scope_digest(
             scope_kind=RecipeScopeKind.PHYSOPT_DESIGN,
             scope_data={
                 "preset_ref": preset_ref,
-                "physopt_option_names": params.get("physopt_options", []),
+                "physopt_option_names": _scope_physopt_option_names(
+                    params.get("physopt_options", [])
+                ),
                 "path_group_source": None,
                 "path_group_names": [],
                 "target_candidate_group_ids": params.get("target_path_group_ids", []),
                 "options": [],
                 "physopt_command": None,
+                "timeout_sec": _positive_timeout_sec(estimated_runtime_sec),
                 "source_checkpoint_identity": None,
                 "temporary_timing_constraint": None,
                 "temporary_setup_wns_target_effective_ns": None,
@@ -670,6 +676,26 @@ def _action_params_with_effective_temporary_target(
         result[TEMPORARY_SETUP_WNS_TARGET_PARAM] = effective_temporary_target.target_ns
     result[TEMPORARY_SETUP_WNS_TARGET_SOURCE_PARAM] = effective_temporary_target.source
     return result
+
+
+def _positive_timeout_sec(value: object) -> int:
+    if isinstance(value, bool):
+        return 1
+    try:
+        result = int(value)  # type: ignore[arg-type]
+    except (TypeError, ValueError):
+        return 1
+    return max(1, result)
+
+
+def _scope_physopt_option_names(value: object) -> list[str]:
+    if not isinstance(value, Sequence) or isinstance(value, (str, bytes, bytearray)):
+        return []
+    return [
+        item
+        for item in value
+        if isinstance(item, str) and item in PHYSOPT_OPTION_TO_ARG
+    ]
 
 
 def is_physopt_action(action_id: str) -> bool:
@@ -1072,7 +1098,9 @@ def _provenance(
     if normalized is None:
         scope_data: dict[str, Any] = {
             "preset_ref": request.catalog_entry.preset_ref,
-            "physopt_option_names": request.action_params.get("physopt_options", []),
+            "physopt_option_names": _scope_physopt_option_names(
+                request.action_params.get("physopt_options", [])
+            ),
             "path_group_source": None,
             "path_group_names": [],
             "target_candidate_group_ids": request.action_params.get(
@@ -1081,6 +1109,9 @@ def _provenance(
             ),
             "options": [],
             "physopt_command": None,
+            "timeout_sec": _positive_timeout_sec(
+                request.catalog_entry.estimated_runtime_sec
+            ),
             "source_checkpoint_identity": _checkpoint_identity_to_dict(
                 request.source_checkpoint_identity
             ),
